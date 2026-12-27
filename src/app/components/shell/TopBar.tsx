@@ -1,5 +1,5 @@
 import { useTheme } from 'loopzero-ui'
-import { ChevronRight, Languages, Menu, Moon, Search, Sparkles, Sun } from 'lucide-react'
+import { ChevronRight, Languages, Menu, Moon, Search, CircleQuestionMark, Sun } from 'lucide-react'
 import { Link, NavLink, useLocation } from 'react-router'
 
 import type { PulseReport } from '../../../shared/panel'
@@ -39,9 +39,6 @@ function FactoryNow({ pulse }: { pulse: PulseReport }) {
         />
       </span>
       {t.topBar.working(pulse.working)}
-      <span aria-hidden className="text-foreground/30">
-        ·
-      </span>
       {t.topBar.queued(pulse.queued)}
     </Link>
   )
@@ -143,7 +140,7 @@ export function TopBar({
             onClick={() => setOpen(!open)}
             className={`relative ml-1 ${tool} ${open ? 'bg-muted text-foreground' : ''}`}
           >
-            <Sparkles className="size-4" />
+            <CircleQuestionMark className="size-4" />
             {compact ? null : t.topBar.guide}
             {!seen(guide.id) ? (
               <span

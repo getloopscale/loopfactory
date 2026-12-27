@@ -1,6 +1,7 @@
 import { TriangleAlert } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import type { TaskCard } from '../../../shared/panel'
 import { useCopy } from '../../lib/copy'
@@ -175,9 +176,19 @@ export function LineRow({
               <span className="truncate">{task.title}</span>
             </span>
             <span className="block truncate font-mono text-[11px] text-muted-foreground">
-              {seen?.model ? <span className="text-foreground/80">{seen.model} · </span> : null}
-              {shortRepository(task.repository)} · {ago(task.updatedAt, Date.now(), t.time)}
-              {task.attempts > 1 ? ` · ${t.cockpit.attempts(task.attempts)}` : ''}
+              <MetaLine
+                className="flex-nowrap"
+                items={[
+                  seen?.model && (
+                    <span key="model" className="text-foreground/80">
+                      {seen.model}
+                    </span>
+                  ),
+                  shortRepository(task.repository),
+                  ago(task.updatedAt, Date.now(), t.time),
+                  task.attempts > 1 && t.cockpit.attempts(task.attempts),
+                ]}
+              />
             </span>
           </span>
         </span>

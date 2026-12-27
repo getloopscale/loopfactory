@@ -349,8 +349,8 @@ describe('stepLine', () => {
       stepLine({ step, agent: 'codex', model: 'gpt-6.1-terra', attempt }, en.board)
 
     expect(at('building', 1)).toBe('building')
-    expect(at('building', 2)).toBe('building · attempt 2')
-    expect(at('reviewing', 3)).toBe('reviewing · round 3')
+    expect(at('building', 2)).toBe('building, attempt 2')
+    expect(at('reviewing', 3)).toBe('reviewing, round 3')
   })
 })
 
@@ -360,16 +360,16 @@ describe('workingLine', () => {
       { step: 'planning', agent: 'codex', model: 'gpt-6.1-terra', attempt: 1 },
       en.board,
     )
-    expect(line).toBe('Codex · gpt-6.1-terra · planning')
+    expect(line).toBe('Codex, gpt-6.1-terra, planning')
   })
 
   it('says which attempt a build is past the first, and that a rework fixes findings', () => {
     expect(
       workingLine({ step: 'building', agent: 'claude-code', model: 'opus', attempt: 2 }, en.board),
-    ).toBe('Claude Code · opus · building · attempt 2')
+    ).toBe('Claude Code, opus, building, attempt 2')
     expect(
       workingLine({ step: 'fixing', agent: 'claude-code', model: null, attempt: 2 }, en.board),
-    ).toBe('Claude Code · fixing findings · attempt 2')
+    ).toBe('Claude Code, fixing findings, attempt 2')
   })
 
   it('says which round a review is past the first', () => {
@@ -378,12 +378,12 @@ describe('workingLine', () => {
         { step: 'reviewing', agent: 'codex', model: 'gpt-6.1-terra', attempt: 2 },
         en.board,
       ),
-    ).toBe('Codex · gpt-6.1-terra · reviewing · round 2')
+    ).toBe('Codex, gpt-6.1-terra, reviewing, round 2')
   })
 
   it('names the checks while the factory verifies, with no agent', () => {
     expect(workingLine({ step: 'checks', checks: ['tests', 'lint'] }, en.board)).toBe(
-      'checks · tests, lint',
+      'checks, tests, lint',
     )
     expect(workingLine({ step: 'checks', checks: [] }, en.board)).toBe('checks')
   })
@@ -391,14 +391,14 @@ describe('workingLine', () => {
   it('speaks Portuguese with the Portuguese dictionary', () => {
     expect(
       workingLine({ step: 'reviewing', agent: 'codex', model: null, attempt: 3 }, ptBR.board),
-    ).toBe('Codex · revisando · rodada 3')
+    ).toBe('Codex, revisando, rodada 3')
   })
 })
 
 describe('lastAgentLine', () => {
   it('names who worked last, with the model when there is one', () => {
     expect(lastAgentLine({ agent: 'claude-code', model: 'opus' }, en.board)).toBe(
-      'last: Claude Code · opus',
+      'last: Claude Code, opus',
     )
     expect(lastAgentLine({ agent: 'codex', model: null }, ptBR.board)).toBe('por último: Codex')
   })

@@ -59,7 +59,7 @@ describe('the model picker', () => {
     )
     const trigger = screen.getByRole('button')
     expect(trigger.textContent).toBe('gemini-2.5-flash')
-    expect(trigger.getAttribute('title')).toBe('OpenRouter · google/gemini-2.5-flash')
+    expect(trigger.getAttribute('title')).toBe('OpenRouter, google/gemini-2.5-flash')
     expect(shortModel('gpt-5.4')).toBe('gpt-5.4')
   })
 })

@@ -2,6 +2,7 @@ import { Badge } from '@getloopscale/ui'
 import { Zap } from 'lucide-react'
 import { Fragment, useEffect, useState } from 'react'
 import { Link } from 'react-router'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import type { CoordinatorActionView, InboxItem } from '../../../shared/panel'
 import { CockpitHeading } from '../../components/cockpit/CockpitNav'
@@ -119,10 +120,14 @@ export default function FloorDecisionsPage() {
                     lead={<RowIcon icon={actionIcon(row.action)} tone={TONE[row.outcome]} />}
                     title={row.title}
                     meta={
-                      <>
-                        <ItemId item={row} /> {shortRepository(row.repository)} · {row.action} ·{' '}
-                        {row.exceptionKind}
-                      </>
+                      <MetaLine
+                        items={[
+                          <ItemId key="id" item={row} />,
+                          shortRepository(row.repository),
+                          row.action,
+                          row.exceptionKind,
+                        ]}
+                      />
                     }
                     detail={<span className="line-clamp-3">{row.reason}</span>}
                     trail={

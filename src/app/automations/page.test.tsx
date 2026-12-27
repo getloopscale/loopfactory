@@ -32,12 +32,12 @@ const VIEW: AutomationsView = automationsView(
       release_check_round: {
         table: 'release_check_round',
         at,
-        summary: 'v1.2.0 · trial · passed · o/f',
+        summary: 'v1.2.0, trial, passed, o/f',
       },
       improver_decision: {
         table: 'improver_decision',
         at,
-        summary: 'skipped · auto · o/r · missing_test',
+        summary: 'skipped, auto, o/r, missing_test',
         reason: 'a task is running',
       },
     },
@@ -91,7 +91,7 @@ describe('the automations page (#1099)', () => {
     const coordinate = within((await rowOf('coordinate')).getByRole('list', { name: 'coordinate' }))
     expect(coordinate.getByText(en.automations.invalid('yes'))).toBeTruthy()
     expect(coordinate.getByText('manual')).toBeTruthy()
-    expect(coordinate.getByText(`· ${en.automations.overrides(2)}`)).toBeTruthy()
+    expect(coordinate.getByText(`${en.automations.overrides(2)}`)).toBeTruthy()
     expect(coordinate.getAllByText(en.automations.sources.default).length).toBeGreaterThan(0)
   })
 
@@ -102,9 +102,7 @@ describe('the automations page (#1099)', () => {
 
     const improve = await rowOf('improve')
     expect(improve.getByText(en.automations.lastDecision, { exact: false })).toBeTruthy()
-    expect(
-      improve.getByText('· skipped · auto · o/r · missing_test', { exact: false }),
-    ).toBeTruthy()
+    expect(improve.getByText('skipped, auto, o/r, missing_test')).toBeTruthy()
     expect(improve.getByText('a task is running')).toBeTruthy()
     expect(improve.getByText(en.time.minutesAgo(3), { exact: false })).toBeTruthy()
     expect((await rowOf('schedule')).getByText(en.automations.noDecision)).toBeTruthy()
@@ -119,8 +117,7 @@ describe('the automations page (#1099)', () => {
 
     const improve = await rowOf('improve')
     const time = improve.getByText(new Date(at).toLocaleString('en'), { exact: false })
-    expect(time.tagName).toBe('TIME')
-    expect(time.getAttribute('dateTime')).toBe(at)
+    expect(time.closest('time')?.getAttribute('dateTime')).toBe(at)
     for (const id of ['improve', 'schedule', 'supervise'])
       expect(
         (await rowOf(id)).getByText(en.automations.lastDecision, { exact: false }),
@@ -196,7 +193,7 @@ it('lists every trigger and saves a repository override', async () => {
   const check = screen.getByLabelText<HTMLInputElement>(c.events.check_suite_completed)
   fireEvent.click(check)
   expect(check.checked).toBe(false)
-  expect(within(check.closest('div')!).getByText('Effective now · Enabled')).toBeTruthy()
+  expect(within(check.closest('div')!).getByText('Effective now: Enabled')).toBeTruthy()
   fireEvent.change(screen.getByLabelText(c.label), { target: { value: 'build' } })
   fireEvent.click(screen.getByText(c.save))
   await screen.findByText(c.saved)
@@ -257,10 +254,10 @@ it('shows the non-relaxable trust limits and the effective selection, including 
     expect(group.getByText(/Cannot be expanded/)).toBeTruthy()
     if (key === 'answer') {
       expect(group.getByText(/No eligible authors/)).toBeTruthy()
-      expect(group.getByText('Effective now · Disabled')).toBeTruthy()
+      expect(group.getByText('Effective now: Disabled')).toBeTruthy()
     }
     if (key === 'pull_request_to_review')
-      expect(group.getByText('Author association · OWNER')).toBeTruthy()
+      expect(group.getByText('Author association: OWNER')).toBeTruthy()
   }
 })
 
@@ -316,8 +313,8 @@ it.each([
       expect(
         row.getByText(
           configured && !blocked && !reviewOff
-            ? 'Effective now · Enabled'
-            : 'Effective now · Disabled',
+            ? 'Effective now: Enabled'
+            : 'Effective now: Disabled',
         ),
       ).toBeTruthy()
       expect(!!row.queryByText('This repository is disabled.')).toBe(blocked)
@@ -362,19 +359,19 @@ it('keeps saved label and author filters visible while editing preferences', asy
     ),
   ).toBeTruthy()
   fireEvent.click(answer.getByLabelText('MEMBER'))
-  expect(answer.getByText('Author association · MEMBER')).toBeTruthy()
+  expect(answer.getByText('Author association: MEMBER')).toBeTruthy()
   expect(answer.getByText(/verified write, maintain or admin access/)).toBeTruthy()
   fireEvent.change(screen.getByLabelText(en.configuration.label), { target: { value: 'draft' } })
   for (const key of ['issue_labeled', 'issue_unlabeled'] as const) {
     expect(document.getElementById('effective-' + key)?.textContent).toContain(
-      'Intake labels · factory, ready',
+      'Intake labels: factory, ready',
     )
   }
   fireEvent.click(
     within(screen.getByLabelText(events.issue_labeled).closest('div')!).getByLabelText('OWNER'),
   )
   expect(document.getElementById('effective-issue_labeled')?.textContent).toContain(
-    'Author association · OWNER',
+    'Author association: OWNER',
   )
 })
 
@@ -406,7 +403,7 @@ it('keeps trigger edits when a refresh discovers another save', async () => {
   fireEvent.change(await screen.findByDisplayValue('saved1'), { target: { value: 'local' } })
   id++
   announceChange()
-  await screen.findByText('#2 · Active')
+  await waitFor(() => expect(screen.getByRole('status').textContent).toBe('#2 Active'))
   expect(screen.getByDisplayValue('local')).toBeTruthy()
   expect(screen.getByRole('alert').textContent).toContain('newer version')
   fireEvent.click(screen.getByText('Discard draft and load latest'))
@@ -451,16 +448,16 @@ it('lists each saved filter for the selected repository, including the shared in
   for (const key of triggers) {
     const toggle = screen.getByLabelText(en.configuration.events[key])
     const state = document.getElementById(toggle.getAttribute('aria-describedby')!)!
-    expect(state.textContent).toContain('Effective now · Enabled')
+    expect(state.textContent).toContain('Effective now: Enabled')
     if (key === 'issue_labeled' || key === 'issue_unlabeled')
-      expect(within(state).getByText('Intake labels · factory')).toBeTruthy()
+      expect(within(state).getByText('Intake labels: factory')).toBeTruthy()
     const authors = within(state).queryByText(/^Author association/)
     if (key === 'check_run_completed' || key === 'check_suite_completed') expect(authors).toBeNull()
-    else if (key === 'answer') expect(authors?.textContent).toBe('Author association · OWNER')
+    else if (key === 'answer') expect(authors?.textContent).toBe('Author association: OWNER')
     else if (key === 'pull_request_to_review')
-      expect(authors?.textContent).toBe('Author association · OWNER, COLLABORATOR')
+      expect(authors?.textContent).toBe('Author association: OWNER, COLLABORATOR')
     else if (key.startsWith('pull_request_'))
-      expect(authors?.textContent).toBe('Author association · OWNER, MEMBER, COLLABORATOR')
-    else expect(authors?.textContent).toBe('Author association · All eligible authors')
+      expect(authors?.textContent).toBe('Author association: OWNER, MEMBER, COLLABORATOR')
+    else expect(authors?.textContent).toBe('Author association: All eligible authors')
   }
 })

@@ -34,11 +34,11 @@ function Editor({ view, save, busy, edit, role }: EditorProps & { role: AgentRol
       <p className="text-muted-foreground">{c.append}</p>
       {view.history[0] && view.history[0].state !== 'active' && (
         <p className="whitespace-pre-wrap">
-          {c.current} · {active?.[role] || c.none}
+          {c.current}: {active?.[role] || c.none}
         </p>
       )}
       <label className="block">
-        {c.addition} · {role}
+        {c.addition}: {role}
         <textarea
           className="mt-2 block min-h-32 w-full rounded-lg border border-border bg-card p-3"
           maxLength={8000}

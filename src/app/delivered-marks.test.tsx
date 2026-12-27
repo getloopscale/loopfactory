@@ -81,7 +81,7 @@ describe('a card that went back from Delivered', () => {
     const inside = [mark, ...mark.querySelectorAll('*')].map((e) => e.getAttribute('class') ?? '')
     expect(inside.join(' ')).not.toMatch(/\buppercase\b/)
     expect(mark.className).toMatch(/\btruncate\b/)
-    expect(mark.textContent).toBe(`${en.board.returned.base_conflict} · ${en.time.minutesAgo(12)}`)
+    expect(mark.textContent).toBe(`${en.board.returned.base_conflict}, ${en.time.minutesAgo(12)}`)
   })
 
   it('says it in Portuguese too', () => {
@@ -147,7 +147,7 @@ describe('approved work on its way to the integration branch', () => {
           ptBR.board.merge.opening_pr(1),
           ptBR.board.merge.waiting_for_checks(2),
           ptBR.board.merge.awaiting_merge(1),
-        ].join(' · '),
+        ].join(', '),
       ),
     ).toBeTruthy()
     const delivered = screen.getByRole('region', { name: ptBR.lanes.awaiting_release })

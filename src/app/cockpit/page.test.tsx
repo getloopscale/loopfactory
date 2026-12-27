@@ -123,7 +123,7 @@ describe('the floor', () => {
 
     show()
 
-    expect((await section('moving')).getByText('building · attempt 2')).toBeDefined()
+    expect((await section('moving')).getByText('building, attempt 2')).toBeDefined()
   })
 
   it('says approved work nobody works on waits to integrate', async () => {
@@ -291,13 +291,14 @@ describe('the floor', () => {
 
     show()
 
-    const one = (await screen.findByText('send_back · Applied')).closest('a')
+    const one = (await screen.findByText('send_back')).closest('a')
     expect(one?.getAttribute('href')).toBe('/cockpit?task=11')
     expect(one?.querySelector('[data-item-id]')?.textContent).toBe('#7')
+    expect(one?.textContent).toContain('send_back Applied')
     expect(one?.textContent).toContain('#7 app One')
-    expect(screen.getByText('escalate · Escalated')).toBeDefined()
-    expect(screen.getByText('scope · Failed')).toBeDefined()
-    expect(screen.getByText('wait · Read again later')).toBeDefined()
+    expect(screen.getByText('escalate').closest('a')?.textContent).toContain('escalate Escalated')
+    expect(screen.getByText('scope').closest('a')?.textContent).toContain('scope Failed')
+    expect(screen.getByText('wait').closest('a')?.textContent).toContain('wait Read again later')
   })
 
   it('shows no more than the seven latest decisions', async () => {

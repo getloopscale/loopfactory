@@ -183,7 +183,7 @@ describe('the choice of agent, kept in the panel', () => {
     } as unknown as ReturnType<typeof getDb>
     const page = await agentsView(db, ready, () => 'CONTEXT')
     expect(page.agents.find((agent) => agent.id === 'merger')?.engine.value).toContain(
-      'claude-code · sonnet',
+      'claude-code, sonnet',
     )
     expect(page.settings.effectiveModel.merger).toBe('sonnet')
     expect(reads).toBe(1)
@@ -193,9 +193,9 @@ describe('the choice of agent, kept in the panel', () => {
   it('shows the catalog with the agents as they work now, and the settings beside it', async () => {
     await saveChosen(getDb(), { builder: 'codex', planner: 'claude-code' }, ready)
     const view = await agentsView(getDb(), ready, () => 'CONTEXT')
-    expect(view.agents.find((a) => a.id === 'builder')?.engine.value).toBe('codex · modelo padrão')
+    expect(view.agents.find((a) => a.id === 'builder')?.engine.value).toBe('codex, modelo padrão')
     expect(view.agents.find((a) => a.id === 'planner')?.engine.value).toBe(
-      'claude-code · modelo padrão',
+      'claude-code, modelo padrão',
     )
     expect(view.settings.effective.builder).toBe('codex')
     expect(view.shared[0].text).toBe('CONTEXT')
@@ -242,7 +242,7 @@ describe('models of reused harnesses on the Agents page', () => {
       expect(page.settings.chosenModel[role]).toBe(role === 'lens' ? null : 'opus')
       expect(page.settings.effectiveModel[role]).toBe('sonnet')
       expect(page.agents.find((agent) => agent.id === role)?.engine.value).toContain(
-        'claude-code · sonnet',
+        'claude-code, sonnet',
       )
     },
   )
@@ -553,7 +553,7 @@ describe('the model and the effort, kept in the panel', () => {
     )
     const view = await agentsView(getDb(), ready, () => 'CTX')
     expect(view.agents.find((a) => a.id === 'builder')?.engine.value).toBe(
-      'codex · gpt-6.1-sol · esforço high',
+      'codex, gpt-6.1-sol, esforço high',
     )
   })
 })

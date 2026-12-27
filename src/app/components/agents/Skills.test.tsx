@@ -47,7 +47,7 @@ it('shows saved and moved pins, edits a source and overrides the builder for one
   fireEvent.click(button[2])
   expect(screen.getByDisplayValue('a/s')).toBeTruthy()
   fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'repo' } })
-  fireEvent.click(screen.getByLabelText('migrate · Builder'))
+  fireEvent.click(screen.getByLabelText('migrate, Builder'))
   await waitFor(() => expect(writes).toEqual([{ version: 2, id: 'id', scope: 'a/b', roles: [] }]))
 })
 
@@ -75,7 +75,7 @@ it('localizes role headings, switches and active roles in Portuguese and marks r
     </CopyProvider>,
   )
   expect(await screen.findByRole('columnheader', { name: 'Construtor' })).toBeTruthy()
-  expect(screen.getByLabelText('migrate · Revisor de segurança')).toBeTruthy()
+  expect(screen.getByLabelText('migrate, Revisor de segurança')).toBeTruthy()
   expect(screen.getByText('Construtor, Revisor de segurança')).toBeTruthy()
   expect(screen.getByText(/Habilidade recusada/)).toBeTruthy()
 })
@@ -130,7 +130,7 @@ it('distinguishes conflicting checkout skills by manifest path and edits the sel
   render(<Skills back={() => {}} />)
   for (const path of paths) expect(await screen.findByText(path)).toBeTruthy()
   expect(screen.getAllByText(/Duplicate name.*Builder/)).toHaveLength(2)
-  fireEvent.click(screen.getByLabelText('build · ' + paths[1] + ' · Builder'))
+  fireEvent.click(screen.getByLabelText('build, ' + paths[1] + ', Builder'))
   await waitFor(() =>
     expect(writes).toEqual([{ version: 1, id: 'checkout:a/b/' + paths[1], scope: '*', roles: [] }]),
   )
@@ -162,7 +162,7 @@ it('shows relative manifests and saves the exact ID for overlapping registered d
   render(<Skills back={() => {}} />)
   expect(await screen.findByText('x/SKILL.md')).toBeTruthy()
   expect(screen.getByText('SKILL.md')).toBeTruthy()
-  fireEvent.click(screen.getByLabelText('x · o/r:skills/x · SKILL.md · Builder'))
+  fireEvent.click(screen.getByLabelText('x, o/r:skills/x, SKILL.md, Builder'))
   await waitFor(() =>
     expect(writes).toEqual([{ version: 1, scope: '*', id: entries[1].id, roles: ['builder'] }]),
   )

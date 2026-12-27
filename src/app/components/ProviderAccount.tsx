@@ -1,5 +1,6 @@
 import { Button, Input } from '@getloopscale/ui'
 import { useEffect, useState } from 'react'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import type { AccountResult, ProviderAccount, TemplateProgress } from '../../shared/panel'
 import { get, post } from '../lib/api'
@@ -89,14 +90,13 @@ export function ProviderAccountForm({
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
       <span>
-        {name}
-        {account.lastFour && (
-          <>
-            {' '}
-            ••••{account.lastFour} ·{' '}
-            {account.setAt ? new Date(account.setAt).toLocaleString(language) : c.environment}
-          </>
-        )}
+        <MetaLine
+          items={[
+            account.lastFour ? `${name} ••••${account.lastFour}` : name,
+            account.lastFour &&
+              (account.setAt ? new Date(account.setAt).toLocaleString(language) : c.environment),
+          ]}
+        />
       </span>
       {!open && !building && (
         <Button

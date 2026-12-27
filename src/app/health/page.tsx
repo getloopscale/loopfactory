@@ -9,6 +9,7 @@ import {
   TriangleAlert,
 } from 'lucide-react'
 import { Link } from 'react-router'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import { openRouterFinding, OPENROUTER_CREDITS } from '../../shared/panel'
 import type {
@@ -107,28 +108,26 @@ function FindingRow({ finding, onDone }: { finding: FindingView; onDone: () => v
       lead={<RowIcon icon={TriangleAlert} tone="warning" />}
       title={t.health.kind[finding.subject]}
       meta={
-        <>
-          {t.health.findingKind[finding.kind]}
-          {snapshotId ? (
-            <>
-              {' · '}
-              <span className="font-mono">{t.health.snapshot(snapshotId)}</span>
-            </>
-          ) : null}
-          {finding.taskId !== null ? (
-            <>
-              {' · '}
+        <MetaLine
+          items={[
+            t.health.findingKind[finding.kind],
+            snapshotId && (
+              <span key="snapshot" className="font-mono">
+                {t.health.snapshot(snapshotId)}
+              </span>
+            ),
+            finding.taskId !== null && (
               <Link
+                key="task"
                 to={`/tasks/${finding.taskId}`}
                 className="text-foreground underline underline-offset-2"
               >
                 {finding.taskTitle ?? t.health.task(finding.taskId)}
               </Link>
-            </>
-          ) : null}
-          {' · '}
-          {t.health.since(ago(finding.firstSeenAt, Date.now(), t.time))}
-        </>
+            ),
+            t.health.since(ago(finding.firstSeenAt, Date.now(), t.time)),
+          ]}
+        />
       }
       detail={t.health.findingDetail(finding.detail)}
       trail={
@@ -250,17 +249,18 @@ function SelfDeployRow({ attempt }: { attempt: SelfDeployView }) {
   return (
     <Row
       lead={<RowIcon icon={Rocket} tone={DEPLOY_TONE[attempt.outcome]} />}
-      title={`${attempt.tag || s.unknown} · ${s.outcome[attempt.outcome]}`}
+      title={`${attempt.tag || s.unknown}: ${s.outcome[attempt.outcome]}`}
       meta={
-        <>
-          {s.commits(
-            shortSha(attempt.commitBefore, s.unknown),
-            shortSha(attempt.commitTarget, s.unknown),
-          )}
-          {attempt.commitAfter ? ` · ${s.after(shortSha(attempt.commitAfter, s.unknown))}` : null}
-          {' · '}
-          {ago(attempt.at, Date.now(), t.time)}
-        </>
+        <MetaLine
+          items={[
+            s.commits(
+              shortSha(attempt.commitBefore, s.unknown),
+              shortSha(attempt.commitTarget, s.unknown),
+            ),
+            attempt.commitAfter && s.after(shortSha(attempt.commitAfter, s.unknown)),
+            ago(attempt.at, Date.now(), t.time),
+          ]}
+        />
       }
       detail={attempt.reason}
     />

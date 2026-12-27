@@ -33,16 +33,14 @@ describe('waitLine', () => {
       retryAt: new Date(Date.now() + 2 * 3600_000 + 60_000).toISOString(),
     })
 
-    expect(waitLine(task, en)).toBe(`${en.cockpit.retry.quota} · ${en.time.runsInHours(2)}`)
+    expect(waitLine(task, en)).toBe(`${en.cockpit.retry.quota}, ${en.time.runsInHours(2)}`)
   })
 
   it('explains a deploy interruption and shows the retry on the next pass', () => {
     const task = card({ stage: 'failed', retryable: 'deploy', retryAt: new Date().toISOString() })
 
-    expect(waitLine(task, en)).toBe(`A deploy interrupted the run · ${en.time.runsNextPass}`)
-    expect(waitLine(task, ptBR)).toBe(
-      `Um deploy interrompeu a execução · ${ptBR.time.runsNextPass}`,
-    )
+    expect(waitLine(task, en)).toBe(`A deploy interrupted the run, ${en.time.runsNextPass}`)
+    expect(waitLine(task, ptBR)).toBe(`Um deploy interrompeu a execução, ${ptBR.time.runsNextPass}`)
   })
 
   it('says nothing for a failure that repeats at a time nobody set yet', () => {
@@ -126,6 +124,6 @@ describe('AgentLine', () => {
 
     expect(screen.getByRole('img', { name: 'Codex' })).toBeDefined()
     expect(screen.getByText('gpt-9')).toBeDefined()
-    expect(screen.getByText('reviewing · round 2')).toBeDefined()
+    expect(screen.getByText('reviewing, round 2')).toBeDefined()
   })
 })

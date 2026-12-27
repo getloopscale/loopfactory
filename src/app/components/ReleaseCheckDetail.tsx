@@ -1,5 +1,6 @@
 import { Dialog } from '@getloopscale/ui'
 import type { ReactNode } from 'react'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import type { ReleaseCheckEvidenceView } from '../../shared/panel'
 import { useCopy } from '../lib/copy'
@@ -53,8 +54,7 @@ function Piece({ piece, at }: { piece: ReleaseCheckEvidenceView; at: number }) {
       <p className="mb-1 flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
         <span className="tabular-nums">{at + 1}</span>
         <span className="min-w-0 truncate">
-          {piece.kind === 'second_pass' ? c.secondPass : c.firstPass}
-          {piece.by ? ` · ${piece.by}` : ''}
+          <MetaLine items={[piece.kind === 'second_pass' ? c.secondPass : c.firstPass, piece.by]} />
         </span>
       </p>
       {piece.did ? (
