@@ -375,6 +375,11 @@ export type GithubApi = {
   mergeQueue(repo: string, token: string, branch: string): Promise<MergeQueue | undefined>
   readPullRequest(repo: string, token: string, number: number): Promise<PullRequestDetail>
   /**
+   * Whether the pull request is in its base's merge queue (GraphQL `isInMergeQueue`). A push to its branch takes
+   * it out of the queue, throwing away its place and the merge group's checks. Throws when GitHub does not say.
+   */
+  pullRequestInMergeQueue(repo: string, token: string, number: number): Promise<boolean>
+  /**
    * Posts one review on a pull request, pinned to the commit `sha` it read, and returns its id. The event is
    * always `COMMENT`: the factory never approves in GitHub's sense and never blocks a merge by requesting changes.
    */
@@ -1400,6 +1405,23 @@ export function createGithubApi(
             }
           : {}),
       }
+    },
+
+    // GraphQL only: the REST API does not say whether a pull request is in a merge queue.
+    async pullRequestInMergeQueue(repo, token, number) {
+      const answer = await onPullRequest<{ node?: { isInMergeQueue?: boolean } | null }>(
+        repo,
+        token,
+        number,
+        'query($id: ID!) { node(id: $id) { ... on PullRequest { isInMergeQueue } } }',
+      )
+      const queued = answer.data?.node?.isInMergeQueue
+      if (answer.why || typeof queued !== 'boolean') {
+        throw new Error(
+          `GitHub did not say whether ${repo}#${number} is in the merge queue: ${answer.why ?? 'no answer'}`,
+        )
+      }
+      return queued
     },
 
     async enableAutoMerge(repo, token, number, sha) {
