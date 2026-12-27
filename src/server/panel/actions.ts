@@ -19,6 +19,7 @@ import { release as promote, ReleaseRefused } from '../factory/deliver'
 import type { PromotionApi } from '../github/promotion-api'
 import type { GithubApi } from '../github/pulls'
 import { holdPullRequest, pullRequestNumber } from '../factory/pull-request-hold'
+import { mergeQueueHold } from '../factory/merge-queue'
 import type { Bump } from '../factory/release'
 import { answerMarker, takeBoardAnswer, type PollDeps } from '../factory/waiting'
 import { latestSendBackDecision, pendingSendBack } from '../factory/send-back'
@@ -388,6 +389,32 @@ async function load(db: Database, taskId: number) {
   return row
 }
 
+/**
+ * Refuses a person's send-back, guidance or merge of the base while the task's pull request is in the merge queue
+ * (#1625): the run it queues pushes to the branch, which takes the pull request out of the queue and throws away its
+ * place and the merge group's checks. It may go once GitHub merges it or the queue drops it. A question GitHub does
+ * not answer refuses too, rather than pushing past a queue nobody saw. A caller with no GitHub asks nothing.
+ */
+async function refuseWhileInMergeQueue(
+  deps: Partial<Pick<ActionDeps, 'github' | 'api'>>,
+  row: { repository: string; pullRequestUrl: string | null },
+) {
+  const number = pullRequestNumber(row.pullRequestUrl)
+  if (number === undefined || !deps.github || !deps.api) return
+  const url = row.pullRequestUrl!
+  let held: string | undefined
+  try {
+    const { token } = await deps.github.installationToken(row.repository)
+    held = await mergeQueueHold(deps.api, row.repository, token, number, url)
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error)
+    throw new ActionRefused(
+      `GitHub did not say whether ${url} is in the merge queue, so nothing is pushed to it: ${why}. Try again in a moment.`,
+    )
+  }
+  if (held) throw new ActionRefused(`${held} Try again once it leaves the queue.`)
+}
+
 /** Refuses, with the reason the transition table gives, an event the task's state does not allow. */
 function mustAllow(row: Facts, event: TransitionEvent, only?: Action) {
   const decided = outcome(row, event)
@@ -468,6 +495,7 @@ export async function requestChanges(
   if (text === '') throw new ActionRefused('say what should change')
   const row = await load(deps.db, taskId)
   mustAllow(row, 'request_changes')
+  await refuseWhileInMergeQueue(deps, row)
   const decisionId = await requeue(
     deps,
     taskId,
@@ -494,6 +522,7 @@ export async function guideTask(deps: ActionDeps, taskId: number, text: string) 
   if (!(await storedSession(deps.db, { taskId, role: 'builder' }))) {
     throw new ActionRefused('the task kept no session of its agent to guide: ask instead')
   }
+  await refuseWhileInMergeQueue(deps, row)
   const message: { text: string; messageId?: number } = { text: note.slice(0, NOTE_MAX) }
   const decisionId = await requeue(
     deps,
@@ -829,6 +858,7 @@ export async function mergeBaseByOwner(deps: ActionDeps, taskId: number) {
   const head = await deps.api.branchHead(row.repository, token, `factory/${row.issueNumber}`)
   const facts = { ...row, branchGone: !head }
   mustAllow(facts, 'merge_base_by_owner')
+  await refuseWhileInMergeQueue(deps, row)
   const note = 'The owner asked for the integration branch to be merged.'
   const from = stagesWhere('merge_base_by_owner', facts)
   await requeue(

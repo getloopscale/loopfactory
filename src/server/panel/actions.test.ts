@@ -449,14 +449,44 @@ describe('a send-back of a task that waits for its checks (#1073)', () => {
     expect(seen).not.toContain('queue')
   })
 
-  it('says so too when GitHub gives no token', async () => {
-    const { deps } = setup()
+  it('refuses, saying GitHub did not answer, when GitHub gives no token', async () => {
+    const { deps, seen } = setup()
     const noToken = {
       ...deps,
       github: { installationToken: async () => Promise.reject(new Error('GitHub answered 503')) },
     } as unknown as ActionDeps
 
-    await expect(requestChanges(noToken, 7, 'Rename it.')).rejects.toThrow(AutoMergeNotStopped)
+    // The merge queue is asked first (#1625): without a token nothing is pushed past a queue nobody saw.
+    await expect(requestChanges(noToken, 7, 'Rename it.')).rejects.toThrow(
+      new ActionRefused(
+        'GitHub did not say whether https://github.com/paulo/app/pull/12 is in the merge queue, so nothing is pushed to it: GitHub answered 503. Try again in a moment.',
+      ),
+    )
+    expect(seen).toEqual([])
+  })
+
+  it('refuses a send-back while its pull request is in the merge queue, with the reason (#1625)', async () => {
+    const { deps, seen, api, pull } = setup()
+    api.repo('paulo/app').mergeQueued.add(12)
+
+    const refused = await requestChanges(deps, 7, 'Rename it.').catch((e: unknown) => e)
+
+    expect(refused).toBeInstanceOf(ActionRefused)
+    expect((refused as Error).message).toBe(
+      "https://github.com/paulo/app/pull/12 is in the merge queue: a push to its branch would take it out of the queue and throw away its place and the merge group's checks, so the factory pushes nothing to it until GitHub merges it or the queue drops it. Try again once it leaves the queue.",
+    )
+    // Nothing claimed, queued or turned off.
+    expect(seen).toEqual([])
+    expect(pull.autoMerge).toBe(true)
+  })
+
+  it('sends back as before once the pull request is out of the merge queue (#1625)', async () => {
+    const { deps, seen, api } = setup()
+
+    await requestChanges(deps, 7, 'Rename it.')
+
+    expect(api.callsTo('pullRequestInMergeQueue')).toEqual([[12]])
+    expect(seen).toContain('queue')
   })
 
   it('refuses when GitHub merged the pull request meanwhile', async () => {
