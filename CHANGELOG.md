@@ -144,6 +144,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A Go repository whose `go.work` uses a directory outside the repository (one its CI checks out beside it) downloads its private modules: each module is downloaded on its own with `GOWORK=off`, where workspace mode failed every `go` command in the sandbox (#1626)
 - The `go` sandbox image downloads a module zip that `proxy.golang.org` serves from `storage.googleapis.com`: `GOPROXY` moves on to `goproxy.cn` after any error, and that host joins the image's allowlist with no credential, while `storage.googleapis.com` stays off it and `sum.golang.org` still checks every module (#1617)
 - The `go` sandbox image carries Go 1.26.12 and golangci-lint 2.12.2 (`aifactory-sandbox-go:2`), so a repository whose go.mod asks for Go 1.26 builds: a newer toolchain cannot be fetched in a sandbox, because the module proxy serves it from storage.googleapis.com, which the allowlist does not hold (#1615)
 - A release GitHub merged but answered with a server error is no longer refused and left without its tag: whenever a merge call fails, the factory reads the release branch, finishes the release from the merge it finds there (also when a retry is refused because an earlier merge landed), and refuses as before when the branch does not hold it. A server error is also a cause the release train tries once more on the same head (#1614)

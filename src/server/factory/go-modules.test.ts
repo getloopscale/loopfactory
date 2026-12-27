@@ -162,6 +162,23 @@ describe('downloading the private Go modules during the clone', () => {
     ])
   })
 
+  it('downloads each module on its own when go.work lists a directory outside the checkout', async () => {
+    // getloopscale/loop-runtime: CI checks the module out next to the repository, so a sandbox's clone has no such
+    // directory, and workspace mode fails every go command there before it downloads anything.
+    const goWork = 'go 1.26\nuse (\n\t../loop-runtime-contracts\n\t./api\n)\n'
+    const { backend, deps, ran } = world({
+      '/w/go.work': goWork,
+      '/w/api/go.mod': 'module x\nrequire github.com/getloopscale/contracts v1.0.0\n',
+    })
+
+    expect(await downloadPrivateGoModules(backend, '/w', 'getloopscale', deps)).toEqual([
+      'github.com/getloopscale/contracts',
+    ])
+    expect(ran.filter((r) => r.command.includes('go mod download')).map((r) => r.command)).toEqual([
+      "cd '/w/api' && GOWORK=off GOPRIVATE='github.com/getloopscale/*' GOFLAGS=-mod=mod go mod download",
+    ])
+  })
+
   it('does nothing for a repository with no private Go module', async () => {
     for (const files of [
       {},
