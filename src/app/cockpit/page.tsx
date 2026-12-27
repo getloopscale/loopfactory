@@ -8,7 +8,7 @@ import { Crew } from '../components/cockpit/Crew'
 import { waitLine } from '../components/cockpit/CockpitCard'
 import { CockpitHeading } from '../components/cockpit/CockpitNav'
 import { actionIcon } from '../components/cockpit/icons'
-import { LineHeader, LineRow, LineSection } from '../components/cockpit/LineTable'
+import { LINE_MIN_WIDTH, LineHeader, LineRow, LineSection } from '../components/cockpit/LineTable'
 import { TaskDock } from '../components/TaskDock'
 import { TaskDetailView } from '../components/TaskDetail'
 import { useCopy } from '../lib/copy'
@@ -137,7 +137,7 @@ export default function FloorPage() {
           <div
             className={`overflow-auto rounded-xl border border-border bg-card ${docked ? 'min-h-0 flex-1' : 'xl:min-h-0'}`}
           >
-            <div className="min-w-[1040px]">
+            <div className={LINE_MIN_WIDTH}>
               <div className="sticky top-0 z-10 bg-card">
                 <LineHeader />
               </div>

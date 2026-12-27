@@ -1970,3 +1970,33 @@ describe('the private Go modules of a checkout (#1605)', () => {
     expect(ran.some((r) => r.command.includes('go mod download'))).toBe(false)
   })
 })
+
+describe('a push to an open pull request of a repository that keeps its merge', () => {
+  /** A Run on task work whose pull request is open, in a repository of the given delivery. */
+  function pushing(delivery: 'pull_request' | 'integrate', pullRequestUrl: string | null) {
+    const run = Object.create(Run.prototype) as Record<string, unknown>
+    run.c = { repo: { delivery }, row: { pullRequestUrl } }
+    let held = 0
+    run.holdForPerson = async () => void held++
+    const draft = () =>
+      (run as unknown as { draftBeforePush: () => Promise<void> }).draftBeforePush()
+    return { draft, held: () => held }
+  }
+
+  it('makes the pull request a draft before the first push of the run, and only once', async () => {
+    // The repository's CI runs once, on the head the factory marks ready at the end (Paulo, 2026-12-27).
+    const { draft, held } = pushing('pull_request', 'https://github.com/o/r/pull/1771')
+    await draft()
+    await draft()
+    expect(held()).toBe(1)
+  })
+
+  it.each([
+    ['a repository the factory integrates', 'integrate', 'https://github.com/o/r/pull/9'],
+    ['work with no pull request yet', 'pull_request', null],
+  ] as const)('leaves %s alone', async (_, delivery, url) => {
+    const { draft, held } = pushing(delivery, url)
+    await draft()
+    expect(held()).toBe(0)
+  })
+})
