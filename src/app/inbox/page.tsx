@@ -1,6 +1,7 @@
 import { Hourglass, Inbox, KeyRound, Maximize2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import type { AssistProviderRefusal, InboxItem, InboxReport, QueueAlert } from '../../shared/panel'
 import { StageBadge } from '../components/Badges'
@@ -43,11 +44,7 @@ function KeyRefusedRow({ alert }: { alert: AssistProviderRefusal }) {
       to="/health"
       lead={<RowIcon icon={KeyRound} tone="destructive" />}
       title={t.inbox.keyRefused}
-      meta={
-        <>
-          {provider} · {ago(alert.since, Date.now(), t.time)}
-        </>
-      }
+      meta={<MetaLine items={[provider, ago(alert.since, Date.now(), t.time)]} />}
       detail={t.inbox.keyRefusedDetail(provider)}
     />
   )
@@ -61,11 +58,7 @@ function QueueIdleRow({ alert }: { alert: QueueAlert }) {
       to="/health"
       lead={<RowIcon icon={Hourglass} tone="destructive" />}
       title={t.inbox.queueIdle}
-      meta={
-        <>
-          {alert.repository} · {ago(alert.since, Date.now(), t.time)}
-        </>
-      }
+      meta={<MetaLine items={[alert.repository, ago(alert.since, Date.now(), t.time)]} />}
       detail={
         <>
           {t.inbox.queueIdleAction}
@@ -186,7 +179,9 @@ export default function InboxPage() {
                       ) : (
                         <>
                           {t.inbox[kind]}
-                          <span className="font-normal text-muted-foreground"> · {task.title}</span>
+                          <span className="ml-2 font-normal text-muted-foreground">
+                            {task.title}
+                          </span>
                         </>
                       )
                     }
@@ -200,13 +195,23 @@ export default function InboxPage() {
                             />
                             {t.inbox[kind]}
                           </span>{' '}
-                          · <ItemId item={task} /> {shortRepository(task.repository)} ·{' '}
-                          {ago(at, Date.now(), t.time)}
+                          <MetaLine
+                            className="ml-2"
+                            items={[
+                              <ItemId key="id" item={task} />,
+                              shortRepository(task.repository),
+                              ago(at, Date.now(), t.time),
+                            ]}
+                          />
                         </>
                       ) : (
-                        <>
-                          <ItemId item={task} /> {task.repository} · {ago(at, Date.now(), t.time)}
-                        </>
+                        <MetaLine
+                          items={[
+                            <ItemId key="id" item={task} />,
+                            task.repository,
+                            ago(at, Date.now(), t.time),
+                          ]}
+                        />
                       )
                     }
                     detail={

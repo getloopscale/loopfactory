@@ -2,6 +2,7 @@ import { Alert, Badge, Button, Input, Textarea } from '@getloopscale/ui'
 import { Building2, FolderGit2, GitBranch, Lock, Settings2, SlidersHorizontal } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import type {
   DoctorReport,
@@ -645,7 +646,7 @@ function RepoRow({
         branches.length > 0 ? (
           <span className="flex items-center gap-1">
             <GitBranch aria-hidden className="size-3 shrink-0" />
-            {branches.join(' · ')}
+            <MetaLine items={branches} />
           </span>
         ) : null
       }
@@ -719,7 +720,7 @@ function RepoSettings({
   return (
     <>
       <RepositoryDoctor key={healthRound} repo={repo} onReport={setReport} />
-      <Surface title={`${t.places.setup} · ${repo.fullName}`} icon={Settings2} padded>
+      <Surface title={`${t.places.setup}: ${repo.fullName}`} icon={Settings2} padded>
         <Settings
           repo={repo}
           agents={agents}

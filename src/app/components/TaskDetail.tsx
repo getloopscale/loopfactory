@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import { failedChecksOf, failureExcerpt } from '../../shared/failed-checks'
 import {
@@ -388,8 +389,12 @@ function FailedChecks({
             >
               <code className="block break-words text-[13px]">{e.command}</code>
               <span className="block font-mono text-[11px] text-muted-foreground">
-                {e.timedOut ? t.task.failedCheckTimedOut : t.task.failedCheckMeta(e.exitCode)} ·{' '}
-                {shortSha(e.sha)}
+                <MetaLine
+                  items={[
+                    e.timedOut ? t.task.failedCheckTimedOut : t.task.failedCheckMeta(e.exitCode),
+                    shortSha(e.sha),
+                  ]}
+                />
               </span>
               {excerpt ? (
                 <code className="mt-1 block whitespace-pre-wrap break-words text-xs">
@@ -565,7 +570,13 @@ function Runs({ runs }: { runs: RunView[] }) {
                       ? t.configuration.none
                       : r.skills.map((s) => (
                           <div key={s.source + '/' + s.name}>
-                            {s.name} · {s.source} · <code>{s.commit ?? t.skills.unknown}</code>
+                            <MetaLine
+                              items={[
+                                s.name,
+                                s.source,
+                                <code key="commit">{s.commit ?? t.skills.unknown}</code>,
+                              ]}
+                            />
                           </div>
                         ))}
                 </td>
@@ -736,7 +747,7 @@ function SecurityReviews({ reviews }: { reviews: TaskDetail['securityReviews'] }
               key={r.id}
               lead={r.harness ? <AgentIcon agent={r.harness} /> : <RowIcon icon={ShieldCheck} />}
               title={t.task.securityLine(r.round, r.verdict, r.outcome)}
-              meta={[r.harness, r.model, r.effort, shortSha(r.sha)].filter(Boolean).join(' · ')}
+              meta={<MetaLine items={[r.harness, r.model, r.effort, shortSha(r.sha)]} />}
               detail={<span className={`block ${READABLE}`}>{r.summary}</span>}
               below={r.findings.length > 0 ? <Findings findings={r.findings} /> : undefined}
             />
@@ -924,7 +935,7 @@ function modelOf(run: RunView, words: { notRecorded: string }): string {
   if (run.model === null && run.effort === null) return words.notRecorded
   const model = run.model ?? words.notRecorded
   const effort = run.effort
-  return effort ? `${model} · ${effort}` : model
+  return effort ? `${model}, ${effort}` : model
 }
 
 /**
@@ -957,5 +968,5 @@ function modelLine(
   words: { notRecorded: string },
 ): string {
   const run = reviewRun(runs, timeline, r)
-  return ` · ${run ? modelOf(run, words) : words.notRecorded}`
+  return `, ${run ? modelOf(run, words) : words.notRecorded}`
 }

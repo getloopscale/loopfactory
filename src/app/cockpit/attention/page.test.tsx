@@ -94,7 +94,7 @@ describe('the attention view of the floor', () => {
 
     expect(await screen.findByText('Three attempts')).toBeDefined()
     expect(heading()).toBe('1 thing waits for you')
-    expect(screen.getByText(/· Stuck one/)).toBeDefined()
+    expect(screen.getByText('Stuck one')).toBeDefined()
     expect(screen.getByText(en.coordinator.escalatedBy('no way on'))).toBeDefined()
     expect(screen.getByText('$1.25')).toBeDefined()
     expect(screen.getByText('gpt-9')).toBeDefined()
@@ -183,7 +183,7 @@ describe('the attention view of the floor', () => {
     show()
 
     const row = await handled('Out of quota')
-    expect(row.getByText(`${en.cockpit.retry.quota} · ${en.time.runsInHours(2)}`)).toBeDefined()
+    expect(row.getByText(`${en.cockpit.retry.quota}, ${en.time.runsInHours(2)}`)).toBeDefined()
     await waitFor(() => expect(heading()).toBe('Nothing waits for you'))
     expect(screen.getAllByText(en.cockpit.attention.factory(1)).length).toBeGreaterThan(0)
   })
@@ -239,7 +239,7 @@ describe('the attention view of the floor', () => {
 
     const row = await handled('Failed one')
     expect(await row.findByText('Sent back with the output')).toBeDefined()
-    expect(row.getByText(/app · send_back ·/)).toBeDefined()
+    expect(row.getByText('send_back')).toBeDefined()
     expect(row.getByText('#7')).toBeDefined()
     expect(screen.queryByText('An older reason')).toBeNull()
   })

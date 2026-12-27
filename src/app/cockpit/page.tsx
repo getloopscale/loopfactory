@@ -2,6 +2,7 @@ import { Sheet } from '@getloopscale/ui'
 import { ListOrdered, type LucideIcon, PackageCheck, Timer, Zap } from 'lucide-react'
 import { useCallback, useMemo } from 'react'
 import { Link, useSearchParams } from 'react-router'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import type { CoordinatorActionView, InboxItem, PulseReport, TaskCard } from '../../shared/panel'
 import { Crew } from '../components/cockpit/Crew'
@@ -229,7 +230,7 @@ export default function FloorPage() {
                         <span className="min-w-0 flex-1">
                           <span className="flex items-baseline justify-between gap-2 font-mono text-[11px]">
                             <span>
-                              {row.action} · {t.coordinator.outcomes[row.outcome]}
+                              <MetaLine items={[row.action, t.coordinator.outcomes[row.outcome]]} />
                             </span>
                             <span className="shrink-0 text-muted-foreground">
                               {ago(row.at, Date.now(), t.time)}

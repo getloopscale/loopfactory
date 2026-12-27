@@ -742,7 +742,7 @@ export const ptBR: Copy = {
       review: 'Voltou: mudanças pedidas',
       other: 'Voltou de Entregue',
     },
-    returnedWhen: (label: string, when: string) => `${label} · ${when}`,
+    returnedWhen: (label: string, when: string) => `${label}, ${when}`,
     merge: {
       merging: (n: number) => `${n} fazendo merge`,
       opening_pr: (n: number) => `${n} abrindo o PR`,
@@ -760,7 +760,7 @@ export const ptBR: Copy = {
     orderLabel: 'Ordem',
     order: { newest: 'Mais novas', oldest: 'Mais antigas', cost: 'Maior custo' },
     summary: (active: number, needYou: number) =>
-      `${active} ${active === 1 ? 'tarefa ativa' : 'tarefas ativas'} · ${needYou} ${needYou === 1 ? 'precisa' : 'precisam'} de você`,
+      `${active} ${active === 1 ? 'tarefa ativa' : 'tarefas ativas'}, ${needYou} ${needYou === 1 ? 'precisa' : 'precisam'} de você`,
     noMatch: 'Nenhuma tarefa combina com os filtros.',
     origin: {
       person: 'aberta por uma pessoa',
@@ -788,8 +788,8 @@ export const ptBR: Copy = {
       on_track: 'No prazo',
       at_risk: 'Em risco',
       overdue: 'Estourado',
-      running: (time: string, status: string) => `Tempo de entrega ${time} · ${status}`,
-      delivered: (time: string, status: string) => `Entregue em ${time} · ${status}`,
+      running: (time: string, status: string) => `Tempo de entrega ${time}, ${status}`,
+      delivered: (time: string, status: string) => `Entregue em ${time}, ${status}`,
     },
     steps: {
       planning: 'planejando',
@@ -927,7 +927,7 @@ export const ptBR: Copy = {
     issueClosedAtRelease: 'Issue fechada no lançamento',
     issueUpdateFailed: 'Falha ao atualizar a issue',
     issueCommentPosted: 'Comentário publicado na issue',
-    deliveryMeta: (sha: string, actor: string, when: string) => `em ${sha} por ${actor} · ${when}`,
+    deliveryMeta: (sha: string, actor: string, when: string) => `em ${sha} por ${actor}, ${when}`,
     timeline: 'Linha do tempo',
     timelineView: {
       where: 'Para onde foi o tempo',
@@ -961,7 +961,7 @@ export const ptBR: Copy = {
     evidence: 'Evidências',
     noChecks: 'Nenhuma verificação rodou ainda.',
     evidenceMeta: (sha: string, exit: number, secs: string) =>
-      `em ${sha} · saída ${exit} · ${secs} s`,
+      `em ${sha}, saída ${exit}, ${secs} s`,
     testProof: 'Prova dos testes',
     testProofOutcome: {
       proven: 'Provado: os testes falham na base',
@@ -969,7 +969,7 @@ export const ptBR: Copy = {
       no_tests: 'Nenhum arquivo de teste mudou',
       not_run: 'Não executado',
     },
-    testProofMeta: (sha: string, files: number) => `em ${sha} · ${files} arquivos de teste`,
+    testProofMeta: (sha: string, files: number) => `em ${sha}, ${files} arquivos de teste`,
     output: 'Saída',
     reviews: 'Revisões',
     securityReviews: 'Revisão de segurança',
@@ -1060,8 +1060,8 @@ export const ptBR: Copy = {
     failedSteps: (n: number) => `${n} ${n === 1 ? 'falhou' : 'falharam'}`,
     worked: (time: string) => `trabalhou por ${time}`,
     pass: (who: string, engine: string | null) =>
-      engine ? `${who} começou · ${engine}` : `${who} começou`,
-    doing: (what: string, time: string) => `${what} · ${time}`,
+      engine ? `${who} começou com ${engine}` : `${who} começou`,
+    doing: (what: string, time: string) => `${what}, ${time}`,
     working: 'trabalhando',
     running: (tool: string, target: string) =>
       target ? `rodando ${tool} ${target}` : `rodando ${tool}`,
@@ -2256,8 +2256,8 @@ export const ptBR: Copy = {
     modelOf: (role: string) => `Modelo do ${role}`,
     agentDefault: 'Padrão do agente',
     automatic: 'Automático',
-    runsWith: (engine: string, model: string) => `Usa ${engine} · ${model}`,
-    lastModel: (model?: string) => `Último modelo informado · ${model ?? 'desconhecido'}`,
+    runsWith: (engine: string, model: string) => `Usa ${engine}, ${model}`,
+    lastModel: (model?: string) => `Último modelo informado: ${model ?? 'desconhecido'}`,
     automaticEngine: (engine: string) => `Automático (${engine})`,
     automaticModel: (model: string) => `Automático (${model})`,
     modelUnavailable: (engine: string, model: string) =>
@@ -2624,7 +2624,7 @@ export const ptBR: Copy = {
     title: 'Plano',
     none: 'Nenhum plano foi escrito para esta tarefa.',
     by: (harness: string, sha: string) => `por ${harness} sobre ${sha}`,
-    latestOf: (n: number) => ` · o último de ${n}`,
+    latestOf: (n: number) => `, o último de ${n}`,
     acceptance: 'Aceite',
     files: 'Arquivos',
     noFile: 'Nenhum arquivo: o construtor esperava que o código já fizesse o que a issue pede.',
@@ -2950,7 +2950,7 @@ export const ptBR: Copy = {
     evidenceCount: (pieces: number, shots: number) =>
       pieces === 0
         ? 'sem evidência'
-        : `${pieces} ${pieces === 1 ? 'evidência' : 'evidências'} · ${shots} ${shots === 1 ? 'print' : 'prints'}`,
+        : `${pieces} ${pieces === 1 ? 'evidência' : 'evidências'}, ${shots} ${shots === 1 ? 'print' : 'prints'}`,
     noEvidence: 'Nenhuma evidência foi guardada para este item.',
     notRunYet: 'Esta jornada ainda não rodou, então não há o que mostrar.',
     did: 'Fez',
@@ -2972,7 +2972,7 @@ export const ptBR: Copy = {
       journeys: number
       findings: number
     }) =>
-      `${r.tag} · ${r.mode} · ${r.state} · começou ${r.started} · ${r.ended} de ${r.journeys} jornadas terminadas · ${r.findings} ${r.findings === 1 ? 'achado' : 'achados'}`,
+      `${r.tag}, ${r.mode}, ${r.state}, começou ${r.started}, ${r.ended} de ${r.journeys} jornadas terminadas, ${r.findings} ${r.findings === 1 ? 'achado' : 'achados'}`,
     lanes: {
       planned: 'Planejadas',
       running: 'Rodando',
@@ -3167,7 +3167,7 @@ export const ptBR: Copy = {
     noProposals:
       'Nada foi proposto ainda. Uma proposta abre quando dez vereditos de um avaliador e agente reprovam, ou três esperam há uma semana.',
     proposalLine: (o: { scorer: string; role: string; verdicts: number; when: string }) =>
-      `${o.scorer} · ${o.role} · ${o.verdicts} ${o.verdicts === 1 ? 'veredito' : 'vereditos'} · ${o.when}`,
+      `${o.scorer}, ${o.role}, ${o.verdicts} ${o.verdicts === 1 ? 'veredito' : 'vereditos'}, ${o.when}`,
     outcomes: {
       proposed: 'Proposta',
       skipped: 'Pulada',
@@ -3270,7 +3270,7 @@ export const ptBR: Copy = {
         out_of_time: 'ficou sem tempo',
       } satisfies Record<CalibrationSignal, string>,
       passLine: (o: { role: string; repository: string; issue: number; attempt: number }) =>
-        `${o.role} · ${o.repository}#${o.issue} · tentativa ${o.attempt}`,
+        `${o.role}, ${o.repository}#${o.issue}, tentativa ${o.attempt}`,
       labelOf: (scorer: string, run: number) => `Seu rótulo da passagem ${run} para ${scorer}`,
       unlabelled: 'Sem rótulo',
       labelledBy: (by: string, when: string) => `rotulada por ${by} ${when}`,
@@ -3321,7 +3321,7 @@ export const ptBR: Copy = {
       running: 'Rodando',
       done: (when: string) => `Concluído ${when}`,
       requestLine: (o: { scorer: string; from: string; to: string; sample: number }) =>
-        `${o.scorer} · ${o.from} a ${o.to} · ${o.sample}%`,
+        `${o.scorer}, ${o.from} a ${o.to}, ${o.sample}%`,
     },
     rules: {
       pick: 'Escolha um avaliador à esquerda para ler como ele julga.',

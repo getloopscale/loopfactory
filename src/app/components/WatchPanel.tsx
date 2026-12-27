@@ -10,6 +10,7 @@ import {
   Siren,
   Undo2,
 } from 'lucide-react'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import type { WatchView } from '../../shared/panel'
 import { post } from '../lib/api'
@@ -60,10 +61,13 @@ export function WatchPanel({ watches, onDone }: { watches: WatchView[]; onDone: 
             lead={<RowIcon icon={STATUS_ICON[w.status]} tone={toneOf(w)} />}
             title={t.watch.status[w.status]}
             meta={
-              <>
-                {w.tag ?? t.watch.release} · {t.watch.merge} {shortSha(w.sha)} ·{' '}
-                {ago(w.endedAt ?? w.startedAt, Date.now(), t.time)}
-              </>
+              <MetaLine
+                items={[
+                  w.tag ?? t.watch.release,
+                  `${t.watch.merge} ${shortSha(w.sha)}`,
+                  ago(w.endedAt ?? w.startedAt, Date.now(), t.time),
+                ]}
+              />
             }
             detail={w.detail ?? undefined}
             trail={

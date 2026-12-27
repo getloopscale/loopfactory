@@ -26,6 +26,13 @@ describe('the go image', () => {
     expect(goDockerfile).toContain('"/usr/local/kubebuilder/bin/$binary"')
   })
 
+  it('gives kube-apiserver a loopback advertise address when the caller sets none', () => {
+    // An E2B sandbox's only route is link-local (169.254.0.0/16), which kube-apiserver will not advertise, so every
+    // envtest control plane failed to start with "unable to select an IP from default routes" (#1639).
+    expect(goDockerfile).toContain('/usr/local/kubebuilder/bin/kube-apiserver.real')
+    expect(goDockerfile).toContain('--advertise-address=127.0.0.1')
+  })
+
   it('installs trufflehog checked against its SHA-256', () => {
     // Two tests of getloopscale/loop-runtime's cmd/loop-runtime-ops fail without it.
     expect(goDockerfile).toContain('trufflehog --version')

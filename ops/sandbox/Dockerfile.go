@@ -9,6 +9,8 @@
 # the envtest binaries (etcd, kube-apiserver, kubectl) are there for the same reason, with the versions and hashes
 # loop-runtime's CI pins (the SHA-256 of trufflehog's checksums file, the SHA-512 of controller-tools' envtest index).
 # The envtest binaries go to /usr/local/kubebuilder/bin, where envtest looks when KUBEBUILDER_ASSETS is not set.
+# kube-apiserver there is a wrapper that adds --advertise-address=127.0.0.1 when the caller set none: an E2B sandbox's
+# only route is link-local, which kube-apiserver will not advertise, so a control plane would never start.
 # The versions are the ones sandbox-toolchain.ts names, at least as new as the Go the enabled repositories declare.
 # The settings are written with `go env -w`, so a child started with only PATH and HOME, and an E2B sandbox, which
 # ignores ENV, see them too. GOPROXY has no `direct`: a module never comes from github.com, whose rule may carry the
@@ -50,6 +52,12 @@ RUN arch="$(dpkg --print-architecture)" \
  && tar -C /tmp/envtest -xzf /tmp/envtest.tgz \
  && for binary in etcd kube-apiserver kubectl; do install -m 0755 "/tmp/envtest/controller-tools/envtest/$binary" "/usr/local/kubebuilder/bin/$binary"; done \
  && rm -rf /tmp/envtest /tmp/envtest.tgz \
+ && mv /usr/local/kubebuilder/bin/kube-apiserver /usr/local/kubebuilder/bin/kube-apiserver.real \
+ && printf '%s\n' '#!/bin/sh' \
+      'for arg in "$@"; do case "$arg" in --advertise-address|--advertise-address=*) exec /usr/local/kubebuilder/bin/kube-apiserver.real "$@" ;; esac; done' \
+      'exec /usr/local/kubebuilder/bin/kube-apiserver.real --advertise-address=127.0.0.1 "$@"' \
+      > /usr/local/kubebuilder/bin/kube-apiserver \
+ && chmod 0755 /usr/local/kubebuilder/bin/kube-apiserver \
  && /usr/local/kubebuilder/bin/kube-apiserver --version
 RUN curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-$(dpkg --print-architecture).tar.gz" | tar -C /usr/local -xz \
  && ln -s /usr/local/go/bin/go /usr/local/bin/go \

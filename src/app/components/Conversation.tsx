@@ -51,7 +51,7 @@ function Folded({
   const summary = t.thread.summary(row.counts)
   const label =
     row.type === 'worked'
-      ? [t.thread.worked(span(row.durationMs)), summary].filter(Boolean).join(' · ')
+      ? [t.thread.worked(span(row.durationMs)), summary].filter(Boolean).join(', ')
       : summary
   return (
     <div className="pl-9 text-[13px]">
@@ -68,7 +68,7 @@ function Folded({
         />
         <span className="truncate">
           {label}
-          {row.failed > 0 ? ` · ${t.thread.failedSteps(row.failed)}` : ''}
+          {row.failed > 0 ? `, ${t.thread.failedSteps(row.failed)}` : ''}
         </span>
         {row.failed > 0 ? (
           <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-destructive" />

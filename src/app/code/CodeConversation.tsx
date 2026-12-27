@@ -869,7 +869,7 @@ export function CodeConversation({
   }
 
   const working = session.state === 'running' || session.state === 'starting'
-  const by = [session.harness, session.model].filter(Boolean).join(' · ')
+  const by = [session.harness, session.model].filter(Boolean).join(', ')
 
   return (
     <div className="flex h-full min-h-0 flex-col">

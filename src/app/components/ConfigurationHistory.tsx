@@ -1,5 +1,6 @@
 import { Button } from '@getloopscale/ui'
 import { useState, type ReactNode } from 'react'
+import { MetaLine } from 'loopzero-ui/meta-line'
 import {
   triggers,
   acceptsVerifiedWriters,
@@ -107,7 +108,7 @@ export function ConfigurationPanel({
           {data.gated && <p>{c.gate}</p>}
           {latest && (
             <p role="status">
-              #{latest.id} · {c.states[latest.state]}
+              <MetaLine items={[`#${latest.id}`, c.states[latest.state]]} />
             </p>
           )}
           {latest?.state === 'pending' && <p>{c.queued}</p>}
@@ -170,7 +171,9 @@ export function ConfigurationHistory({
       {history.map((r) => (
         <details key={r.id} className="py-2">
           <summary className="cursor-pointer">
-            #{r.id} · {new Date(r.at).toLocaleString(language)} · {c.states[r.state]}
+            <MetaLine
+              items={[`#${r.id}`, new Date(r.at).toLocaleString(language), c.states[r.state]]}
+            />
           </summary>
           <dl className="my-2 max-h-64 space-y-2 overflow-auto rounded-lg bg-muted p-3">
             {Object.entries(r.value).map(([key, value]: [string, string | Rule]) => {
@@ -184,11 +187,11 @@ export function ConfigurationHistory({
                       : [
                           c.preference,
                           value.enabled ? c.enabled : c.disabled,
-                          value.label && c.label + ' · ' + value.label,
+                          value.label && c.label + ': ' + value.label,
                           event && hasAuthor(event) ? authorSummary(c, event, value) : undefined,
                         ]
                           .filter(Boolean)
-                          .join(' · ')}
+                          .join(', ')}
                   </dd>
                 </div>
               )

@@ -492,7 +492,7 @@ export const en = {
       review: 'Returned: changes requested',
       other: 'Returned from Delivered',
     },
-    returnedWhen: (label: string, when: string) => `${label} · ${when}`,
+    returnedWhen: (label: string, when: string) => `${label}, ${when}`,
     merge: {
       merging: (n: number) => `${n} merging`,
       opening_pr: (n: number) => `${n} opening the pull request`,
@@ -510,7 +510,7 @@ export const en = {
     orderLabel: 'Order',
     order: { newest: 'Newest', oldest: 'Oldest', cost: 'Highest cost' },
     summary: (active: number, needYou: number) =>
-      `${active} active ${active === 1 ? 'task' : 'tasks'} · ${needYou} ${needYou === 1 ? 'needs' : 'need'} you`,
+      `${active} active ${active === 1 ? 'task' : 'tasks'}, ${needYou} ${needYou === 1 ? 'needs' : 'need'} you`,
     noMatch: 'No task matches the filters.',
     origin: {
       person: 'opened by a person',
@@ -538,8 +538,8 @@ export const en = {
       on_track: 'On track',
       at_risk: 'At risk',
       overdue: 'Overdue',
-      running: (time: string, status: string) => `Lead time ${time} · ${status}`,
-      delivered: (time: string, status: string) => `Delivered in ${time} · ${status}`,
+      running: (time: string, status: string) => `Lead time ${time}, ${status}`,
+      delivered: (time: string, status: string) => `Delivered in ${time}, ${status}`,
     },
     steps: {
       planning: 'planning',
@@ -677,7 +677,7 @@ export const en = {
     issueClosedAtRelease: 'Issue closed at release',
     issueUpdateFailed: 'Issue update failed',
     issueCommentPosted: 'Comment posted on the issue',
-    deliveryMeta: (sha: string, actor: string, when: string) => `on ${sha} by ${actor} · ${when}`,
+    deliveryMeta: (sha: string, actor: string, when: string) => `on ${sha} by ${actor}, ${when}`,
     timeline: 'Timeline',
     timelineView: {
       where: 'Where the time went',
@@ -710,8 +710,7 @@ export const en = {
     artifactOmitted: (reason: string) => `Not kept: ${reason}`,
     evidence: 'Evidence',
     noChecks: 'No checks have run yet.',
-    evidenceMeta: (sha: string, exit: number, secs: string) =>
-      `on ${sha} · exit ${exit} · ${secs} s`,
+    evidenceMeta: (sha: string, exit: number, secs: string) => `on ${sha}, exit ${exit}, ${secs} s`,
     testProof: 'Test proof',
     testProofOutcome: {
       proven: 'Proven: the tests fail on the base',
@@ -719,7 +718,7 @@ export const en = {
       no_tests: 'No test file changed',
       not_run: 'Not run',
     },
-    testProofMeta: (sha: string, files: number) => `on ${sha} · ${files} test files`,
+    testProofMeta: (sha: string, files: number) => `on ${sha}, ${files} test files`,
     output: 'Output',
     reviews: 'Reviews',
     securityReviews: 'Security review',
@@ -804,8 +803,8 @@ export const en = {
     failedSteps: (n: number) => `${n} failed`,
     worked: (time: string) => `worked for ${time}`,
     pass: (who: string, engine: string | null) =>
-      engine ? `${who} started · ${engine}` : `${who} started`,
-    doing: (what: string, time: string) => `${what} · ${time}`,
+      engine ? `${who} started with ${engine}` : `${who} started`,
+    doing: (what: string, time: string) => `${what}, ${time}`,
     working: 'working',
     running: (tool: string, target: string) =>
       target ? `running ${tool} ${target}` : `running ${tool}`,
@@ -1637,8 +1636,8 @@ export const en = {
     modelOf: (role: string) => `Model of the ${role}`,
     agentDefault: "Agent's default",
     automatic: 'Automatic',
-    runsWith: (engine: string, model: string) => `Runs with ${engine} · ${model}`,
-    lastModel: (model?: string) => `Last reported model · ${model ?? 'unknown'}`,
+    runsWith: (engine: string, model: string) => `Runs with ${engine}, ${model}`,
+    lastModel: (model?: string) => `Last reported model: ${model ?? 'unknown'}`,
     automaticEngine: (engine: string) => `Automatic (${engine})`,
     automaticModel: (model: string) => `Automatic (${model})`,
     modelUnavailable: (engine: string, model: string) =>
@@ -2001,7 +2000,7 @@ export const en = {
     title: 'Plan',
     none: 'No plan was written for this task.',
     by: (harness: string, sha: string) => `by ${harness} on ${sha}`,
-    latestOf: (n: number) => ` · the latest of ${n}`,
+    latestOf: (n: number) => `, the latest of ${n}`,
     acceptance: 'Acceptance',
     files: 'Files',
     noFile: 'No file: the builder expected the code to already do what the issue asks.',
@@ -2325,7 +2324,7 @@ export const en = {
     evidenceCount: (pieces: number, shots: number) =>
       pieces === 0
         ? 'no evidence'
-        : `${pieces} ${pieces === 1 ? 'piece' : 'pieces'} of evidence · ${shots} ${shots === 1 ? 'screenshot' : 'screenshots'}`,
+        : `${pieces} ${pieces === 1 ? 'piece' : 'pieces'} of evidence, ${shots} ${shots === 1 ? 'screenshot' : 'screenshots'}`,
     noEvidence: 'No evidence was kept for this item.',
     notRunYet: 'This journey has not run yet, so there is nothing to show.',
     did: 'Did',
@@ -2347,7 +2346,7 @@ export const en = {
       journeys: number
       findings: number
     }) =>
-      `${r.tag} · ${r.mode} · ${r.state} · started ${r.started} · ${r.ended} of ${r.journeys} journeys ended · ${r.findings} ${r.findings === 1 ? 'finding' : 'findings'}`,
+      `${r.tag}, ${r.mode}, ${r.state}, started ${r.started}, ${r.ended} of ${r.journeys} journeys ended, ${r.findings} ${r.findings === 1 ? 'finding' : 'findings'}`,
     lanes: {
       planned: 'Planned',
       running: 'Running',
@@ -2538,7 +2537,7 @@ export const en = {
     noProposals:
       'Nothing was proposed yet. A proposal opens when ten verdicts of one scorer and agent fail, or three have waited a week.',
     proposalLine: (o: { scorer: string; role: string; verdicts: number; when: string }) =>
-      `${o.scorer} · ${o.role} · ${o.verdicts} ${o.verdicts === 1 ? 'verdict' : 'verdicts'} · ${o.when}`,
+      `${o.scorer}, ${o.role}, ${o.verdicts} ${o.verdicts === 1 ? 'verdict' : 'verdicts'}, ${o.when}`,
     outcomes: {
       proposed: 'Proposed',
       skipped: 'Skipped',
@@ -2637,7 +2636,7 @@ export const en = {
         out_of_time: 'ran out of time',
       } satisfies Record<CalibrationSignal, string>,
       passLine: (o: { role: string; repository: string; issue: number; attempt: number }) =>
-        `${o.role} · ${o.repository}#${o.issue} · attempt ${o.attempt}`,
+        `${o.role}, ${o.repository}#${o.issue}, attempt ${o.attempt}`,
       labelOf: (scorer: string, run: number) => `Your label of pass ${run} for ${scorer}`,
       unlabelled: 'Not labelled',
       labelledBy: (by: string, when: string) => `labelled by ${by} ${when}`,
@@ -2688,7 +2687,7 @@ export const en = {
       running: 'Running',
       done: (when: string) => `Done ${when}`,
       requestLine: (o: { scorer: string; from: string; to: string; sample: number }) =>
-        `${o.scorer} · ${o.from} to ${o.to} · ${o.sample}%`,
+        `${o.scorer}, ${o.from} to ${o.to}, ${o.sample}%`,
     },
     rules: {
       pick: 'Pick a scorer on the left to read how it judges.',

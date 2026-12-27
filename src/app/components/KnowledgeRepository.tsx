@@ -1,6 +1,7 @@
 import { Button, Input } from '@getloopscale/ui'
 import { CircleHelp, Lightbulb } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import type { GapsView, KnowledgeChoice, KnowledgeStatus } from '../../shared/knowledge'
 import type { RepositoriesView } from '../../shared/panel'
@@ -160,8 +161,12 @@ export function KnowledgeRepository({ onChanged }: { onChanged: () => void }) {
           </dd>
           <dt>{k.notes}</dt>
           <dd className="font-mono">
-            {status.memoryBranch} @ {short(status.memorySha)} ·{' '}
-            {k.notesCount(status.writtenNotes, status.pendingNotes)}
+            <MetaLine
+              items={[
+                `${status.memoryBranch} @ ${short(status.memorySha)}`,
+                k.notesCount(status.writtenNotes, status.pendingNotes),
+              ]}
+            />
           </dd>
           <dt>{k.lastFetch}</dt>
           <dd>{when(status.syncedAt, language, k.never)}</dd>

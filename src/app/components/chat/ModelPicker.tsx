@@ -38,7 +38,7 @@ export function ModelPicker({
         <button
           type="button"
           aria-label={t.chat.model}
-          title={said ? `${current.name} · ${said}` : current.name}
+          title={said ? `${current.name}, ${said}` : current.name}
           className={`${TOOL} min-w-0 px-2`}
         >
           <span className={`truncate ${said ? 'font-mono' : ''}`}>

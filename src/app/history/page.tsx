@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import { Link } from 'react-router'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import { HISTORY_ROLES, type HistoryReport } from '../../shared/panel'
 import { ApiError, get } from '../lib/api'
@@ -166,17 +167,17 @@ export default function HistoryPage() {
                 >
                   <div className="text-sm font-semibold">
                     <ItemId item={r} /> {r.title}{' '}
-                    <span className="font-normal text-muted-foreground">· {r.repository}</span>
+                    <span className="ml-2 font-normal text-muted-foreground">{r.repository}</span>
                   </div>
                   <div className="mt-1 text-xs text-muted-foreground">
-                    {[
-                      r.role,
-                      r.attempt === null ? null : t.history.attempt(r.attempt),
-                      r.at ? ago(r.at, Date.now(), t.time) : null,
-                      r.costUsd === null ? null : money(r.costUsd),
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
+                    <MetaLine
+                      items={[
+                        r.role,
+                        r.attempt === null ? null : t.history.attempt(r.attempt),
+                        r.at ? ago(r.at, Date.now(), t.time) : null,
+                        r.costUsd === null ? null : money(r.costUsd),
+                      ]}
+                    />
                   </div>
                   <p className="mt-2 whitespace-pre-wrap text-sm">
                     <span className="text-muted-foreground">{t.history.input}: </span>
