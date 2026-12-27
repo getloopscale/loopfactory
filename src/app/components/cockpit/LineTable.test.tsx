@@ -8,7 +8,7 @@ import { card } from '../../../test/cockpit-fixtures'
 import { en } from '../../lib/copy/en'
 import type { CockpitState } from '../../lib/cockpit'
 
-import { LineRow } from './LineTable'
+import { LINE_MIN_WIDTH, LineHeader, LineRow } from './LineTable'
 
 afterEach(cleanup)
 
@@ -158,5 +158,54 @@ describe('a row of the line', () => {
     const link = row(card({ costUsd: 0 }))
 
     expect(link.textContent).not.toContain('$')
+  })
+})
+
+/** The tracks of a `grid-cols-[...]` class, and the rem each one is at least. */
+function tracks(className: string) {
+  const template = /grid-cols-\[([^\]]+)\]/.exec(className)?.[1]
+  if (!template) throw new Error(`no grid template in ${className}`)
+  return template.split('_').map((track) => {
+    const floor = /^minmax\(([\d.]+)rem,/.exec(track)?.[1] ?? /^([\d.]+)rem$/.exec(track)?.[1]
+    return { track, floor: Number(floor ?? 0) }
+  })
+}
+
+describe('the columns of the line', () => {
+  function classes() {
+    render(
+      <MemoryRouter>
+        <LineHeader />
+        <ul>
+          <LineRow task={card({ title: 'A title' })} state="moving" now="building" />
+        </ul>
+      </MemoryRouter>,
+    )
+    const header = screen.getByText(en.cockpit.columns.task).parentElement?.className ?? ''
+    const row = screen.getByRole('link').className
+    return { header, row }
+  }
+
+  it('gives the header and every row the same columns', () => {
+    const { header, row } = classes()
+
+    expect(tracks(header)).toEqual(tracks(row))
+  })
+
+  it('gives the title column a floor of at least 20rem', () => {
+    const [title] = tracks(classes().row)
+
+    expect(title?.track).toMatch(/1fr\)$/)
+    expect(title?.floor).toBeGreaterThanOrEqual(20)
+  })
+
+  it('fits every column floor within the table minimum width', () => {
+    const columns = tracks(classes().row)
+    const min = Number(/^min-w-\[([\d.]+)rem\]$/.exec(LINE_MIN_WIDTH)?.[1])
+    // gap-x-5 between the columns and px-4 on each side of a row.
+    const needed =
+      columns.reduce((sum, column) => sum + column.floor, 0) + (columns.length - 1) * 1.25 + 2
+
+    expect(min).toBeGreaterThanOrEqual(needed)
   })
 })
