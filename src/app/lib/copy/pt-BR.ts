@@ -3361,8 +3361,7 @@ export const ptBR: Copy = {
     anyRole: 'Qualquer papel',
     from: 'De',
     to: 'Até',
-    off: (variable: string) =>
-      `A busca no histórico está desligada. Defina ${variable} com o endereço do Looptrace para ligá-la.`,
+    off: 'A busca no histórico não está configurada. Peça ao administrador para ativá-la.',
     unavailable: 'O Looptrace não respondeu, então a busca não pôde ser feita.',
     empty: 'Nada encontrado.',
     attempt: (n: number) => `tentativa ${n}`,
