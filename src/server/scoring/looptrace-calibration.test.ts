@@ -1,19 +1,18 @@
 import { describe, expect, it } from 'vitest'
 
-import { OUTCOME_LABELS } from '../trace/outcome'
-
 import {
   ABSTENTION_MAX,
   KAPPA_MIN,
   MIN_PAIRS,
-  OUTCOME_MAPPING,
+  TRUTH_RESOLUTION,
+  calibrationAsk,
   calibrationPeriod,
   judgeLabelsOf,
   loopTraceStatus,
   trustedWith,
   type LoopTraceAnswer,
 } from './looptrace-calibration'
-import { scorerOf } from './scorers'
+import { SCORERS, scorerOf } from './scorers'
 
 const good: LoopTraceAnswer = {
   outcome: 'answered',
@@ -51,6 +50,10 @@ describe('loopTraceStatus', () => {
 
   it('is insufficient with too few pairs or no bad work to tell a false pass by', () => {
     expect(loopTraceStatus({ ...good, n: MIN_PAIRS - 1 }, 0.2)).toBe('insufficient')
+    // A scorer the factory sends no truth for (verbosity, rework) pairs nothing.
+    expect(
+      loopTraceStatus({ ...good, n: 0, abstained: 0, kappa: null, falsePassRate: null }, 0.2),
+    ).toBe('insufficient')
     expect(loopTraceStatus({ ...good, falsePassRate: null }, 0.2)).toBe('insufficient')
   })
 
@@ -83,11 +86,22 @@ describe('trustedWith', () => {
 })
 
 describe('what the factory asks LoopTrace', () => {
-  it('maps every outcome label to pass or fail, and only a release to pass', () => {
-    expect([...OUTCOME_MAPPING.pass, ...OUTCOME_MAPPING.fail].sort()).toEqual(
-      [...OUTCOME_LABELS].sort(),
-    )
-    expect(OUTCOME_MAPPING.pass).toEqual(['released'])
+  it("measures each scorer against its own truth, with that scorer's own pass and fail", () => {
+    const period = { from: new Date('2026-12-01T00:00:00Z'), to: new Date('2026-12-28T00:00:00Z') }
+    for (const scorer of SCORERS) {
+      const ask = calibrationAsk(scorer, period)
+      expect(ask.groundTruth).toEqual({ source: 'span_evaluation', name: `truth_${scorer.key}` })
+      expect(ask.mapping).toEqual(judgeLabelsOf(scorer))
+      expect(ask.mapping.pass).not.toContain('released')
+    }
+    expect(calibrationAsk(scorerOf('task_compliance')!, period).mapping).toEqual({
+      pass: ['fully_compliant', 'minor_deviation'],
+      fail: ['partial', 'non_compliant'],
+    })
+  })
+
+  it('pairs a pass whose truth changed with the newest truth, as the factory reads its own label', () => {
+    expect(TRUTH_RESOLUTION).toBe('latest')
   })
 
   it("splits a scorer's judged labels into pass and fail, leaving out the one that could not tell", () => {

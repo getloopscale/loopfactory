@@ -8,7 +8,9 @@ import { exportTrace } from '../trace/export'
 import { OUTCOME_LABELS, outcomeToOtlp } from '../trace/outcome'
 import { loadPass } from '../trace/record'
 import { passToOtlp } from '../trace/spans'
+import { truthPayloadOf } from '../trace/truth-store'
 import { verdictPayloadOf } from '../trace/verdict-store'
+import { SCORER_KEYS } from '../scoring/scorers'
 
 export default defineJob('export-trace', {
   input: z.object({
@@ -17,11 +19,31 @@ export default defineJob('export-trace', {
     outcome: z.enum(OUTCOME_LABELS).optional(),
     // A scorer's verdict on the pass, sent as one new span on its trace (`trace/verdict.ts`, #1670).
     verdict: z.number().int().positive().optional(),
+    // One write of a scorer's truth on the pass, sent as one new span on its trace (`trace/truth.ts`, #1706).
+    truth: z
+      .object({ scorer: z.enum(SCORER_KEYS), label: z.string().min(1), at: z.iso.datetime() })
+      .optional(),
   }),
   // The receiver may be down: a failed post is retried by the queue. The ids are stable, so a retry that
   // follows a post that did arrive sends the same span ids again, never a new span.
   maxAttempts: 5,
   async handler({ input }) {
+    if (input.truth) {
+      const payload = await truthPayloadOf(getDb(), input.runId, input.truth)
+      // A pass deleted since: nothing to send.
+      if (!payload) return
+      const sent = await exportTrace(payload)
+      console.log(
+        JSON.stringify({
+          event: 'trace_truth_exported',
+          runId: input.runId,
+          scorer: input.truth.scorer,
+          label: input.truth.label,
+          sent,
+        }),
+      )
+      return
+    }
     if (input.verdict) {
       const payload = await verdictPayloadOf(getDb(), input.verdict)
       // A verdict deleted since, or one that holds no label of the judge: nothing to send.
