@@ -524,7 +524,7 @@ export type TaskCard = {
   pullRequestUrl: string | null
   headSha: string | null
   costUsd: number
-  /** How many times the checks ran, which is how many attempts the task has used. */
+  /** The attempt of the current run the checks last ran in, as the timeline labels it: how many attempts the task has used. */
   attempts: number
   createdAt: string
   /** The last time anything happened to the task. */
