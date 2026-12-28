@@ -7,10 +7,8 @@ import { LoopTraceUnreached, type LoopTraceJudges } from '../trace/evaluators'
 import type { CurrentJudge } from './calibration-store'
 import {
   ASK_EVERY_MS,
-  GROUND_TRUTH,
-  OUTCOME_MAPPING,
+  calibrationAsk,
   calibrationPeriod,
-  judgeLabelsOf,
   type LoopTraceAnswer,
 } from './looptrace-calibration'
 import { SCORERS, type Scorer, type ScorerKey } from './scorers'
@@ -78,13 +76,7 @@ async function askOne(
       })
       return
     }
-    const answer = await deps.looptrace.calibrate(evaluator.id, {
-      from: period.from.toISOString(),
-      to: period.to.toISOString(),
-      groundTruth: { ...GROUND_TRUTH },
-      mapping: { pass: [...OUTCOME_MAPPING.pass], fail: [...OUTCOME_MAPPING.fail] },
-      judgeLabels: judgeLabelsOf(scorer),
-    })
+    const answer = await deps.looptrace.calibrate(evaluator.id, calibrationAsk(scorer, period))
     await deps.db.insert(scorerLooptraceCalibration).values({
       ...base,
       outcome: 'answered',

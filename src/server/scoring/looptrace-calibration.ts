@@ -1,4 +1,5 @@
 import type { LoopTraceStatus } from '../../shared/panel'
+import type { CalibrationAsk } from '../trace/evaluators'
 import { OUTCOME_LABELS, type OutcomeLabel } from '../trace/outcome'
 
 import { CALIBRATION_MIN_LABELS, type CalibrationStatus } from './calibration'
@@ -47,6 +48,13 @@ export const OUTCOME_MAPPING: { pass: OutcomeLabel[]; fail: OutcomeLabel[] } = {
 /** The ground truth: the outcome evaluation the factory sends on each pass. */
 export const GROUND_TRUTH = { source: 'span_evaluation', name: 'outcome' } as const
 
+/**
+ * What a pass whose outcome changed pairs with: a pass sent back and then released carries both labels, and the
+ * work it judged was sent back, so its outcome is the fail. `worst` takes a fail over a pass, the latest among
+ * equals; LoopTrace's default, `single`, would leave every such pass out of the calibration.
+ */
+export const TRUTH_RESOLUTION = 'worst' satisfies CalibrationAsk['truthResolution']
+
 /** A scorer's judged labels, split into pass and fail. The one that says the judge could not tell is sent as `abstain`. */
 export function judgeLabelsOf(scorer: Scorer): { pass: string[]; fail: string[] } {
   const judged = scorer.labels.filter((label) => label.judged)
@@ -65,6 +73,18 @@ export function calibrationPeriod(now: Date, otherJudgeLastAt: Date | undefined)
   const floor = now.getTime() - PERIOD_MS
   const after = otherJudgeLastAt ? otherJudgeLastAt.getTime() + 1 : floor
   return { from: new Date(Math.max(floor, after)), to: now }
+}
+
+/** The calibration the factory asks LoopTrace for: a scorer's verdicts against the outcome of each pass. */
+export function calibrationAsk(scorer: Scorer, period: { from: Date; to: Date }): CalibrationAsk {
+  return {
+    from: period.from.toISOString(),
+    to: period.to.toISOString(),
+    groundTruth: { ...GROUND_TRUTH },
+    mapping: { pass: [...OUTCOME_MAPPING.pass], fail: [...OUTCOME_MAPPING.fail] },
+    judgeLabels: judgeLabelsOf(scorer),
+    truthResolution: TRUTH_RESOLUTION,
+  }
 }
 
 export type LoopTraceAnswer = {
