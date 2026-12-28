@@ -250,6 +250,19 @@ export const QUALITY_GATES = [
   'src/server/panel/repository-configuration.ts',
   'evals/baseline.json',
   'evals/cases.json',
+  // What decides whether a judge is trusted, what a pass's real outcome was, and when an integrated change is
+  // rolled back. A change here could loosen the loop that judges the factory's own work, and no evaluation
+  // measures it, so a person reads it.
+  'src/server/scoring/',
+  'src/server/agents/prompts/scorers.ts',
+  'src/server/trace/outcome.ts',
+  'src/server/trace/outcome-store.ts',
+  'src/server/trace/monitors.ts',
+  'src/server/trace/monitor-webhook.ts',
+  'src/server/metrics/config-watch.ts',
+  'src/server/metrics/binomial.ts',
+  'src/server/metrics/config.ts',
+  'src/server/factory/config-watch.ts',
   // The setup files `vitest.config.ts` names: they run before every test of their project (#1046).
   'src/test/quiet-jsdom-css.ts',
   'src/test/jsdom-resize-observer.ts',
