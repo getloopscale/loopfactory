@@ -9,9 +9,12 @@ import type { Baseline, CaseResult } from './compare'
 import {
   EVALS_DATASET,
   pairedExperiment,
+  pairedUnmeasured,
   passRateSchema,
+  underpowered,
   type DatasetCase,
   type LooptraceRecord,
+  type PassRateComparison,
 } from './looptrace-experiment'
 import { checkWithRecord, type QuickRun } from './suite'
 
@@ -97,7 +100,7 @@ type StubItem = { traceId: string; split: string; metadata?: Record<string, unkn
 type StubRun = Record<string, unknown> & { id: string; datasetId: string; status: string; datasetVersion: number }
 
 /** LoopTrace over `/v1/lens` as the recorded document describes it, holding what it was sent. */
-function stubLooptrace(verdict: Verdict = 'non_inferior') {
+function stubLooptrace(verdict: Verdict = 'non_inferior', minimumDetectableEffect = 0.35) {
   const createdAt = '2026-12-28T12:00:00.000Z'
   const datasets = new Map<string, { id: string; name: string; version: number; items: StubItem[] }>()
   const runs = new Map<string, StubRun>()
@@ -222,7 +225,7 @@ function stubLooptrace(verdict: Verdict = 'non_inferior') {
         difference: verdict === 'inferior' ? -0.4 : 0,
         standardError: 0.12,
         ci95: verdict === 'inferior' ? { lower: -0.7, upper: -0.1 } : { lower: -0.3, upper: 0.25 },
-        minimumDetectableEffect: 0.35,
+        minimumDetectableEffect,
         margin,
         verdict,
       })
@@ -299,6 +302,7 @@ async function check(options: {
   env?: Record<string, string>
   run?: QuickRun
   paired?: boolean
+  requirePairedPower?: boolean
 }) {
   const records: Pass[] = []
   const checked = await checkWithRecord(Date.now(), {
@@ -314,6 +318,7 @@ async function check(options: {
     find: () => undefined,
     record: (pass) => records.push(pass),
     commit: () => 'c'.repeat(40),
+    ...(options.requirePairedPower ? { requirePairedPower: true } : {}),
     ...(options.paired === false
       ? {}
       : {
@@ -484,5 +489,181 @@ describe('an evals:check against LoopTrace (#1668)', () => {
 
   it('reads the pass rate with exactly the fields the contract declares', () => {
     expect(Object.keys(passRateSchema.shape).sort()).toEqual([...TRACE_ROUTES.pairedComparison.reads.fields].sort())
+  })
+})
+
+/** A comparison LoopTrace answered, with the pass rate of the check of #1686 on production unless told otherwise. */
+const reached = (over: Partial<PassRateComparison> = {}): LooptraceRecord => ({
+  status: 'reached',
+  datasetId: 'ds-1',
+  datasetVersion: 27,
+  baselineRunId: 'run-1',
+  candidateRunId: 'run-2',
+  unposted: [],
+  passRate: {
+    method: 'agresti_min_wald',
+    n: 4,
+    difference: 0,
+    standardError: 0.1667,
+    interval: { lower: -0.3267, upper: 0.3267 },
+    minimumDetectableEffect: 0.4669,
+    margin: 0.2,
+    verdict: 'inconclusive',
+    ...over,
+  },
+})
+
+describe('the power of the paired comparison (#1704)', () => {
+  it('calls a comparison whose minimum detectable effect is above its margin underpowered, with the numbers', () => {
+    // Arrange
+    const record = reached()
+
+    // Act
+    const note = underpowered(record)
+
+    // Assert
+    expect(note).toBe(
+      "LoopTrace's paired comparison is underpowered: its minimum detectable effect is 47 points, above the margin of 20 points, " +
+        'so 4 paired cases cannot show a drop the margin guards against (verdict inconclusive)',
+    )
+  })
+
+  it('finds a comparison whose minimum detectable effect is at its margin powered', () => {
+    // Arrange
+    const record = reached({ minimumDetectableEffect: 0.2 })
+
+    // Act
+    const note = underpowered(record)
+
+    // Assert
+    expect(note).toBeUndefined()
+  })
+
+  it('calls an inconclusive comparison with no minimum detectable effect underpowered', () => {
+    // Arrange
+    const record = reached({ minimumDetectableEffect: null })
+
+    // Act
+    const note = underpowered(record)
+
+    // Assert
+    expect(note).toMatch(/^LoopTrace's paired comparison is underpowered: its minimum detectable effect is unknown/)
+  })
+
+  it('says nothing of power when LoopTrace was not reached', () => {
+    // Arrange
+    const record: LooptraceRecord = { status: 'unreached', reason: 'tracing is off' }
+
+    // Act
+    const note = underpowered(record)
+
+    // Assert
+    expect(note).toBeUndefined()
+  })
+
+  it('leaves an inferior verdict to its refusal, which names the minimum detectable effect already', () => {
+    // Arrange
+    const record = reached({ verdict: 'inferior', difference: -0.5 })
+
+    // Act
+    const note = underpowered(record)
+
+    // Assert
+    expect(note).toBeUndefined()
+  })
+
+  it('counts an inconclusive, underpowered comparison as not measured', () => {
+    // Arrange
+    const record = reached()
+
+    // Act
+    const reason = pairedUnmeasured(record)
+
+    // Assert
+    expect(reason).toBe(underpowered(record))
+  })
+
+  it('counts an underpowered comparison that showed the candidate non-inferior as measured', () => {
+    // Arrange
+    const record = reached({ verdict: 'non_inferior' })
+
+    // Act
+    const reason = pairedUnmeasured(record)
+
+    // Assert
+    expect(reason).toBeUndefined()
+  })
+})
+
+describe('an underpowered evals:check (#1704)', () => {
+  it('records no pass when the mode requires power, and still passes the check itself', async () => {
+    // Arrange
+    const looptrace = stubLooptrace('inconclusive', 0.47)
+
+    // Act
+    const { checked, records } = await check({ send: looptrace.send as typeof fetch, requirePairedPower: true })
+
+    // Assert
+    expect(records).toEqual([])
+    expect(checked).toMatchObject({
+      ok: true,
+      reasons: [],
+      recorded: false,
+      notRecorded: expect.stringMatching(/^LoopTrace's paired comparison is underpowered: /),
+    })
+  })
+
+  it('records the pass as today when the mode does not require power, and reports the missing power', async () => {
+    // Arrange
+    const looptrace = stubLooptrace('inconclusive', 0.47)
+
+    // Act
+    const { checked, records } = await check({ send: looptrace.send as typeof fetch })
+
+    // Assert
+    expect(records).toHaveLength(1)
+    expect(checked).toMatchObject({
+      ok: true,
+      recorded: true,
+      underpowered: expect.stringMatching(/^LoopTrace's paired comparison is underpowered: /),
+    })
+  })
+
+  it('records the pass of an inconclusive comparison that has the power, when the mode requires it', async () => {
+    // Arrange
+    const looptrace = stubLooptrace('inconclusive', 0.18)
+
+    // Act
+    const { checked, records } = await check({ send: looptrace.send as typeof fetch, requirePairedPower: true })
+
+    // Assert
+    expect(records).toHaveLength(1)
+    expect(checked).toMatchObject({ ok: true, recorded: true })
+    expect(checked).not.toHaveProperty('underpowered')
+  })
+
+  it('records the pass as today when LoopTrace was not reached, even when the mode requires power', async () => {
+    // Arrange
+    const env = {}
+
+    // Act
+    const { checked, records } = await check({ env, requirePairedPower: true })
+
+    // Assert
+    expect(records).toHaveLength(1)
+    expect(checked).toMatchObject({ ok: true, recorded: true, looptrace: { status: 'unreached' } })
+  })
+
+  it('still refuses an inferior candidate when the mode requires power', async () => {
+    // Arrange
+    const looptrace = stubLooptrace('inferior', 0.47)
+
+    // Act
+    const { checked, records } = await check({ send: looptrace.send as typeof fetch, requirePairedPower: true })
+
+    // Assert
+    expect(records).toEqual([])
+    expect(checked.ok).toBe(false)
+    expect(checked.reasons).toEqual([expect.stringMatching(/calls the candidate inferior on the pass rate/)])
   })
 })
