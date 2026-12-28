@@ -2,7 +2,13 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 
-import { checkDatabase, startCheckDatabase, isolatedPostgres, postgres } from './check-database'
+import {
+  checkDatabase,
+  startCheckDatabase,
+  isolatedPostgres,
+  postgres,
+  transferTimeoutMs,
+} from './check-database'
 
 const env = {
   DATABASE_URL: 'postgres://factory:p%40ss@localhost:54329/factory',
@@ -15,9 +21,10 @@ function fake() {
     stop,
     localTools: vi.fn<typeof postgres.localTools>(() => undefined),
     sourceMajor: vi.fn<typeof postgres.sourceMajor>(async () => 17),
+    sourceBytes: vi.fn<typeof postgres.sourceBytes>(async () => 1_000_000),
     start: vi.fn((_socket: string) => stop),
     sql: vi.fn(async (_url: object, _statement: string) => {}),
-    transfer: vi.fn((tool: string, _url: object, file: string) => {
+    transfer: vi.fn((tool: string, _url: object, file: string, _tools?: unknown, _timeoutMs?: number) => {
       if (tool === 'pg_dump') writeFileSync(file, 'dump')
       else expect(existsSync(file)).toBe(true)
     }),
@@ -63,8 +70,16 @@ it('restores and migrates a distinct copy per check and preserves explicit lease
       { host: 'localhost', port: 54329, user: 'factory', password: 'p@ss', database: 'factory' },
       file,
       undefined,
+      transferTimeoutMs(1_000_000),
     )
-    expect(io.transfer).toHaveBeenNthCalledWith(i * 2 + 2, 'pg_restore', target, file, undefined)
+    expect(io.transfer).toHaveBeenNthCalledWith(
+      i * 2 + 2,
+      'pg_restore',
+      target,
+      file,
+      undefined,
+      transferTimeoutMs(1_000_000),
+    )
     expect(existsSync(file)).toBe(false)
     expect(io.migrate).toHaveBeenNthCalledWith(i + 1, target, 'drizzle', expect.any(AbortSignal))
     expect(io.migrate.mock.invocationCallOrder[i]).toBeGreaterThan(
@@ -131,8 +146,9 @@ it.each(['create', 'migrate'])(
     if (step === 'create') io.sql.mockResolvedValueOnce(undefined).mockReturnValueOnce(pending)
     else io.migrate.mockReturnValueOnce(pending)
     const check = startCheckDatabase(env, io)
-    await Promise.resolve()
-    await Promise.resolve()
+    await vi.waitFor(() =>
+      expect(step === 'create' ? io.sql : io.migrate).toHaveBeenCalledTimes(step === 'create' ? 2 : 1),
+    )
     const cleanup = check.dispose()
     expect(io.sql).toHaveBeenCalledTimes(2)
     finish()
@@ -438,3 +454,24 @@ it.each([
     expect(io.start).not.toHaveBeenCalled()
   },
 )
+
+it('gives pg_dump and pg_restore time in proportion to the size of the source database', async () => {
+  // Production's database reached 2.2 GB, and a dump capped at five minutes timed out on every evals:check.
+  const io = fake()
+  io.sourceBytes.mockResolvedValue(2_300_000_000)
+  const db = await checkDatabase(env, io)
+  try {
+    expect(io.transfer.mock.calls.map((c) => [c[0], c[4]])).toEqual([
+      ['pg_dump', transferTimeoutMs(2_300_000_000)],
+      ['pg_restore', transferTimeoutMs(2_300_000_000)],
+    ])
+    expect(transferTimeoutMs(2_300_000_000)).toBeGreaterThanOrEqual(15 * 60_000)
+  } finally {
+    await db.dispose()
+  }
+})
+
+it('keeps five minutes for a small database', () => {
+  expect(transferTimeoutMs(0)).toBe(5 * 60_000)
+  expect(transferTimeoutMs(50_000_000)).toBe(5 * 60_000)
+})
