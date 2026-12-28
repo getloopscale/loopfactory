@@ -290,6 +290,7 @@ async function refuseWhileBlocked(
 async function clarificationsOf(deps: RunTaskDeps, taskId: number) {
   const rows = await deps.db
     .select({
+      questionId: questionTable.id,
       origin: questionTable.origin,
       question: questionTable.body,
       answer: questionTable.answer,
@@ -300,6 +301,7 @@ async function clarificationsOf(deps: RunTaskDeps, taskId: number) {
     .where(and(eq(questionTable.taskId, taskId), isNotNull(questionTable.answer)))
     .orderBy(asc(questionTable.id))
   return rows.map((r) => ({
+    questionId: r.questionId,
     origin: r.origin,
     question: r.question,
     answer: r.answer ?? '',
