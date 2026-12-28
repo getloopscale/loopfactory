@@ -2,6 +2,7 @@ import { toUSVString } from 'node:util'
 import { and, eq, gt, isNotNull, isNull, notExists, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 
+import { FORBIDDEN_PATHS } from './harness'
 import { activeConfiguration } from './role-instructions'
 import { matches } from '../ingest/triggers'
 import { acceptsVerifiedWriters, type Rule } from '../../shared/repository-configuration'
@@ -41,6 +42,14 @@ export function parseQuestion(text: string): string | undefined {
   return body.slice(0, QUESTION_MAX)
 }
 
+/** Added under a question that names a path the builder may not touch, so the reader sees the rule the question refers to. */
+export const FORBIDDEN_PATH_NOTE = `The factory never changes files under ${FORBIDDEN_PATHS.map((p) => `\`${p}\``).join(', ')}; a person must make any change there.`
+
+/** Does the question name a path under one the builder may not touch? */
+function mentionsForbiddenPath(body: string): boolean {
+  return FORBIDDEN_PATHS.some((p) => body.includes(p))
+}
+
 /**
  * The comment that asks the issue a question. The question is an agent's text, and the agent read an issue
  * anybody may have written, so it goes through `plain()`: no mention, link, image or HTML in it is live.
@@ -52,6 +61,7 @@ export function questionComment(taskId: number, body: string): string {
     '',
     plain(body),
     '',
+    ...(mentionsForbiddenPath(body) ? [FORBIDDEN_PATH_NOTE, ''] : []),
     'Reply in a comment on this issue. The work continues from where it stopped.',
     '',
     FACTORY_SIGNATURE,

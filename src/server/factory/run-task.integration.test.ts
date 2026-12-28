@@ -2694,29 +2694,19 @@ describe('runTask review loop', () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     try {
       vi.setSystemTime(new Date('2026-12-27T19:59:00Z'))
-      // With no known stop, the first task picks Claude and records the provider's refusal.
-      const first = await runTask(
-        deps(new FakeSandbox(changed()), {
-          harness: { ...okHarness, name: 'codex' },
-          automaticReviewers: () => [
-            candidate({
-              ...okHarness,
-              name: 'claude-code',
-              run: async () => ({
-                ok: false,
-                summary: 'usage limit',
-                quota: { message: 'usage limit', resetsAt: 'Dec 27, 8pm (UTC)' },
-              }),
-            }),
-          ],
-        }),
-        await seedTask(8),
-      )
-      expect(first).toMatchObject({
-        status: 'failed',
-        stage: 'review',
-        error: expect.stringContaining('claude-code quota ran out'),
-      })
+      // An earlier task recorded Claude's quota stop and when it comes back.
+      await getDb()
+        .insert(stageEvent)
+        .values({
+          taskId: await seedTask(8),
+          stage: 'failed',
+          detail: {
+            quota: true,
+            error: 'the claude-code quota ran out, resets Dec 27, 8pm (UTC): usage limit',
+            resetsAt: 'Dec 27, 8pm (UTC)',
+            resumesAt: reset.toISOString(),
+          },
+        })
 
       // A later refusal with no usable renewal cannot cancel the known stop.
       await getDb()
@@ -2759,6 +2749,61 @@ describe('runTask review loop', () => {
       .orderBy(stageEvent.id)
     expect(stages[0].detail).toMatchObject({ reviewer: 'codex', reviewerReason: reason })
     expect(stages[1].detail).not.toHaveProperty('reviewerReason')
+  })
+
+  it('reviews with the builder when the automatic reviewer runs out of quota mid-run (#1584)', async () => {
+    const id = await seedTask()
+    const builder = resumableBuilder()
+    const fallback = approving()
+    const claude: CodingHarness = {
+      ...okHarness,
+      name: 'claude-code',
+      run: async () => ({
+        ok: false,
+        summary: 'usage limit',
+        quota: { message: 'usage limit', resetsAt: 'Dec 30th, 2026 1:29 PM' },
+      }),
+    }
+    const result = await runTask(
+      deps(new FakeSandbox(changed()), {
+        harness: {
+          ...builder,
+          name: 'codex',
+          run: (backend, input) =>
+            input.role === 'reviewer' ? fallback.run(backend, input) : builder.run(backend, input),
+        },
+        automaticReviewers: () => [candidate(claude)],
+      }),
+      id,
+    )
+
+    expect(result).toMatchObject({ status: 'done', pullRequestUrl: PR_URL })
+    expect(fallback.prompts).toHaveLength(1)
+    const reason =
+      'Skipped claude-code because its quota is exhausted until 2026-12-30T13:29:00.000Z.'
+    expect(await reviewsOf(id)).toMatchObject([
+      { reviewer: 'codex', verdict: 'approve', summary: expect.stringContaining(reason) },
+    ])
+    const stages = await getDb()
+      .select()
+      .from(stageEvent)
+      .where(eq(stageEvent.taskId, id))
+      .orderBy(stageEvent.id)
+    const reviews = stages.filter((s) => s.stage === 'review').map((s) => s.detail)
+    expect(reviews).toMatchObject([
+      { reviewer: 'claude-code' },
+      { reviewer: 'codex', reviewerReason: reason },
+    ])
+    expect(stages.some((s) => s.stage === 'failed')).toBe(false)
+    const runs = await getDb()
+      .select()
+      .from(agentRun)
+      .where(and(eq(agentRun.taskId, id), eq(agentRun.role, 'reviewer')))
+      .orderBy(agentRun.id)
+    expect(runs.map((r) => [r.harness, r.quota])).toEqual([
+      ['claude-code', true],
+      ['codex', false],
+    ])
   })
 
   it('opens the pull request with the review in it when the reviewer approves', async () => {
@@ -3812,6 +3857,138 @@ describe('runTask planning before it builds', () => {
       model: 'plan-model',
       effort: 'high',
     })
+  })
+
+  /** Codex as the default planner, refused for its quota. */
+  const outOfQuota = (): CodingHarness & { asked: number } => {
+    const planner: CodingHarness & { asked: number } = {
+      name: 'codex',
+      egress: agentEgress,
+      asked: 0,
+      run: async () => {
+        planner.asked++
+        return {
+          ok: false,
+          summary: 'limit',
+          quota: { message: "You've hit your usage limit.", resetsAt: 'Dec 30th, 2026 1:29 PM' },
+        }
+      },
+      resume: async () => ({ ok: false, summary: 'not asked again' }),
+    }
+    return planner
+  }
+
+  const planStages = async (id: number) =>
+    (
+      await getDb()
+        .select()
+        .from(stageEvent)
+        .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'plan')))
+        .orderBy(stageEvent.id)
+    ).map((s) => s.detail)
+
+  it('plans with the builder when the default planner runs out of quota, and opens the pull request (#1584)', async () => {
+    const id = await seedTask()
+    const planner = outOfQuota()
+    const builder = planningBuilder([`Read it.\n${JSON.stringify(plan)}`])
+
+    const result = await runTask(
+      deps(twoFiles(), {
+        harness: builder,
+        reviewer: approvingPlan(),
+        planner: () => planner,
+        automaticPlanner: () => true,
+        planFirst: true,
+      }),
+      id,
+    )
+
+    expect(result).toMatchObject({ status: 'done', pullRequestUrl: PR_URL })
+    expect(planner.asked).toBe(1)
+    const [stored] = await getDb().select().from(changePlan).where(eq(changePlan.taskId, id))
+    expect(stored).toMatchObject({ harness: 'fake-agent', plan })
+    const runs = await getDb()
+      .select()
+      .from(agentRun)
+      .where(eq(agentRun.taskId, id))
+      .orderBy(agentRun.id)
+    expect(runs.map((r) => [r.role, r.harness, r.quota])).toEqual([
+      ['planner', 'codex', true],
+      ['planner', 'fake-agent', false],
+      ['builder', 'fake-agent', false],
+      ['reviewer', 'fake-reviewer', false],
+    ])
+    expect(await planStages(id)).toMatchObject([
+      { harness: 'codex' },
+      {
+        harness: 'fake-agent',
+        plannerReason:
+          'Skipped codex because its quota is exhausted until 2026-12-30T13:29:00.000Z.',
+      },
+    ])
+  })
+
+  it('skips a default planner whose quota is exhausted, and says why on the plan stage (#1584)', async () => {
+    const resumesAt = '2099-01-01T00:00:00.000Z'
+    await getDb()
+      .insert(stageEvent)
+      .values({
+        taskId: await seedTask(8),
+        stage: 'failed',
+        detail: {
+          quota: true,
+          error: 'the codex quota ran out, resets Jan 1st, 2099 12:00 AM: limit',
+          resetsAt: 'Jan 1st, 2099 12:00 AM',
+          resumesAt,
+        },
+      })
+    const id = await seedTask()
+    const planner = outOfQuota()
+    const builder = planningBuilder([`Read it.\n${JSON.stringify(plan)}`])
+
+    const result = await runTask(
+      deps(twoFiles(), {
+        harness: builder,
+        reviewer: approvingPlan(),
+        planner: () => planner,
+        automaticPlanner: () => true,
+        planFirst: true,
+      }),
+      id,
+    )
+
+    expect(result).toMatchObject({ status: 'done' })
+    expect(planner.asked).toBe(0)
+    expect(await planStages(id)).toEqual([
+      expect.objectContaining({
+        harness: 'fake-agent',
+        plannerReason: `Skipped codex because its quota is exhausted until ${resumesAt}.`,
+      }),
+    ])
+  })
+
+  it('keeps the quota wait when the planner the owner chose runs out', async () => {
+    const id = await seedTask()
+    const planner = outOfQuota()
+    const builder = planningBuilder([`Read it.\n${JSON.stringify(plan)}`])
+
+    const result = await runTask(
+      deps(twoFiles(), {
+        harness: builder,
+        reviewer: approvingPlan(),
+        planner: () => planner,
+        automaticPlanner: () => false,
+        planFirst: true,
+      }),
+      id,
+    )
+
+    expect(result).toMatchObject({
+      status: 'failed',
+      stage: 'plan',
+      error: expect.stringContaining('the codex quota ran out, resets Dec 30th, 2026 1:29 PM'),
+    })
+    expect(builder.first).toEqual([])
   })
 
   it('gives the reviewer the plan and records a file changed outside it', async () => {
@@ -7007,6 +7184,83 @@ describe('runTask waiting for an answer', () => {
       expect(reviewer.prompts[0]).not.toContain(note)
     })
   })
+
+  it.each(['pushed branch', 'integration branch'])(
+    'recovers an answered question from the %s when the snapshot template is missing',
+    async (source) => {
+      const id = await seedTask()
+      const pushed = source === 'pushed branch'
+      const note = 'Keep the existing function signature.'
+      if (pushed) branchPushed()
+      const original = new FakeSandbox(changed())
+      const builder = askingBuilder()
+      await runTask(
+        deps(original, { harness: builder }),
+        id,
+        undefined,
+        pushed ? { feedback: note } : undefined,
+      )
+      replies(owner())
+      await poll(original)
+
+      const sandbox = new FakeSandbox(changed())
+      const restore = vi
+        .spyOn(sandbox, 'restore')
+        .mockRejectedValue(new Error("404: template 'snap-1' not found"))
+      const prompts: string[] = []
+      builder.run = async (_backend, input) => {
+        prompts.push(input.prompt)
+        dirty = true
+        return { ok: true, summary: 'Counted the ellipsis.', sessionId: 'fresh', costUsd: 0.1 }
+      }
+      const result = await resumeTask(deps(sandbox, { harness: builder }), id)
+      expect(result).toMatchObject({ status: 'done', pullRequestUrl: PR_URL })
+      expect(restore).toHaveBeenCalledExactlyOnceWith('snap-1', expect.anything())
+      expect(sandbox.specs).toHaveLength(1)
+      expectCredentialOnlyForNetworkSteps(sandbox)
+      const commands = sandbox.backend.commands
+      expect(commands.some((c) => c.includes('fetch origin factory/7'))).toBe(pushed)
+      expect(
+        commands.some((c) =>
+          c.includes(pushed ? 'checkout -B factory/7 FETCH_HEAD' : 'checkout -b factory/7'),
+        ),
+      ).toBe(true)
+      expect(builder.seen).toEqual([])
+      expect(prompts).toHaveLength(1)
+      expect(prompts[0]).toContain('Write truncate(text, max).')
+      expect(prompts[0]).toContain('Should max count the ellipsis?')
+      expect(prompts[0]).toContain('Yes, count it.')
+      expect(prompts[0]).toContain('from paulo')
+      if (pushed) expect(prompts[0]).toContain(note)
+      const [stored] = await getDb().select().from(question).where(eq(question.taskId, id))
+      expect(stored.resumedAt).not.toBeNull()
+      const events = await getDb().select().from(stageEvent).where(eq(stageEvent.taskId, id))
+      expect(events.map((e) => e.detail)).toContainEqual(
+        expect.objectContaining({ resumed: true, attempt: stored.attempt }),
+      )
+      const done = events.find((e) => e.stage === 'done')!
+      expect((done.detail as { costUsd: number }).costUsd).toBeGreaterThan(0.15)
+    },
+  )
+
+  it.each(['restore', 'create'])(
+    'propagates a %s failure without retrying a fresh sandbox',
+    async (step) => {
+      const id = await seedTask()
+      const sandbox = new FakeSandbox(changed())
+      const run = deps(sandbox, { harness: askingBuilder() })
+      await runTask(run, id)
+      replies(owner())
+      await poll(sandbox)
+      const failure = new Error('503: provider unavailable')
+      vi.spyOn(sandbox, 'restore').mockRejectedValue(
+        step === 'restore' ? failure : new Error("404: template 'snap-1' not found"),
+      )
+      const create = vi.spyOn(sandbox, 'create').mockRejectedValue(failure)
+      expect(await resumeTask(run, id)).toMatchObject({ status: 'failed', stage: 'sandbox' })
+      expect(create).toHaveBeenCalledTimes(step === 'restore' ? 0 : 1)
+    },
+  )
 
   it('resumes the same session in a restored sandbox with the answer, and finishes the task', async () => {
     const id = await seedTask()
