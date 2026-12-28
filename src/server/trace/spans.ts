@@ -34,8 +34,13 @@ export type PassEvent = {
   at: Date
 }
 
-type Value = string | number | boolean
+/** A number sent as an OTLP double even when it is whole, so a reader that wants a number never gets a string. */
+export type Double = { double: number }
+type Value = string | number | boolean | Double
 export type Attributes = Record<string, Value | null | undefined>
+
+export const double = (value: number | null): Double | null =>
+  value === null ? null : { double: value }
 
 /** The attribute Looptrace groups traces into sessions by (assumed: its source was not reachable). */
 export const SESSION_ATTRIBUTE = 'session.id'
@@ -60,6 +65,8 @@ export const spanIdOf = (runId: number, seq: number | 'root') =>
 export const INPUT_ATTRIBUTE = 'input.value'
 export const OUTPUT_ATTRIBUTE = 'output.value'
 export const OPERATION_ATTRIBUTE = 'gen_ai.operation.name'
+/** The cost the pass measured, in USD, which LoopTrace takes over its price table (loop-trace#75). */
+export const COST_ATTRIBUTE = 'gen_ai.usage.cost'
 
 const text = (value: string | null | undefined) =>
   value === null || value === undefined ? null : redactSecrets(value)
@@ -70,13 +77,15 @@ export function attributes(values: Attributes) {
   return Object.entries(values).flatMap(([key, value]) => {
     if (value === null || value === undefined) return []
     const wrapped =
-      typeof value === 'string'
-        ? { stringValue: value }
-        : typeof value === 'boolean'
-          ? { boolValue: value }
-          : Number.isInteger(value)
-            ? { intValue: String(value) }
-            : { doubleValue: value }
+      typeof value === 'object'
+        ? { doubleValue: value.double }
+        : typeof value === 'string'
+          ? { stringValue: value }
+          : typeof value === 'boolean'
+            ? { boolValue: value }
+            : Number.isInteger(value)
+              ? { intValue: String(value) }
+              : { doubleValue: value }
     return [{ key, value: wrapped }]
   })
 }
@@ -146,6 +155,7 @@ export function passToOtlp(run: PassRun, task: PassTask, events: PassEvent[]) {
       'gen_ai.request.model': run.model,
       'gen_ai.usage.input_tokens': run.tokensIn,
       'gen_ai.usage.output_tokens': run.tokensOut,
+      [COST_ATTRIBUTE]: double(run.costUsd),
       'factory.role': run.role,
       'factory.attempt': run.attempt,
       'factory.harness': run.harness,

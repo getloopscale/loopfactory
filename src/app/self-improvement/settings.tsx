@@ -1,4 +1,6 @@
-import { Button, Input } from '@getloopscale/ui'
+import { NativeSelect } from 'loopzero-ui/native-select'
+import { Checkbox } from 'loopzero-ui/checkbox'
+import { Button, Input, Table } from '@getloopscale/ui'
 import { useState } from 'react'
 
 import type {
@@ -6,7 +8,7 @@ import type {
   ScorerRuleView,
   SelfImprovementBoard,
 } from '../../shared/panel'
-import { Quiet, Row, Rows, TABLE } from '../components/ui/Surface'
+import { Quiet, Row, Rows } from '../components/ui/Surface'
 import { post, put } from '../lib/api'
 import { useCopy } from '../lib/copy'
 import { ago } from '../lib/format'
@@ -74,17 +76,16 @@ function ScorerRow({
     }
 
   return (
-    <tr className={TABLE.row}>
-      <td className={`${TABLE.td} whitespace-nowrap font-medium text-foreground`}>{name}</td>
-      <td className={TABLE.td}>
-        <input
-          type="checkbox"
+    <Table.Row>
+      <Table.Cell className="whitespace-nowrap font-medium text-foreground">{name}</Table.Cell>
+      <Table.Cell>
+        <Checkbox
           aria-label={s.enabledOf(name)}
           checked={enabled}
-          onChange={(e) => changed(setEnabled)(e.target.checked)}
+          onCheckedChange={(on) => changed(setEnabled)(on === true)}
         />
-      </td>
-      <td className={TABLE.td}>
+      </Table.Cell>
+      <Table.Cell>
         <Input
           type="number"
           min={0}
@@ -96,8 +97,8 @@ function ScorerRow({
           onChange={(e) => changed(setSample)(e.target.value)}
           className="h-8 w-20 font-mono tabular-nums"
         />
-      </td>
-      <td className={`${TABLE.td} w-full`}>
+      </Table.Cell>
+      <Table.Cell>
         <Input
           aria-label={s.modelOf(name)}
           value={model}
@@ -106,8 +107,8 @@ function ScorerRow({
           className="h-8 min-w-48 font-mono text-xs"
         />
         {error ? <p className="mt-1 text-xs text-destructive">{error}</p> : null}
-      </td>
-      <td className={`${TABLE.td} whitespace-nowrap text-right`}>
+      </Table.Cell>
+      <Table.Cell align="right" className="whitespace-nowrap">
         <Button
           size="sm"
           disabled={!dirty || !valid || state === 'saving'}
@@ -115,8 +116,8 @@ function ScorerRow({
         >
           {state === 'saving' ? s.saving : state === 'saved' && !dirty ? s.saved : s.save}
         </Button>
-      </td>
-    </tr>
+      </Table.Cell>
+    </Table.Row>
   )
 }
 
@@ -208,17 +209,17 @@ function Backfill({
       <div className="flex flex-wrap items-end gap-3">
         <label className="space-y-1 text-xs text-muted-foreground">
           <span className="block">{s.scorer}</span>
-          <select
+          <NativeSelect
             value={request.scorer}
             onChange={(e) => set('scorer')(e.target.value)}
-            className="h-8 rounded-md border border-border bg-background px-2 text-sm text-foreground"
+            className="w-auto"
           >
             {board.rules.map((rule) => (
               <option key={rule.scorer} value={rule.scorer}>
                 {c.scorers[rule.scorer] ?? rule.title}
               </option>
             ))}
-          </select>
+          </NativeSelect>
         </label>
         <label className="space-y-1 text-xs text-muted-foreground">
           <span className="block">{s.from}</span>
@@ -444,17 +445,17 @@ export function Settings({
           <p className="mt-1 max-w-3xl text-muted-foreground">{s.scorersAbout}</p>
         </div>
         <div className="overflow-x-auto rounded-lg border border-border">
-          <table className={TABLE.table}>
-            <thead className={TABLE.head}>
-              <tr>
-                <th className={TABLE.th}>{s.scorer}</th>
-                <th className={TABLE.th}>{s.enabled}</th>
-                <th className={TABLE.th}>{s.sample}</th>
-                <th className={TABLE.th}>{s.model}</th>
-                <th className={TABLE.th} />
-              </tr>
-            </thead>
-            <tbody>
+          <Table>
+            <Table.Header>
+              <Table.Row>
+                <Table.HeaderCell>{s.scorer}</Table.HeaderCell>
+                <Table.HeaderCell>{s.enabled}</Table.HeaderCell>
+                <Table.HeaderCell>{s.sample}</Table.HeaderCell>
+                <Table.HeaderCell>{s.model}</Table.HeaderCell>
+                <Table.HeaderCell />
+              </Table.Row>
+            </Table.Header>
+            <Table.Body>
               {board.rules.map((rule) => (
                 <ScorerRow
                   key={rule.scorer}
@@ -463,8 +464,8 @@ export function Settings({
                   onSaved={reload}
                 />
               ))}
-            </tbody>
-          </table>
+            </Table.Body>
+          </Table>
         </div>
       </section>
       <Threshold board={board} onSaved={reload} />

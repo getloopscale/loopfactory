@@ -907,8 +907,8 @@ describe('repositories', () => {
     })
     mount()
     await waitFor(() => expect(screen.getByText('Save settings')).toBeDefined())
-    const box = screen.getByLabelText(/Let the agent ask me questions/) as HTMLInputElement
-    expect(box.checked).toBe(true)
+    const box = screen.getByRole('checkbox', { name: /Let the agent ask me questions/ })
+    expect(box.getAttribute('aria-checked')).toBe('true')
     fireEvent.click(box)
     fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
     await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true))

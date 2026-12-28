@@ -1,3 +1,4 @@
+import { Button } from '@getloopscale/ui'
 import { Maximize2, X } from 'lucide-react'
 import { Link, type To } from 'react-router'
 
@@ -33,15 +34,17 @@ export function TaskDock({ id, full, onClose }: { id: number; full: To; onClose:
             >
               <Maximize2 aria-hidden className="size-3.5" />
             </Link>
-            <button
+            <Button
+              variant="ghost"
+              size="icon"
               type="button"
               aria-label={t.work.closeTask}
               title={t.work.closeTask}
               onClick={onClose}
-              className="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+              className="size-7 text-muted-foreground"
             >
               <X aria-hidden className="size-4" />
-            </button>
+            </Button>
           </span>
         }
       />

@@ -1,3 +1,4 @@
+import { Button } from '@getloopscale/ui'
 import { useEffect, useRef, useState } from 'react'
 
 import { Terminal as Xterm } from '@xterm/xterm'
@@ -97,13 +98,9 @@ export function Terminal({
     <div>
       <div ref={host} role="group" aria-label={t.conversation.terminal.label} />
       {status ? <p className="mt-2 text-sm text-muted-foreground">{status}</p> : null}
-      <button
-        type="button"
-        onClick={onEnd}
-        className="mt-2 rounded-md border border-border px-2 py-1 text-xs"
-      >
+      <Button variant="secondary" size="sm" type="button" onClick={onEnd} className="mt-2">
         {t.conversation.terminal.back}
-      </button>
+      </Button>
     </div>
   )
 }

@@ -1,4 +1,4 @@
-import { Badge, Progress } from '@getloopscale/ui'
+import { Badge, Progress, Table } from '@getloopscale/ui'
 import { Bot, Coins, FolderGit2 } from 'lucide-react'
 import { useMemo } from 'react'
 import { MetaLine } from 'loopzero-ui/meta-line'
@@ -14,16 +14,7 @@ import { AgentIcon } from '../../components/cockpit/AgentIcon'
 import { CockpitHeading } from '../../components/cockpit/CockpitNav'
 import { ROLE_ICON } from '../../components/cockpit/icons'
 import { StatePill } from '../../components/cockpit/StageTape'
-import {
-  Pane,
-  Quiet,
-  Row,
-  RowIcon,
-  Rows,
-  Surface,
-  TABLE,
-  Workbench,
-} from '../../components/ui/Surface'
+import { Pane, Quiet, Row, RowIcon, Rows, Surface, Workbench } from '../../components/ui/Surface'
 import { useCopy } from '../../lib/copy'
 import { ownerTasks, stateOf, type CockpitState } from '../../lib/cockpit'
 import { duration, metricValue, money } from '../../lib/format'
@@ -141,23 +132,21 @@ export default function FloorProjectsPage() {
         >
           {tasks.data ? (
             <div className="overflow-x-auto">
-              <table className={TABLE.table}>
-                <thead className={TABLE.head}>
-                  <tr>
-                    <th scope="col" className={TABLE.th}>
-                      {t.cockpit.projects.heading}
-                    </th>
+              <Table>
+                <Table.Header>
+                  <Table.Row>
+                    <Table.HeaderCell>{t.cockpit.projects.heading}</Table.HeaderCell>
                     {columns.map((column) => (
-                      <th key={column.name} scope="col" className={`${TABLE.th} text-right`}>
+                      <Table.HeaderCell key={column.name} align="right">
                         {column.label}
-                      </th>
+                      </Table.HeaderCell>
                     ))}
-                  </tr>
-                </thead>
-                <tbody>
+                  </Table.Row>
+                </Table.Header>
+                <Table.Body>
                   {projects.map((project) => (
-                    <tr key={project.repository} className={TABLE.row}>
-                      <th scope="row" className={`${TABLE.td} font-normal`}>
+                    <Table.Row key={project.repository}>
+                      <Table.HeaderCell scope="row">
                         <span className="block whitespace-nowrap font-medium">
                           {project.repository}
                         </span>
@@ -175,19 +164,25 @@ export default function FloorProjectsPage() {
                             </span>
                           ) : null}
                         </span>
-                      </th>
+                      </Table.HeaderCell>
                       {project.metrics.length === 0 && columns.length > 0 ? (
-                        <td
+                        <Table.Cell
                           colSpan={columns.length}
-                          className={`${TABLE.td} text-right text-xs text-muted-foreground`}
+                          align="right"
+                          className="text-xs text-muted-foreground"
                         >
                           {t.cockpit.projects.noMetrics}
-                        </td>
+                        </Table.Cell>
                       ) : (
                         columns.map((column) => {
                           const row = project.metrics.find((each) => each.metric === column.name)
                           return (
-                            <td key={column.name} className={`${TABLE.number} align-top`}>
+                            <Table.Cell
+                              key={column.name}
+                              align="right"
+                              numeric
+                              className="align-top"
+                            >
                               {row ? (
                                 <>
                                   <span className="block whitespace-nowrap">
@@ -203,14 +198,14 @@ export default function FloorProjectsPage() {
                                   ) : null}
                                 </>
                               ) : null}
-                            </td>
+                            </Table.Cell>
                           )
                         })
                       )}
-                    </tr>
+                    </Table.Row>
                   ))}
-                </tbody>
-              </table>
+                </Table.Body>
+              </Table>
               {columns.length === 0 && projects.length > 0 ? (
                 <Quiet>{t.cockpit.projects.noMetrics}</Quiet>
               ) : null}

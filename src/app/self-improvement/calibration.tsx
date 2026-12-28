@@ -1,4 +1,5 @@
-import { Button } from '@getloopscale/ui'
+import { NativeSelect } from 'loopzero-ui/native-select'
+import { Button, Table } from '@getloopscale/ui'
 import { useState } from 'react'
 
 import type {
@@ -10,7 +11,7 @@ import type {
   ScorerRuleView,
   SelfImprovementBoard,
 } from '../../shared/panel'
-import { Quiet, TABLE, type Tone } from '../components/ui/Surface'
+import { Quiet, type Tone } from '../components/ui/Surface'
 import { get, post, put } from '../lib/api'
 import { useCopy } from '../lib/copy'
 import { ago } from '../lib/format'
@@ -67,28 +68,22 @@ function ScorerCalibration({
   }
 
   return (
-    <tr className={TABLE.row}>
-      <td className={`${TABLE.td} whitespace-nowrap font-medium text-foreground`}>{name}</td>
-      <td className={TABLE.td}>
+    <Table.Row>
+      <Table.Cell className="whitespace-nowrap font-medium text-foreground">{name}</Table.Cell>
+      <Table.Cell>
         <span className="flex items-center gap-2">
           <Dot tone={STATUS_TONE[view.status]} />
           {k.statuses[view.status] ?? view.status}
         </span>
-      </td>
-      <td className={`${TABLE.td} font-mono tabular-nums`}>{view.labelled}</td>
-      <td className={`${TABLE.td} font-mono tabular-nums`}>
-        {last ? rate(last.exact, last.entries) : k.none}
-      </td>
-      <td className={`${TABLE.td} font-mono tabular-nums`}>
-        {last ? rate(last.passFail, last.entries) : k.none}
-      </td>
-      <td className={`${TABLE.td} font-mono tabular-nums`}>
-        {last ? rate(last.falsePasses, last.humanFailed) : k.none}
-      </td>
-      <td className={`${TABLE.td} whitespace-nowrap text-muted-foreground`}>
+      </Table.Cell>
+      <Table.Cell numeric>{view.labelled}</Table.Cell>
+      <Table.Cell numeric>{last ? rate(last.exact, last.entries) : k.none}</Table.Cell>
+      <Table.Cell numeric>{last ? rate(last.passFail, last.entries) : k.none}</Table.Cell>
+      <Table.Cell numeric>{last ? rate(last.falsePasses, last.humanFailed) : k.none}</Table.Cell>
+      <Table.Cell className="whitespace-nowrap text-muted-foreground">
         {last ? ago(last.doneAt, Date.now(), t.time) : k.statuses.never}
-      </td>
-      <td className={`${TABLE.td} whitespace-nowrap text-right`}>
+      </Table.Cell>
+      <Table.Cell align="right" className="whitespace-nowrap">
         <Button
           size="sm"
           variant="secondary"
@@ -100,8 +95,8 @@ function ScorerCalibration({
         </Button>
         {queued ? <p className="mt-1 text-xs text-muted-foreground">{k.queued}</p> : null}
         {error ? <p className="mt-1 text-xs text-destructive">{error}</p> : null}
-      </td>
-    </tr>
+      </Table.Cell>
+    </Table.Row>
   )
 }
 
@@ -159,12 +154,12 @@ function LabelPicker({
     <div className="space-y-1">
       <div className="flex flex-wrap items-center gap-2">
         <span className="w-32 text-xs text-muted-foreground">{name}</span>
-        <select
+        <NativeSelect
           aria-label={k.labelOf(name, candidate.runId)}
           value={own?.label ?? ''}
           disabled={saving}
           onChange={(e) => void save(e.target.value)}
-          className="h-8 rounded-md border border-border bg-background px-2 text-sm text-foreground"
+          className="w-auto"
         >
           <option value="">{k.unlabelled}</option>
           {rule.labels
@@ -174,7 +169,7 @@ function LabelPicker({
                 {label.label}
               </option>
             ))}
-        </select>
+        </NativeSelect>
         <button
           type="button"
           className="text-xs text-muted-foreground underline-offset-2 hover:underline"
@@ -308,25 +303,25 @@ export function Calibration({
           <p className="mt-1 max-w-3xl text-muted-foreground">{k.threshold(max)}</p>
         </div>
         <div className="overflow-x-auto rounded-lg border border-border">
-          <table className={TABLE.table} aria-label={k.title}>
-            <thead className={TABLE.head}>
-              <tr>
-                <th className={TABLE.th}>{k.scorer}</th>
-                <th className={TABLE.th}>{k.status}</th>
-                <th className={TABLE.th}>{k.labelled}</th>
-                <th className={TABLE.th}>{k.exact}</th>
-                <th className={TABLE.th}>{k.passFail}</th>
-                <th className={TABLE.th}>{k.falsePass}</th>
-                <th className={TABLE.th}>{k.lastRun}</th>
-                <th className={TABLE.th} />
-              </tr>
-            </thead>
-            <tbody>
+          <Table aria-label={k.title}>
+            <Table.Header>
+              <Table.Row>
+                <Table.HeaderCell>{k.scorer}</Table.HeaderCell>
+                <Table.HeaderCell>{k.status}</Table.HeaderCell>
+                <Table.HeaderCell>{k.labelled}</Table.HeaderCell>
+                <Table.HeaderCell>{k.exact}</Table.HeaderCell>
+                <Table.HeaderCell>{k.passFail}</Table.HeaderCell>
+                <Table.HeaderCell>{k.falsePass}</Table.HeaderCell>
+                <Table.HeaderCell>{k.lastRun}</Table.HeaderCell>
+                <Table.HeaderCell />
+              </Table.Row>
+            </Table.Header>
+            <Table.Body>
               {board.calibration.scorers.map((view) => (
                 <ScorerCalibration key={view.scorer} view={view} onQueued={reload} />
               ))}
-            </tbody>
-          </table>
+            </Table.Body>
+          </Table>
         </div>
       </section>
       <Candidates rules={board.rules} onSaved={reload} />

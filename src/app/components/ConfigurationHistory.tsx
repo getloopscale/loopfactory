@@ -1,3 +1,4 @@
+import { NativeSelect } from 'loopzero-ui/native-select'
 import { Button } from '@getloopscale/ui'
 import { useState, type ReactNode } from 'react'
 import { MetaLine } from 'loopzero-ui/meta-line'
@@ -90,9 +91,9 @@ export function ConfigurationPanel({
         <div className="space-y-4 text-sm">
           <label className="flex flex-wrap items-center gap-2">
             {c.repository}
-            <select
+            <NativeSelect
               disabled={busy}
-              className="rounded-lg border border-border bg-card p-2"
+              className="w-auto"
               value={data.repository}
               onChange={(e) => {
                 setDraft(undefined)
@@ -103,7 +104,7 @@ export function ConfigurationPanel({
               {data.repositories.map((r) => (
                 <option key={r}>{r}</option>
               ))}
-            </select>
+            </NativeSelect>
           </label>
           {data.gated && <p>{c.gate}</p>}
           {latest && (
