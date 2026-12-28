@@ -74,6 +74,37 @@ describe('readHistory', () => {
     expect(send.mock.calls[0]![1].method).toBe('GET')
   })
 
+  it('reads input.value and output.value from Looptrace', async () => {
+    vi.mocked(loadPass).mockResolvedValue(undefined)
+    const attr = (key: string, stringValue: string) => ({ key, value: { stringValue } })
+    const send = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        resourceSpans: [
+          {
+            scopeSpans: [
+              {
+                spans: [
+                  {
+                    name: 'Bash',
+                    attributes: [
+                      attr('factory.event.seq', '1'),
+                      attr('input.value', 'command: ls'),
+                      attr('output.value', 'a.ts'),
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    })
+    const out = await readHistory(dbWith({ id: 4 }), { taskId: 1 }, env, send as never)
+    expect(out.transcript).toContain('> command: ls\n> a.ts')
+  })
+
   it('says so when the pass is unknown', async () => {
     const out = await readHistory(dbWith(undefined), { taskId: 1 }, env, vi.fn() as never)
     expect(out.transcript).toBe('')

@@ -620,6 +620,13 @@ reads that file, not a convention.
   request. A gate or any `CHECK_IMPLEMENTATION` file always goes straight to a person. For configuration alone,
   `FACTORY_EVALUATION_MODE=trial` (default) queues one `evaluate-change` at a time before handover. The host judges
   the bundles and records the comparison in the handover. Trial receipts never count as deploy passes.
+  With `FACTORY_EVALUATION_MODE=auto`, the draft also keeps the `merge` detail the work would have been approved with
+  (none when the issue asks for approval). An evaluation that passes (`evaluationPassed`) enters `merge` through
+  `recordMerge`, pinned to the evaluated head, once the issue still has no `needs-approval` label, and its comparison
+  and cost notes go on the pull request. To pass, the comparison must refuse nothing, leave nothing unmeasured and
+  count every case as passed; no verdict of the judge (`failed`, `unverified`, `unmeasured`) attests a pass, so it is
+  reported and never counts, and `judgeTrial` records no case as passed: with today's judge nothing is integrated. One whose integration head moved since it started is queued again,
+  and anything else is handed over as in trial.
   Use a spending-limited `FACTORY_EVALUATION_E2B_API_KEY`, a dedicated `FACTORY_EVALUATION_CLAUDE_TOKEN` and
   `FACTORY_EVALUATION_GITHUB_TOKEN` with read access only to the factory and case repositories.
   In `off` the owner runs `pnpm evals:check` manually. Only the owner merges. The coordinator escalates that
@@ -644,6 +651,10 @@ reads that file, not a convention.
   (`trace/record.ts`) stores the `agent_run` row and, only when `FACTORY_TRACE_ENDPOINT` is set, queues the job under
   `trace-<run id>`; `trace/spans.ts` turns the stored, redacted steps into OTLP JSON with ids derived from the run and
   `seq`, and only the job calls `trace/export.ts` (`factory/` never imports it). Looptrace is never reachable through the tunnel: the spans hold private code.
+  Looptrace never replaces a span it has seen, so a task's outcome reaches it as one new span per pass on the pass's
+  trace (`trace/outcome.ts`, `eval.outcome.label/score/explanation`): the `self-improve` cron reads the outcomes
+  that settled (`settleOutcomes` in `trace/outcome-store.ts`) and claims each pass and outcome in `trace_outcome`,
+  which is what sends it once, queuing `export-trace` with `outcome` in the same transaction.
 - **A push is sent once per item and device.** `push-attention` reads the inbox and sends each new item
   (`<task id>:<kind>`) to every subscription in `push_subscription`, recording it in `push_sent` until the item leaves
   the inbox (its time moves with every event of its task, so it never makes an item new; one that leaves and comes

@@ -2,7 +2,8 @@ import { itemRef } from './item-ref'
 import { and, desc, eq, isNull } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 
-import { getPool } from '../db'
+import type { PoolClient } from 'pg'
+import { getPool, type Database } from '../db'
 import * as schema from '../db/schema'
 import { stageEvent, task } from '../db/schema'
 import { createGithubApi, type GithubApi } from '../github/pulls'
@@ -51,6 +52,8 @@ export type MergeDetail = {
   change?: ChangeFacts
   /** The risk of the change at the reviewed commit (#470). */
   risk?: RiskAssessment | undefined
+  /** The evaluation that passed for held agent configuration in `auto` (#1482). */
+  evaluation?: unknown
 }
 
 /** The change facts of the delivery, in the `done` event the indicators read. */
@@ -73,21 +76,34 @@ export async function enterMerge(taskId: number, detail: MergeDetail): Promise<v
     await drizzle(client, { schema }).transaction(async (tx) => {
       // Approved work of a task cancelled during its review neither waits in merge nor gets a job.
       await refuseUnlessRunMayRecord(tx as never, taskId)
-      const [event] = await tx
-        .insert(stageEvent)
-        .values({ taskId, stage: 'merge', detail })
-        .returning({ id: stageEvent.id })
-      await tx.update(task).set({ stage: 'merge' }).where(eq(task.id, taskId))
-      await jobBackend().enqueueInTransaction(client, {
-        name: 'merge-task',
-        input: { taskId, sha: detail.sha },
-        idempotencyKey: `merge-${event.id}`,
-        ...AHEAD_OF_RUNS,
-      })
+      await recordMerge(tx as never, client, taskId, detail)
     })
   } finally {
     client.release()
   }
+}
+
+/**
+ * The writes of `enterMerge` inside a transaction the caller holds on `client`, with whatever check it made: the
+ * `merge` event, the stage and the `merge-task` job keyed by the event.
+ */
+export async function recordMerge(
+  tx: Database,
+  client: PoolClient,
+  taskId: number,
+  detail: MergeDetail,
+): Promise<void> {
+  const [event] = await tx
+    .insert(stageEvent)
+    .values({ taskId, stage: 'merge', detail })
+    .returning({ id: stageEvent.id })
+  await tx.update(task).set({ stage: 'merge' }).where(eq(task.id, taskId))
+  await jobBackend().enqueueInTransaction(client, {
+    name: 'merge-task',
+    input: { taskId, sha: detail.sha },
+    idempotencyKey: `merge-${event.id}`,
+    ...AHEAD_OF_RUNS,
+  })
 }
 
 /** What the last `merge` stage of the task recorded, or nothing when it never entered one. */

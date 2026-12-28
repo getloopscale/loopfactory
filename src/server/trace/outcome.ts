@@ -1,0 +1,64 @@
+import { createHash } from 'node:crypto'
+
+import { attributes, SESSION_ATTRIBUTE, sessionOf, spanIdOf, traceIdOf } from './spans'
+
+/**
+ * What became of a task, as Looptrace receives it on each of the task's passes (#1663). Looptrace turns the span
+ * attributes `eval.<name>.score`, `.label` and `.explanation` into a `span_evaluation` at ingestion, and it never
+ * replaces spans it has seen, so an outcome known after the pass was sent is one new span on the pass's trace.
+ * The labels are the ones the calibration by outcome (#1659) reads: keep the two in step.
+ */
+export const OUTCOME_LABELS = [
+  'released',
+  'sent_back',
+  'reverted',
+  'ci_red',
+  'release_check_found',
+] as const
+export type OutcomeLabel = (typeof OUTCOME_LABELS)[number]
+
+/** The name of the evaluation in Looptrace: `eval.outcome.*`. */
+export const OUTCOME_EVALUATION = 'outcome'
+
+/** 1 only for work released with no send-back that stands; anything else led to work that was not good. */
+export const outcomeScore = (label: OutcomeLabel, sentBack: boolean): 0 | 1 =>
+  label === 'released' && !sentBack ? 1 : 0
+
+/** A span id of its own for each pass and outcome: never one of the pass's (`spanIdOf`), the same on a retry. */
+export const outcomeSpanIdOf = (runId: number, label: OutcomeLabel) =>
+  createHash('sha256').update(`aifactory:outcome:${runId}:${label}`).digest('hex').slice(0, 16)
+
+export type Outcome = { label: OutcomeLabel; score: number; reason: string; at: Date }
+
+const nano = (at: Date) => String(BigInt(at.getTime()) * 1_000_000n)
+
+/** One span on the pass's trace, under its root, that carries the outcome as an evaluation. */
+export function outcomeToOtlp(runId: number, taskId: number, outcome: Outcome) {
+  const session = sessionOf(taskId)
+  const span = {
+    traceId: traceIdOf(runId),
+    spanId: outcomeSpanIdOf(runId, outcome.label),
+    parentSpanId: spanIdOf(runId, 'root'),
+    name: `${OUTCOME_EVALUATION}: ${outcome.label}`,
+    kind: 1 as const,
+    startTimeUnixNano: nano(outcome.at),
+    endTimeUnixNano: nano(outcome.at),
+    attributes: attributes({
+      [SESSION_ATTRIBUTE]: session,
+      'gen_ai.conversation.id': session,
+      'factory.task_id': taskId,
+      [`eval.${OUTCOME_EVALUATION}.label`]: outcome.label,
+      [`eval.${OUTCOME_EVALUATION}.score`]: outcome.score,
+      [`eval.${OUTCOME_EVALUATION}.explanation`]: outcome.reason,
+    }),
+    status: { code: 1 as const },
+  }
+  return {
+    resourceSpans: [
+      {
+        resource: { attributes: attributes({ 'service.name': 'aifactory' }) },
+        scopeSpans: [{ scope: { name: 'aifactory.trace' }, spans: [span] }],
+      },
+    ],
+  }
+}

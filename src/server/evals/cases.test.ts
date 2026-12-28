@@ -9,6 +9,7 @@ import {
   kindOf,
   markQuick,
   selectCandidates,
+  drawHeldOut,
   type Candidate,
   type EvalCase,
   FACTORY_REPOSITORY,
@@ -80,6 +81,37 @@ const evalCase = (id: string, repository: string, durationMs: number): EvalCase 
   checks: [{ name: 'tests', command: 'pnpm test' }],
   egress: [],
   original: { taskId: 1, costUsd: 0.4, durationMs, attempts: 1, mergedSha: 'm' },
+})
+
+describe('drawHeldOut', () => {
+  const pool = Array.from({ length: 40 }, (_, i) => candidate(i + 1, i % 2 ? 'o/a' : 'o/b'))
+  const fixedIds = ['o/a#2', 'o/b#1', 'o/a#4']
+  const draw = (seed: string, count = 5) =>
+    drawHeldOut(pool, { fixedIds, count, seed, maxDurationMs: 3_600_000 }).map((c) => c.taskId)
+
+  it('draws the same cases for the same seed', () => {
+    expect(draw('seed-1')).toEqual(draw('seed-1'))
+    expect(draw('seed-1')).toHaveLength(5)
+  })
+
+  it('draws different cases for different seeds', () => {
+    expect(draw('seed-1')).not.toEqual(draw('seed-2'))
+  })
+
+  it('never draws a case of the fixed set', () => {
+    for (const seed of ['a', 'b', 'c', 'd']) {
+      const drawn = draw(seed, pool.length)
+      expect(drawn).not.toContain(1)
+      expect(drawn).not.toContain(2)
+      expect(drawn).not.toContain(4)
+      expect(drawn).toHaveLength(pool.length - fixedIds.length)
+    }
+  })
+
+  it('leaves out a task the suite cannot compare, as selectCandidates does', () => {
+    const odd = [candidate(1, 'o/a', 7_200_000), { ...candidate(2, 'o/a'), checks: [] }, { ...candidate(3, 'o/a'), costUsd: 0 }, candidate(4, 'o/a')]
+    expect(drawHeldOut(odd, { fixedIds: [], count: 5, seed: 's', maxDurationMs: 3_600_000 }).map((c) => c.taskId)).toEqual([4])
+  })
 })
 
 describe('markQuick', () => {
