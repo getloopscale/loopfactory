@@ -9,7 +9,6 @@ import {
   FORBIDDEN_PATHS,
   isForbiddenPath,
   OWNER_CHANGE_RULE,
-  type Clarification,
 } from './harness'
 import type { RequiredByCheck } from './required-files'
 import { afterPublish, type Acceptance } from './change-plan'
@@ -147,21 +146,15 @@ export function reviewPrompt(input: {
   securityHistory?: string
   /** The risk level of this change and why, found without a model (#470). */
   risk?: RiskAssessment
-  /**
-   * The task's questions the owner answered, readiness and builder questions alike. They are part of the plan:
-   * an answer that changes scope or acceptance outranks the issue body and the plan it contradicts (#1649).
-   */
-  ownerAnswers?: Clarification[]
 }): string {
   const required = input.required ?? []
-  const answers = input.ownerAnswers ?? []
   return `${personaPreamble('reviewer')}
 You are an independent code reviewer for the repository ${input.repo}. Another agent implemented the issue below on the branch ${input.branch}. You did not write this code and you must not change it.
 
 # ${input.title} (${issueRef(input.issueNumber)})
 
 ${input.body || '(the issue has no description)'}
-${input.plan === undefined ? saidSection(input.builderSummary) : planSection(input.plan, input.unplanned ?? [], input.builderSummary, required, input.acceptance ?? [], answers.length > 0)}${ownerAnswersSection(answers, input.acceptance)}${requiredSection(required)}${input.risk ? riskSection(input.risk) : ''}
+${input.plan === undefined ? saidSection(input.builderSummary) : planSection(input.plan, input.unplanned ?? [], input.builderSummary, required, input.acceptance ?? [])}${requiredSection(required)}${input.risk ? riskSection(input.risk) : ''}
 ${input.ownerRequest ? ownerRequestSection(input.ownerRequest, input.acceptance) : ''}Review the work:
 - Read the change with \`git diff ${input.baseSha}...HEAD\` and the files it touches.
 - Decide whether it does what the issue asks${input.ownerRequest ? ' as revised by the owner' : ''}, no more and no less.
@@ -317,7 +310,6 @@ function planSection(
   builderSummary: string | undefined,
   required: RequiredByCheck[],
   acceptance: Acceptance[] = [],
-  answered = false,
 ): string {
   const covered = required.some((check) => check.files.length > 0)
     ? 'Every file the diff changes is in the plan or was added after a factory check failed (see below).'
@@ -334,7 +326,7 @@ The builder wrote this before it changed anything:
 ${plan}
 
 ${outside}
-${acceptanceSection(acceptance, answered)}
+${acceptanceSection(acceptance)}
 Measure the diff against the plan. A file changed outside the plan is a finding, at least major, unless the builder's summary gives a reason the issue needs it; then judge the reason. Edits the issue does not need (a reformat, a lint fix in an unrelated file) are not a reason.
 ${saidSection(builderSummary)}`
 }
@@ -352,28 +344,7 @@ ${OWNER_CHANGE_RULE}${evidence}
 `
 }
 
-/**
- * The owner's answers to the task's questions, as part of the plan the review holds the work against. Without them
- * the reviewer refused a change the owner decided because it was "not in the plan", and the task looped (#1649).
- */
-function ownerAnswersSection(answers: Clarification[], acceptance?: Acceptance[]): string {
-  if (answers.length === 0) return ''
-  const each = answers.map((c) => `Question: ${c.question}\n\nAnswer, from ${c.by}: ${c.answer}`)
-  const evidence = acceptance?.some((entry) => !afterPublish(entry))
-    ? ' For each acceptance ID an answer contradicts, assess the requirement as the answer revised it, under the same ID, and cite the answer and its evidence in "where".'
-    : ''
-  return `
-# The owner's answers
-
-The factory asked the owner these questions about this task. The answers are part of the plan, oldest first:
-
-${each.join('\n\n')}
-
-An answer takes precedence over what it contradicts in the issue above (a design section the factory wrote into it included), in the builder's plan and in its acceptance list; a later answer takes precedence over an earlier one. Work that follows an answer is not outside the plan, and a change it asks for (a deletion, a narrower or wider scope) is not a finding for being missing from the issue or the plan. Keep every requirement no answer touches, the repository rules and the verification checks in force.${evidence}
-`
-}
-
-function acceptanceSection(acceptance: Acceptance[], answered = false): string {
+function acceptanceSection(acceptance: Acceptance[]): string {
   const held = acceptance.filter((a) => !afterPublish(a))
   const later = acceptance.filter(afterPublish)
   const listed = held
@@ -383,7 +354,7 @@ function acceptanceSection(acceptance: Acceptance[], answered = false): string {
     held.length === 0
       ? ''
       : `
-The plan states what the finished work must do. Hold the work against this list and no other${answered ? ", as the owner's answers below revise it" : ''}; do not add a requirement of your own to it:
+The plan states what the finished work must do. Hold the work against this list and no other; do not add a requirement of your own to it:
 
 ${listed}
 

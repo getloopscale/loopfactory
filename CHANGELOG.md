@@ -146,7 +146,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- The reviewer gets the owner's answers to the task's questions as part of the plan. An answer that changes scope or acceptance takes precedence over the issue body, the factory's design section and the builder's plan, so a change the owner decided is no longer refused as "not in the plan" round after round (#1649)
+- An owner's answer on the board that changes scope or acceptance (marked `changesAcceptance`, or waiving a deleted test file) becomes the owner correction of the task: the resumed builder, every review and every rework get it, through later questions too, so the reviewer no longer refuses a change the owner decided as "not in the plan". Other answers stay the builder's alone (#1649)
 - A check or fix command may be up to 2000 characters, up from 500, so a `go test` that names the tests it skips fits in one check (#1646)
 - `pnpm evals:check` gives the copy of the database time in proportion to its size (five minutes, or 2 MB/s when that is longer), so a 2.2 GB database no longer times out the dump before anything is measured (#1645)
 - The `go` sandbox image carries `helmfile` 1.8.7, `promtool` 2.55.1, helm-unittest 1.3.0 (as `untt`) and PyYAML, each archive checked against the SHA-256 getloopscale/loop-runtime pins, so a check can run its chart tests (#1644)

@@ -3072,7 +3072,6 @@ export class Run {
                   risk: this.risk,
                   ...(this.earlier ? { earlier: this.earlier } : {}),
                   builderSummary: this.reviewAnswer ?? this.summary,
-                  ownerAnswers: this.c.clarifications,
                   ...(this.plan
                     ? {
                         plan: this.renderedPlan,
