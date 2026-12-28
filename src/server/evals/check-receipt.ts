@@ -11,7 +11,7 @@ import {
 } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 
-import { AGENT_CONFIGURATION, FACTORY_REPOSITORY } from './cases'
+import { CHECK_IMPLEMENTATION, AGENT_CONFIGURATION, FACTORY_REPOSITORY } from './cases'
 import { bundles, checkoutGroups, executablePaths } from '../factory/skill-source'
 import type { Judgement } from './judge-case'
 
@@ -27,21 +27,7 @@ import type { Judgement } from './judge-case'
 /** Bump it when the way a fingerprint is made changes: every older record then stops matching. */
 export const RECEIPT_VERSION = 1
 
-/** The files whose change changes what the check measures or how it decides, besides the agent configuration. */
-export const CHECK_IMPLEMENTATION = [
-  'src/server/evals/cases.ts',
-  'src/server/evals/configuration-check.ts',
-  'src/server/evals/compare.ts',
-  'src/server/evals/suite.ts',
-  'src/server/evals/run-case.ts',
-  'src/server/evals/judge-case.ts',
-  'src/server/evals/check-receipt.ts',
-  'src/server/evals/check-database.ts',
-  'src/server/evals/suite.evals.test.ts',
-  'src/server/scheduler/judge.ts',
-  'src/server/scheduler/readiness.ts',
-  'src/server/agents/prompts/readiness.ts',
-]
+export { CHECK_IMPLEMENTATION } from './cases'
 
 const AGENTS_FOLDER = 'src/server/agents'
 const isTest = (path: string) => /\.test\.[cm]?[jt]sx?$/.test(path)
@@ -213,8 +199,20 @@ export function findPass(folder: string, wanted: string): Pass | undefined {
   }
 }
 
+export type TrialReceipt = {
+  mode: 'trial'
+  fingerprint: string
+  commit: string
+  completedAt: string
+  trustedCommit?: string | null
+  baselineCommit: string
+  comparison: import('./compare').Comparison
+  results: { id: string; verdict: Judgement }[]
+}
+
 /** Writes the record whole or not at all. A folder that cannot be written is an error the caller reports. */
-export function recordPass(folder: string, pass: Pass): void {
+export function recordPass(folder: string, pass: Pass | TrialReceipt): void {
+  if ('mode' in pass) folder = join(folder, 'trial')
   mkdirSync(folder, { recursive: true })
   const target = join(folder, `${pass.fingerprint}.json`)
   const temporary = `${target}.${process.pid}.tmp`

@@ -58,7 +58,7 @@ src/server/         backend — never leaves the machine
                     `merge-task` opens and integrates the pull request of approved work, `conversation` delivers the
                     owner's messages to a stopped task's agent, `plan-run` splits a goal into issues,
                     `review-pull-request` reviews a pull request the factory did not open, `prove-checks` proves
-                    proposed checks, `release-check-round` runs a release check round on staging
+                    proposed checks, `evaluate-change` judges held configuration, `release-check-round` runs a release check round on staging
   line/             a stopped line: the decision over a red promotion and the `line_incident` reads and writes
   work-source/      what the factory asks of a tracker that is not GitHub (`contract.ts`), and which one a task uses
   linear/           Linear as a work source: signed webhook, GraphQL client, a rate-limit gate of its own
@@ -611,9 +611,13 @@ reads that file, not a convention.
   repository (`FACTORY_REPOSITORY` in `evals/cases.ts`, `ownRepository` for a fork) touches a file in
   `AGENT_CONFIGURATION` or under `src/server/agents/` (`heldForEvaluation`), or a quality gate or the test guard in
   `QUALITY_GATES` (`heldForReview`), approved work is handed over (`cause: agent_configuration`) as a draft pull
-  request, and nothing is merged: the owner runs `pnpm evals:check` against the recorded baseline for the first,
-  reads the second, and merges it. The coordinator escalates that handoff unless the pull request conflicts with
-  the integration branch. A conflict is a `pull_conflict` in the checks family. Each allowed attempt merges the
+  request. A gate or any `CHECK_IMPLEMENTATION` file always goes straight to a person. For configuration alone,
+  `FACTORY_EVALUATION_MODE=trial` (default) queues one `evaluate-change` at a time before handover. The host judges
+  the bundles and records the comparison in the handover. Trial receipts never count as deploy passes.
+  Use a spending-limited `FACTORY_EVALUATION_E2B_API_KEY`, a dedicated `FACTORY_EVALUATION_CLAUDE_TOKEN` and
+  `FACTORY_EVALUATION_GITHUB_TOKEN` with read access only to the factory and case repositories.
+  In `off` the owner runs `pnpm evals:check` manually. Only the owner merges. The coordinator escalates that
+  handoff unless the pull request conflicts with the integration branch. A conflict is a `pull_conflict` in the checks family. Each allowed attempt merges the
   base into the work branch (`merge_base`) and leaves the protected work on hold (#1345). The unblocker cannot
   override an evaluation hold or a pull request targeting another branch. A retargeted checks handoff keeps its
   checks family and a separate decision key so the coordinator can reconsider it when its base is corrected.

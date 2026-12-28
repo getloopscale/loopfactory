@@ -216,3 +216,32 @@ it.each(['conversation', 'external-review', 'run'])('invalidates the receipt whe
   writeFileSync(file, 'after')
   expect(base(root)).not.toBe(before)
 })
+
+it('keeps host trial evidence outside deploy passes', () => {
+  const folder = tree()
+  const summary = { cases: 0, passed: 0, passRate: 0, meanCostUsd: 0, meanDurationMs: 0 }
+  recordPass(folder, {
+    mode: 'trial',
+    commit: 'abc',
+    fingerprint: 'trial1',
+    baselineCommit: 'base',
+    completedAt: 'now',
+    results: [],
+    comparison: {
+      ok: false,
+      regressions: [],
+      improvements: [],
+      unmeasured: [],
+      costNotes: [],
+      reasons: ['unverified'],
+      pValue: 1,
+      now: summary,
+      before: summary,
+    },
+  })
+  expect(JSON.parse(readFileSync(join(folder, 'trial', 'trial1.json'), 'utf8'))).toMatchObject({
+    mode: 'trial',
+    commit: 'abc',
+  })
+  expect(findPass(folder, 'trial1')).toBeUndefined()
+})
