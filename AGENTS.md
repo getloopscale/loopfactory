@@ -20,6 +20,7 @@ it is the right place for what someone needs to know before changing code here.
 | Serve the build      | `pnpm start`                                           |
 | Tests (unit)         | `pnpm test`                                            |
 | Tests (Postgres)     | `pnpm test:integration`                                |
+| Tests (LoopTrace)    | `pnpm test:looptrace`                                  |
 | Types                | `pnpm typecheck`                                       |
 | Lint / format        | `pnpm lint` · `pnpm format:check`                      |
 
@@ -27,6 +28,11 @@ The integration suite needs Postgres (`docker compose up -d`) and `DATABASE_URL`
 without it on purpose. It never touches that database: a setup file points the suites at
 `<name>_test` on the same server, creating it when missing, because they truncate their tables and
 the real one holds the factory's tasks.
+
+`pnpm test:looptrace` runs the configuration watch against a real LoopTrace: the image pinned in
+`src/test/real-looptrace.ts`, started with Docker on the host network against the same Postgres. It needs
+Docker and `DATABASE_URL`, fails without either, and takes about two minutes, most of it waiting on
+LoopTrace's monitor daemon. Move the pinned digest when the production LoopTrace moves.
 
 Run `typecheck` and `test` before proposing a change is finished. `format:check` runs in the same
 suite, so a formatting slip fails the build rather than surfacing in review.
