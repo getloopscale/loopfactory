@@ -5,7 +5,7 @@ import type { EvalCase } from './cases'
 import type { TrialReceipt } from './check-receipt'
 import type { Baseline, Comparison } from './compare'
 import { evaluationPassed, judgeTrial } from './evaluate-change'
-import { CHECK_TIMED_OUT, type Judgement } from './judge-case'
+import type { Judgement } from './judge-case'
 
 const c: EvalCase = JSON.parse(readFileSync('evals/cases.json', 'utf8'))[0]
 const baseline: Baseline = {
@@ -198,19 +198,26 @@ describe('evaluationPassed', () => {
   const failed: Judgement = { status: 'failed', reason: 'failed', failedTestIds: [] }
   const unverified: Judgement = { status: 'unverified', reason: 'No reference merge' }
 
-  it('passes a comparison that refuses nothing with nothing that counts unmeasured', () => {
+  it('passes a comparison that refuses nothing with every case judged', () => {
     expect(evaluationPassed(receipt([{ id: 'a', verdict: failed }]))).toBe(true)
-    expect(
-      evaluationPassed(
-        receipt(
-          [
-            { id: 'a', verdict: failed },
-            { id: 'b', verdict: unverified },
-          ],
-          { unmeasured: ['b'] },
-        ),
-      ),
-    ).toBe(true)
+  })
+
+  // Every unverified outcome after the delivery is uploaded is one the candidate can cause (#1482 review).
+  it.each([
+    'Could not apply the delivery',
+    'Invalid candidate Vitest report',
+    'Could not prepare the reference checkout and delivery',
+    "the report runs with the candidate's identity and cannot prove a pass",
+    'No reference merge for this case',
+  ])('refuses a pass that leaves out a case judged unverified: %s', (reason) => {
+    const left: Judgement = { status: 'unverified', reason }
+    const results = [
+      { id: 'a', verdict: failed },
+      { id: 'b', verdict: left },
+    ]
+    // Within the comparison's own tolerance, so only the pass rule can refuse it.
+    expect(evaluationPassed(receipt(results, { unmeasured: ['b'] }))).toBe(false)
+    expect(evaluationPassed(receipt(results))).toBe(false)
   })
 
   it('refuses a refused comparison, an unmeasured case, a timeout, an error or nothing measured', () => {
@@ -219,7 +226,7 @@ describe('evaluationPassed', () => {
     expect(
       evaluationPassed(receipt([{ id: 'a', verdict: unmeasured }], { unmeasured: ['a'] })),
     ).toBe(false)
-    const cut: Judgement = { status: 'unverified', reason: CHECK_TIMED_OUT }
+    const cut: Judgement = { status: 'unverified', reason: 'Command timed out' }
     expect(evaluationPassed(receipt([{ id: 'a', verdict: cut }], { unmeasured: ['a'] }))).toBe(
       false,
     )

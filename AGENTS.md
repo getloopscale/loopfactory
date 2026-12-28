@@ -616,9 +616,10 @@ reads that file, not a convention.
   the bundles and records the comparison in the handover. Trial receipts never count as deploy passes.
   With `FACTORY_EVALUATION_MODE=auto`, the draft also keeps the `merge` detail the work would have been approved with
   (none when the issue asks for approval). An evaluation that passes (`evaluationPassed`) enters `merge` through
-  `recordMerge`, pinned to the evaluated head, and its comparison and cost notes go on the pull request. To pass, the
-  comparison must refuse nothing, nothing that counts may be unmeasured (an `unverified` case is reported and never
-  counts) and no check may be cut by its limit. One whose integration head moved since it started is queued again,
+  `recordMerge`, pinned to the evaluated head, once the issue still has no `needs-approval` label, and its comparison
+  and cost notes go on the pull request. To pass, the comparison must refuse nothing and every case must have a
+  verdict from the reference tests: an `unverified` or `unmeasured` case is reported, never counts and is never left
+  out, since the candidate can cause most of them. One whose integration head moved since it started is queued again,
   and anything else is handed over as in trial.
   Use a spending-limited `FACTORY_EVALUATION_E2B_API_KEY`, a dedicated `FACTORY_EVALUATION_CLAUDE_TOKEN` and
   `FACTORY_EVALUATION_GITHUB_TOKEN` with read access only to the factory and case repositories.

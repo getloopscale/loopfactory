@@ -9,14 +9,16 @@ import { stageEvent, task } from '../db/schema'
 import { buildCommit } from '../factory/build-identity'
 import { jobBackend } from '../factory/job-backend'
 import { holdPullRequest, pullRequestNumber, type HoldApi } from '../factory/pull-request-hold'
+import { issueLabels } from '../github/issues'
 import type { GithubApi } from '../github/pulls'
+import { NEEDS_APPROVAL } from '../factory/run-types'
 import { enterStage, refuseUnlessRunMayRecord } from '../factory/stages'
 import { outcome } from '../factory/transitions'
 import { evaluationAccess, runCandidate, type EvaluationAccess } from './candidate-sandbox'
 import type { EvalCase } from './cases'
 import { recordPass, receiptsFolder, type TrialReceipt } from './check-receipt'
 import { compareWithBaseline, THRESHOLDS, type Baseline, type CaseResult } from './compare'
-import { CHECK_TIMED_OUT, judgeCase, type Judgement } from './judge-case'
+import { judgeCase, type Judgement } from './judge-case'
 import { recordMerge, type MergeDetail } from '../factory/merge-task'
 
 type Input = { taskId: number; eventId: number; sha: string }
@@ -144,6 +146,8 @@ export async function judgeTrial(
 
 type Github = {
   api: HoldApi & Pick<GithubApi, 'branchHead' | 'readFile'>
+  /** The task's issue as it is now, whose labels decide an approval in `auto` (#1482). */
+  issue: (repo: string, number: number, token: string) => Promise<{ labels: unknown }>
   token: (repo: string) => Promise<string>
 }
 
@@ -293,29 +297,35 @@ export async function evaluateChange(
     }
   }
   const auto = process.env.FACTORY_EVALUATION_MODE === 'auto'
-  const summary =
-    'comparison' in evaluation
-      ? `${auto ? 'Evaluation' : 'Trial evaluation'} of ${input.sha} measured ${evaluation.comparison.now.cases} cases with ${evaluation.comparison.now.passed} passing and ${evaluation.comparison.unmeasured.length} unmeasured.${
-          evaluation.comparison.reasons.length
-            ? ` Refused: ${evaluation.comparison.reasons.join('; ')}.`
-            : ''
-        }`
-      : evaluation.error
   const merge = held.draft.merge
   if (auto && protectedPull && merge?.sha === input.sha && evaluationPassed(evaluation)) {
     const receipt = evaluation as TrialReceipt
     const number = pullRequestNumber(held.draft.pullRequestUrl)
     let stale: boolean | undefined
     try {
-      if (!receipt.trustedCommit) throw new Error('No trusted commit')
+      if (receipt.commit !== input.sha || !receipt.trustedCommit || !number)
+        throw new Error('Incomplete receipt')
       const token = await github.token(repository)
-      const head = await github.api.branchHead(repository, token, held.draft.integration)
-      stale = head !== receipt.trustedCommit
+      // Labels can change while the evaluation runs: only the current issue decides (as `Run.approved` does).
+      const issue = await github.issue(repository, held.row.issueNumber, token)
+      const labels = issueLabels.safeParse(issue.labels)
+      if (!labels.success || labels.data.includes(NEEDS_APPROVAL)) {
+        evaluation = {
+          ...receipt,
+          error: 'The issue asks for owner approval, or its labels could not be read.',
+        }
+      } else {
+        const head = await github.api.branchHead(repository, token, held.draft.integration)
+        stale = head !== receipt.trustedCommit
+      }
     } catch {
       evaluation = { ...receipt, error: 'Could not read the integration branch after the evaluation' }
     }
     if (number && stale !== undefined) {
-      const notes = [summary, ...receipt.comparison.costNotes.map((note) => `- ${note}`)].join('\n')
+      const notes = [
+        describe(receipt, auto, input.sha),
+        ...receipt.comparison.costNotes.map((note) => `- ${note}`),
+      ].join('\n')
       return integrateOrRequeue(input, stale, receipt, {
         repository,
         issueNumber: number,
@@ -323,6 +333,7 @@ export async function evaluateChange(
       })
     }
   }
+  const summary = describe(evaluation, auto, input.sha)
   return db.transaction(async (tx) => {
     const current = await pending(tx, input)
     if (!current) return
@@ -348,6 +359,15 @@ export async function evaluateChange(
       comment: moved ? summary : `${comment}\n\n${summary}`,
     }
   })
+}
+
+/** What a person reads of an evaluation: its comparison, why it was refused, and any error after it. */
+function describe(evaluation: Evaluation, auto: boolean, sha: string): string {
+  if (!('comparison' in evaluation)) return evaluation.error
+  const { comparison } = evaluation
+  const refused = comparison.reasons.length ? ` Refused: ${comparison.reasons.join('; ')}.` : ''
+  const error = 'error' in evaluation ? ` ${String(evaluation.error)}` : ''
+  return `${auto ? 'Evaluation' : 'Trial evaluation'} of ${sha} measured ${comparison.now.cases} cases with ${comparison.now.passed} passing and ${comparison.unmeasured.length} unmeasured.${refused}${error}`
 }
 
 /**
@@ -383,18 +403,20 @@ async function integrateOrRequeue(
 }
 
 /**
- * Whether a held change's evaluation lets it be integrated in `auto` (#1482): the comparison refuses nothing, at
- * least one case was measured, every case left unmeasured was judged `unverified` (reported, never counted toward a
- * pass), no check was cut by its limit, and the receipt was written. An error is never a pass.
+ * Whether a held change's evaluation lets it be integrated in `auto` (#1482): the comparison refuses nothing, no
+ * case is left unmeasured, and every case has a verdict the judge reached from the reference tests. An `unverified`
+ * or `unmeasured` case is reported in the handover and never counts toward a pass, and it is not left out either:
+ * nearly every such outcome (a delivery that does not apply, a report it broke, a check it made run past its limit)
+ * is one the candidate itself can cause. An error, or a receipt that was not written, is never a pass.
  */
 export function evaluationPassed(evaluation: Evaluation): boolean {
   if ('error' in evaluation || !('comparison' in evaluation)) return false
   const { comparison, results } = evaluation
-  const verdicts = new Map(results.map((r) => [r.id, r.verdict]))
-  if (results.some((r) => r.verdict.reason === CHECK_TIMED_OUT)) return false
   return (
     comparison.ok &&
     comparison.now.cases > 0 &&
-    comparison.unmeasured.every((id) => verdicts.get(id)?.status === 'unverified')
+    comparison.unmeasured.length === 0 &&
+    results.length > 0 &&
+    results.every((r) => r.verdict.status === 'failed')
   )
 }

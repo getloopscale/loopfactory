@@ -14,8 +14,6 @@ import { TEST_FILE } from '../factory/test-weakening'
 import type { EvalCase } from './cases'
 
 export type Delivery = { bundle: Buffer; sha: string }
-/** Why a check cut by its limit was not judged; a held change with one is handed over (#1482). */
-export const CHECK_TIMED_OUT = 'Command timed out'
 type Evidence = { command: string; referenceExitCode: number; exitCode?: number }
 export type Judgement = { evidence?: Evidence[]; reason: string; command?: string } & (
   | { status: 'unmeasured' }
@@ -533,7 +531,7 @@ async function measureCase(
           )
           if (phase === 'reference') evidence.push({ command, referenceExitCode: exitCode })
           else evidence[i].exitCode = exitCode
-          if (timedOut) return { status: 'unverified', command, reason: CHECK_TIMED_OUT }
+          if (timedOut) return { status: 'unverified', command, reason: 'Command timed out' }
 
           const report = await readReport(backend, root + '/' + file)
           if (!report) {

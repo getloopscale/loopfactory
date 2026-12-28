@@ -5,6 +5,7 @@ import { evaluateChange } from '../evals/evaluate-change'
 import { githubAppFromEnv } from '../factory/deps'
 import { GUARDED_ATTEMPTS, redelivered } from '../factory/job-redelivery'
 import { withLeaseHeartbeat } from '../factory/lease'
+import { fetchIssue } from '../github/issues'
 import { createGithubApi } from '../github/pulls'
 
 export default defineJob('evaluate-change', {
@@ -21,6 +22,7 @@ export default defineJob('evaluate-change', {
       const notice = await evaluateChange(getDb(), input, signal, redelivered(attempt), {
         api,
         token,
+        issue: (repo, number, token) => fetchIssue(repo, number, token),
       })
       if (!notice) return
       const { repository, issueNumber, comment } = notice

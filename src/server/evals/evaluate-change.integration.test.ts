@@ -36,8 +36,10 @@ const pull = () => ({
 let live = pull()
 const quick = { id: 'trusted', quick: true }
 const baseline = { commit: 'baseline', results: [{ id: quick.id, passed: true }] }
+const labels: string[] = []
 const github = {
   token: async () => 'host',
+  issue: vi.fn(async () => ({ labels: [...labels] })),
   api: {
     readPullRequest: vi.fn(async () => ({ ...live })),
     disableAutoMerge: vi.fn(async () => {
@@ -56,6 +58,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.spyOn(identity, 'buildCommit').mockReturnValue(trusted)
   live = pull()
+  labels.length = 0
 })
 const signal = new AbortController().signal
 const draft = {
@@ -118,7 +121,12 @@ function comparisonReceipt(status: 'pass' | 'failure' | 'incomplete'): TrialRece
     trustedCommit: trusted,
     completedAt: 'now',
     baselineCommit: 'baseline',
-    results: [],
+    results: [
+      {
+        id: quick.id,
+        verdict: { status: 'failed', reason: 'judged', failedTestIds: [] },
+      },
+    ],
     comparison: {
       ok: status === 'pass',
       now: summary,
@@ -357,6 +365,39 @@ describe('in auto (#1482)', () => {
       cause: 'agent_configuration',
       evaluation: { comparison: { ok: false } },
     })
+    expect(await jobs('merge-task')).toEqual([])
+  })
+
+  it('hands over an evaluation in auto that leaves out a case judged unverified', async () => {
+    const input = await queue(1, { ...draft, merge })
+    const receipt = comparisonReceipt('pass')
+    receipt.results.push({
+      id: 'other',
+      verdict: { status: 'unverified', reason: 'Could not apply the delivery' },
+    })
+    const notice = await evaluateChange(getDb(), input, signal, false, github, async () => receipt)
+    expect(notice?.issueNumber).toBe(1)
+    expect((await getDb().select().from(task))[0].stage).toBe('handoff')
+    expect(await jobs('merge-task')).toEqual([])
+  })
+
+  it('hands over a passing evaluation in auto once the issue asks for approval', async () => {
+    const input = await queue(1, { ...draft, merge })
+    const run = vi.fn(async () => {
+      labels.push('needs-approval')
+      return comparisonReceipt('pass')
+    })
+    const notice = await evaluateChange(getDb(), input, signal, false, github, run)
+    expect(notice?.comment).toContain('owner approval')
+    expect((await getDb().select().from(task))[0].stage).toBe('handoff')
+    expect(await jobs('merge-task')).toEqual([])
+  })
+
+  it('hands over a passing receipt for another commit in auto', async () => {
+    const input = await queue(1, { ...draft, merge })
+    const receipt = { ...comparisonReceipt('pass'), commit: 'f'.repeat(40) }
+    await evaluateChange(getDb(), input, signal, false, github, async () => receipt)
+    expect((await getDb().select().from(task))[0].stage).toBe('handoff')
     expect(await jobs('merge-task')).toEqual([])
   })
 
