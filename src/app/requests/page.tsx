@@ -432,6 +432,7 @@ export function RequestCard({
             key={`answer:${card.taskId}:${card.question.id}`}
             taskId={card.taskId}
             question={card.question}
+            owner={role === 'owner'}
             onAnswered={onChange}
           />
         )
@@ -643,15 +644,19 @@ function LiveActions({
 function Answer({
   taskId,
   question,
+  owner,
   onAnswered,
 }: {
   taskId: number
   question: NonNullable<BusinessCard['question']>
+  /** Only the owner may mark an answer as a change of scope or acceptance (#1649). */
+  owner: boolean
   onAnswered: () => void
 }) {
   const { t } = useCopy()
   const [text, setText] = useState('')
   const [waived, setWaived] = useState<string[]>([])
+  const [changesAcceptance, setChangesAcceptance] = useState(false)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string>()
   const sent = message === t.requests.answered
@@ -693,6 +698,16 @@ function Answer({
               {t.requests.waiveDeletedTest(path)}
             </label>
           ))}
+          {owner ? (
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={changesAcceptance}
+                onChange={(e) => setChangesAcceptance(e.target.checked)}
+              />
+              {t.requests.changesAcceptance}
+            </label>
+          ) : null}
           <Button
             size="sm"
             disabled={busy || text.trim() === ''}
@@ -702,6 +717,7 @@ function Answer({
                 questionId: question.id,
                 text,
                 ...(waived.length > 0 ? { waiveDeletedTests: waived } : {}),
+                ...(changesAcceptance ? { changesAcceptance: true } : {}),
               })
                 .then(
                   () => {
