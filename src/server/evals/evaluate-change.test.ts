@@ -1,9 +1,11 @@
 import { readFileSync } from 'node:fs'
-import { expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { FakeSandbox } from '../factory/fake-sandbox'
 import type { EvalCase } from './cases'
-import type { Baseline } from './compare'
-import { judgeTrial } from './evaluate-change'
+import type { TrialReceipt } from './check-receipt'
+import type { Baseline, Comparison } from './compare'
+import { evaluationPassed, judgeTrial } from './evaluate-change'
+import { CHECK_TIMED_OUT, type Judgement } from './judge-case'
 
 const c: EvalCase = JSON.parse(readFileSync('evals/cases.json', 'utf8'))[0]
 const baseline: Baseline = {
@@ -165,4 +167,73 @@ it('stops before paying for a judge if approval was withdrawn during the candida
   ).rejects.toThrow('superseded')
   expect(run).toHaveBeenCalledOnce()
   expect(judge).not.toHaveBeenCalled()
+})
+
+describe('evaluationPassed', () => {
+  const summary = { cases: 1, passed: 0, passRate: 0, meanCostUsd: 0, meanDurationMs: 0 }
+  const receipt = (
+    results: { id: string; verdict: Judgement }[],
+    comparison: Partial<Comparison> = {},
+  ): TrialReceipt => ({
+    mode: 'trial',
+    fingerprint: 'fp',
+    commit: 'a'.repeat(40),
+    trustedCommit: 'b'.repeat(40),
+    completedAt: 'now',
+    baselineCommit: 'old',
+    results,
+    comparison: {
+      ok: true,
+      reasons: [],
+      costNotes: [],
+      regressions: [],
+      improvements: [],
+      unmeasured: [],
+      pValue: 1,
+      now: summary,
+      before: summary,
+      ...comparison,
+    },
+  })
+  const failed: Judgement = { status: 'failed', reason: 'failed', failedTestIds: [] }
+  const unverified: Judgement = { status: 'unverified', reason: 'No reference merge' }
+
+  it('passes a comparison that refuses nothing with nothing that counts unmeasured', () => {
+    expect(evaluationPassed(receipt([{ id: 'a', verdict: failed }]))).toBe(true)
+    expect(
+      evaluationPassed(
+        receipt(
+          [
+            { id: 'a', verdict: failed },
+            { id: 'b', verdict: unverified },
+          ],
+          { unmeasured: ['b'] },
+        ),
+      ),
+    ).toBe(true)
+  })
+
+  it('refuses a refused comparison, an unmeasured case, a timeout, an error or nothing measured', () => {
+    expect(evaluationPassed(receipt([{ id: 'a', verdict: failed }], { ok: false }))).toBe(false)
+    const unmeasured: Judgement = { status: 'unmeasured', reason: 'Could not obtain' }
+    expect(
+      evaluationPassed(receipt([{ id: 'a', verdict: unmeasured }], { unmeasured: ['a'] })),
+    ).toBe(false)
+    const cut: Judgement = { status: 'unverified', reason: CHECK_TIMED_OUT }
+    expect(evaluationPassed(receipt([{ id: 'a', verdict: cut }], { unmeasured: ['a'] }))).toBe(
+      false,
+    )
+    expect(evaluationPassed({ error: 'Evaluation unavailable' })).toBe(false)
+    expect(
+      evaluationPassed({ ...receipt([{ id: 'a', verdict: failed }]), error: 'not written' }),
+    ).toBe(false)
+    expect(
+      evaluationPassed(
+        receipt([{ id: 'a', verdict: unverified }], {
+          unmeasured: ['a'],
+          now: { ...summary, cases: 0 },
+        }),
+      ),
+    ).toBe(false)
+  })
 })

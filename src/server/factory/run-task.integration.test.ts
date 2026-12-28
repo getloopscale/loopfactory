@@ -7661,6 +7661,52 @@ describe('the factory always makes a pre-release', () => {
     expect(seen.merges).toEqual([])
   })
 
+  it.each([false, true])(
+    'keeps the merge detail on the evaluation draft in auto unless the issue asks for approval (%s) (#1482)',
+    async (labelled) => {
+      const id = await seedTask()
+      const sandbox = new FakeSandbox(
+        changed((c) =>
+          c.endsWith('rev-parse HEAD')
+            ? { stdout: 'a'.repeat(40) }
+            : c.includes('diff --name-status')
+              ? { stdout: 'M\tsrc/server/factory/review.ts\n' }
+              : undefined,
+        ),
+      )
+      const result = await runTask(
+        deps(sandbox, {
+          ownRepository: 'paulo/app',
+          evaluationMode: 'auto',
+          fetchIssue: async () => ({
+            number: 7,
+            title: 'Add truncate',
+            body: 'Write truncate(text, max).',
+            labels: labelled ? ['needs-approval'] : [],
+          }),
+        }),
+        id,
+      )
+
+      expect(result).toMatchObject({ status: 'evaluating' })
+      const [pending] = await getDb()
+        .select()
+        .from(stageEvent)
+        .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'pr')))
+        .orderBy(desc(stageEvent.id))
+        .limit(1)
+      const draft = (pending.detail as { draft: Record<string, unknown> }).draft
+      if (labelled) expect(draft).not.toHaveProperty('merge')
+      else
+        expect(draft.merge).toMatchObject({
+          branch: 'factory/7',
+          sha: 'a'.repeat(40),
+          pullRequestBody: expect.any(String),
+        })
+      expect(seen.merges).toEqual([])
+    },
+  )
+
   it('fails the run rather than hand over a pull request it could not hold (#1073)', async () => {
     const id = await seedTask()
     repo().pullRequest({

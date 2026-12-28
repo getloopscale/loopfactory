@@ -50,7 +50,7 @@ export type HandoffCause =
 export type HarnessChoice = CodingHarness | ((labels: string[]) => CodingHarness)
 
 export type RunTaskDeps = {
-  evaluationMode?: 'off' | 'trial'
+  evaluationMode?: 'off' | 'trial' | 'auto'
   db: Database
   github: GithubApp
   sandbox: IsolatedSandboxProvider

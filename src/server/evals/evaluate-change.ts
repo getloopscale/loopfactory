@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { desc, eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
+import type { PoolClient } from 'pg'
 import { getPool, type Database } from '../db'
 import * as schema from '../db/schema'
 import { stageEvent, task } from '../db/schema'
@@ -15,7 +16,8 @@ import { evaluationAccess, runCandidate, type EvaluationAccess } from './candida
 import type { EvalCase } from './cases'
 import { recordPass, receiptsFolder, type TrialReceipt } from './check-receipt'
 import { compareWithBaseline, THRESHOLDS, type Baseline, type CaseResult } from './compare'
-import { judgeCase, type Judgement } from './judge-case'
+import { CHECK_TIMED_OUT, judgeCase, type Judgement } from './judge-case'
+import { recordMerge, type MergeDetail } from '../factory/merge-task'
 
 type Input = { taskId: number; eventId: number; sha: string }
 type Draft = {
@@ -24,6 +26,8 @@ type Draft = {
   pullRequestUrl: string
   reason: string
   cause: 'agent_configuration'
+  /** What the work enters `merge` with when its evaluation passes in `auto` (#1482); absent in `trial`. */
+  merge?: MergeDetail
 } & Record<string, unknown>
 
 export async function queueEvaluation(taskId: number, draft: Draft, comment: string) {
@@ -31,26 +35,37 @@ export async function queueEvaluation(taskId: number, draft: Draft, comment: str
   try {
     return await drizzle(client, { schema }).transaction(async (tx) => {
       await refuseUnlessRunMayRecord(tx as never, taskId)
-      const [event] = await tx
-        .insert(stageEvent)
-        .values({ taskId, stage: 'pr', detail: { pendingEvaluation: true, draft, comment } })
-        .returning({ id: stageEvent.id })
-      await tx
-        .update(task)
-        .set({ stage: 'pr', headSha: draft.sha, pullRequestUrl: draft.pullRequestUrl })
-        .where(eq(task.id, taskId))
-      const input = { taskId, sha: draft.sha, eventId: event.id }
-      await jobBackend().enqueueInTransaction(client, {
-        name: 'evaluate-change',
-        input,
-        idempotencyKey: `evaluate-${event.id}`,
-        concurrencyKey: 'held-configuration',
-      })
-      return input
+      return recordEvaluation(tx as never, client, taskId, draft, comment)
     })
   } finally {
     client.release()
   }
+}
+
+/** The pending `pr` event of a draft and its `evaluate-change` job, one at a time across held tasks. */
+async function recordEvaluation(
+  tx: Database,
+  client: PoolClient,
+  taskId: number,
+  draft: Draft,
+  comment: string,
+) {
+  const [event] = await tx
+    .insert(stageEvent)
+    .values({ taskId, stage: 'pr', detail: { pendingEvaluation: true, draft, comment } })
+    .returning({ id: stageEvent.id })
+  await tx
+    .update(task)
+    .set({ stage: 'pr', headSha: draft.sha, pullRequestUrl: draft.pullRequestUrl })
+    .where(eq(task.id, taskId))
+  const input = { taskId, sha: draft.sha, eventId: event.id }
+  await jobBackend().enqueueInTransaction(client, {
+    name: 'evaluate-change',
+    input,
+    idempotencyKey: `evaluate-${event.id}`,
+    concurrencyKey: 'held-configuration',
+  })
+  return input
 }
 
 async function pending(db: Database, input: Input) {
@@ -277,10 +292,37 @@ export async function evaluateChange(
       error: 'Evaluation unavailable. Could not confirm an open draft with auto-merge off.',
     }
   }
+  const auto = process.env.FACTORY_EVALUATION_MODE === 'auto'
   const summary =
     'comparison' in evaluation
-      ? `Trial evaluation of ${input.sha} measured ${evaluation.comparison.now.cases} cases with ${evaluation.comparison.now.passed} passing and ${evaluation.comparison.unmeasured.length} unmeasured.`
+      ? `${auto ? 'Evaluation' : 'Trial evaluation'} of ${input.sha} measured ${evaluation.comparison.now.cases} cases with ${evaluation.comparison.now.passed} passing and ${evaluation.comparison.unmeasured.length} unmeasured.${
+          evaluation.comparison.reasons.length
+            ? ` Refused: ${evaluation.comparison.reasons.join('; ')}.`
+            : ''
+        }`
       : evaluation.error
+  const merge = held.draft.merge
+  if (auto && protectedPull && merge?.sha === input.sha && evaluationPassed(evaluation)) {
+    const receipt = evaluation as TrialReceipt
+    const number = pullRequestNumber(held.draft.pullRequestUrl)
+    let stale: boolean | undefined
+    try {
+      if (!receipt.trustedCommit) throw new Error('No trusted commit')
+      const token = await github.token(repository)
+      const head = await github.api.branchHead(repository, token, held.draft.integration)
+      stale = head !== receipt.trustedCommit
+    } catch {
+      evaluation = { ...receipt, error: 'Could not read the integration branch after the evaluation' }
+    }
+    if (number && stale !== undefined) {
+      const notes = [summary, ...receipt.comparison.costNotes.map((note) => `- ${note}`)].join('\n')
+      return integrateOrRequeue(input, stale, receipt, {
+        repository,
+        issueNumber: number,
+        comment: notes,
+      })
+    }
+  }
   return db.transaction(async (tx) => {
     const current = await pending(tx, input)
     if (!current) return
@@ -306,4 +348,53 @@ export async function evaluateChange(
       comment: moved ? summary : `${comment}\n\n${summary}`,
     }
   })
+}
+
+/**
+ * Work whose evaluation passed in `auto` (#1482): it enters `merge` as approved work does, pinned to the evaluated
+ * head, unless the integration branch moved since the evaluation started, when it is queued again under the same
+ * concurrency key and nothing is merged.
+ */
+async function integrateOrRequeue(
+  input: Input,
+  stale: boolean,
+  evaluation: TrialReceipt,
+  notice: { repository: string; issueNumber: number; comment: string },
+) {
+  const client = await getPool().connect()
+  try {
+    return await drizzle(client, { schema }).transaction(async (tx) => {
+      const current = await pending(tx as never, input)
+      if (!current?.draft.merge) return
+      if (stale) {
+        await recordEvaluation(tx as never, client, input.taskId, current.draft, current.comment)
+        return
+      }
+      await recordMerge(tx as never, client, input.taskId, {
+        ...current.draft.merge,
+        sha: input.sha,
+        evaluation,
+      })
+      return notice
+    })
+  } finally {
+    client.release()
+  }
+}
+
+/**
+ * Whether a held change's evaluation lets it be integrated in `auto` (#1482): the comparison refuses nothing, at
+ * least one case was measured, every case left unmeasured was judged `unverified` (reported, never counted toward a
+ * pass), no check was cut by its limit, and the receipt was written. An error is never a pass.
+ */
+export function evaluationPassed(evaluation: Evaluation): boolean {
+  if ('error' in evaluation || !('comparison' in evaluation)) return false
+  const { comparison, results } = evaluation
+  const verdicts = new Map(results.map((r) => [r.id, r.verdict]))
+  if (results.some((r) => r.verdict.reason === CHECK_TIMED_OUT)) return false
+  return (
+    comparison.ok &&
+    comparison.now.cases > 0 &&
+    comparison.unmeasured.every((id) => verdicts.get(id)?.status === 'unverified')
+  )
 }
