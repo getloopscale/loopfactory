@@ -107,8 +107,8 @@ describe('records', () => {
     expect(findPass(f, 'ff')).toBeUndefined()
   })
   it('keeps the records under the git common directory, shared by worktrees', () => {
-    expect(receiptsFolder('/w/tree', '/m/.git')).toBe('/m/.git/aifactory-evals/passes')
-    expect(receiptsFolder('/m', '.git')).toBe('/m/.git/aifactory-evals/passes')
+    expect(receiptsFolder('/w/tree', '/m/.git')).toBe('/m/.git/loopfactory-evals/passes')
+    expect(receiptsFolder('/m', '.git')).toBe('/m/.git/loopfactory-evals/passes')
   })
 })
 

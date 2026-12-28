@@ -587,7 +587,7 @@ export async function proposeTemplate(
     base: state.branch,
     title: 'Make this repository the factory knowledge base, in the Open Knowledge Format',
     body: [
-      `The aifactory reads this repository as its knowledge base, an [Open Knowledge Format](https://github.com/GoogleCloudPlatform/open-knowledge-format) ${OKF_VERSION} bundle.`,
+      `The loopfactory reads this repository as its knowledge base, an [Open Knowledge Format](https://github.com/GoogleCloudPlatform/open-knowledge-format) ${OKF_VERSION} bundle.`,
       'This pull request adds what is missing and changes no text that is already here:',
       '',
       ...added.map((f) => `- adds \`${f.path}\``),

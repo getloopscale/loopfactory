@@ -27,7 +27,7 @@ export type SentVerdict = {
 
 /** A span id of its own for each pass and scorer: never one of the pass's, the same on a retry. */
 export const verdictSpanIdOf = (runId: number, scorer: string) =>
-  createHash('sha256').update(`aifactory:verdict:${runId}:${scorer}`).digest('hex').slice(0, 16)
+  createHash('sha256').update(`loopfactory:verdict:${runId}:${scorer}`).digest('hex').slice(0, 16)
 
 /**
  * What LoopTrace is told the judge answered: its own label, or `abstain` when it could not tell. An abstention has
@@ -62,8 +62,8 @@ export function verdictToOtlp(runId: number, taskId: number, verdict: SentVerdic
   return {
     resourceSpans: [
       {
-        resource: { attributes: attributes({ 'service.name': 'aifactory' }) },
-        scopeSpans: [{ scope: { name: 'aifactory.trace' }, spans: [span] }],
+        resource: { attributes: attributes({ 'service.name': 'loopfactory' }) },
+        scopeSpans: [{ scope: { name: 'loopfactory.trace' }, spans: [span] }],
       },
     ],
   }

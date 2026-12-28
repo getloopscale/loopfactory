@@ -410,16 +410,16 @@ describe('templateTagExists', () => {
 
   it('is true when the tag is on the template, and false when it is not', async () => {
     const getTags = vi.fn(async () => [{ tag: 'default' }, { tag: '1' }])
-    expect(await templateTagExists('aifactory-sandbox-browser:1', getTags)).toBe(true)
-    expect(getTags).toHaveBeenCalledWith('aifactory-sandbox-browser')
-    expect(await templateTagExists('aifactory-sandbox-browser:2', getTags)).toBe(false)
+    expect(await templateTagExists('loopfactory-sandbox-browser:1', getTags)).toBe(true)
+    expect(getTags).toHaveBeenCalledWith('loopfactory-sandbox-browser')
+    expect(await templateTagExists('loopfactory-sandbox-browser:2', getTags)).toBe(false)
   })
 
   it('is false for a template that is not there', async () => {
     const missing = async () => {
       throw error(404)
     }
-    expect(await templateTagExists('aifactory-sandbox-browser:1', missing)).toBe(false)
+    expect(await templateTagExists('loopfactory-sandbox-browser:1', missing)).toBe(false)
   })
 
   it('throws for a refusal or a failure, so it is not said to exist or to be missing', async () => {
@@ -427,7 +427,7 @@ describe('templateTagExists', () => {
       const failing = async () => {
         throw error(code)
       }
-      await expect(templateTagExists('aifactory-sandbox-browser:1', failing)).rejects.toThrow()
+      await expect(templateTagExists('loopfactory-sandbox-browser:1', failing)).rejects.toThrow()
     }
   })
 })
@@ -439,7 +439,7 @@ describe('sandboxOptions', () => {
       { E2B_API_KEY: 'k' },
     )
     expect(options.metadata).toMatchObject({
-      app: 'aifactory',
+      app: 'loopfactory',
       owner: 'task',
       taskId: '7',
       run: 'abc',

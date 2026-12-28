@@ -279,7 +279,7 @@ export class StagingDeployError extends Error {
 
 export class StagingReadError extends StagingDeployError {}
 
-const PRODUCTION_UNITS = /^(aifactory(\.service)?|aifactory-worker@.*|aifactory-feeder.*)$/
+const PRODUCTION_UNITS = /^(loopfactory(\.service)?|loopfactory-worker@.*|loopfactory-feeder.*)$/
 
 /**
  * Moves staging to one release (#1143): fetches the tag into the staging checkout, checks it out, installs, builds
@@ -416,8 +416,8 @@ export async function deployStaging(
 }
 
 /**
- * The instances that take staging's jobs beside its service (#1359): `aifactory-staging.service` has its
- * workers in `aifactory-staging-worker@<n>.service` (`ops/systemd`).
+ * The instances that take staging's jobs beside its service (#1359): `loopfactory-staging.service` has its
+ * workers in `loopfactory-staging-worker@<n>.service` (`ops/systemd`).
  */
 export const workerPattern = (service: string) =>
   `${service.replace(/\.service$/, '')}-worker@*.service`

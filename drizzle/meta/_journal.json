@@ -708,6 +708,13 @@
       "when": 1798469687486,
       "tag": "0103_configuration_watch_monitor",
       "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1798482527502,
+      "tag": "0104_retired_repository_names",
+      "breakpoints": true
     }
   ]
 }

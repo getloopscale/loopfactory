@@ -46,7 +46,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     await restartLocal({
       root: process.cwd(),
       restart: () =>
-        execFileSync('systemctl', ['--user', 'restart', 'aifactory.service'], { stdio: 'inherit' }),
+        execFileSync('systemctl', ['--user', 'restart', 'loopfactory.service'], {
+          stdio: 'inherit',
+        }),
       served: readServed,
       commit: readBuildCommit(),
       waitMs: HEALTH_WAIT_MS,

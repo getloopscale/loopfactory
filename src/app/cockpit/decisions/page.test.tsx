@@ -10,7 +10,7 @@ import { en } from '../../lib/copy/en'
 import Page from './page'
 
 /** Where the page keeps the time of the owner's last visit. */
-const SEEN_KEY = 'aifactory.floor.decisionsSeen'
+const SEEN_KEY = 'loopfactory.floor.decisionsSeen'
 
 afterEach(() => {
   window.localStorage.clear()

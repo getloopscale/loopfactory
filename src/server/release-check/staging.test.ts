@@ -345,7 +345,7 @@ describe('the Setup staging reports (#1203)', () => {
 describe('readSetup', () => {
   const ACCESS = { url: 'https://staging.example/panel', token: 'owner-token-secret' }
   const signIn = () =>
-    new Response('{}', { headers: { 'set-cookie': 'aifactory_panel=sealed; Path=/; HttpOnly' } })
+    new Response('{}', { headers: { 'set-cookie': 'loopfactory_panel=sealed; Path=/; HttpOnly' } })
   const staging = (setup: () => Response) => {
     const asked: { url: string; cookie: string | null }[] = []
     const fetcher = (async (url: URL, init?: RequestInit) => {
@@ -360,7 +360,7 @@ describe('readSetup', () => {
     expect(await readSetup(ACCESS, s.fetcher)).toEqual(UNCONFIGURED)
     expect(s.asked.at(-1)).toEqual({
       url: 'https://staging.example/api/panel/setup',
-      cookie: 'aifactory_panel=sealed',
+      cookie: 'loopfactory_panel=sealed',
     })
   })
 
@@ -521,7 +521,7 @@ describe('readRepositories', () => {
     const fetcher = (async (url: URL, init?: RequestInit) => {
       asked.push({ url: String(url), cookie: new Headers(init?.headers).get('cookie') })
       return String(url).endsWith('/login')
-        ? new Response('{}', { headers: { 'set-cookie': 'aifactory_panel=sealed; Path=/' } })
+        ? new Response('{}', { headers: { 'set-cookie': 'loopfactory_panel=sealed; Path=/' } })
         : list()
     }) as unknown as typeof fetch
     return { asked, fetcher }
@@ -536,7 +536,7 @@ describe('readRepositories', () => {
     expect(await readRepositories(ACCESS, s.fetcher)).toEqual(LISTED)
     expect(s.asked.at(-1)).toEqual({
       url: 'https://staging.example/api/panel/repositories',
-      cookie: 'aifactory_panel=sealed',
+      cookie: 'loopfactory_panel=sealed',
     })
   })
 
@@ -604,7 +604,7 @@ describe('readServed', () => {
 const STAGING_DB = 'postgres://staging:s@localhost:54329/staging'
 const CALLER_DB = 'postgres://factory:f@localhost:54329/factory'
 const LIST_WORKERS =
-  'systemctl --user list-units --plain --no-legend --all aifactory-staging-worker@*.service'
+  'systemctl --user list-units --plain --no-legend --all loopfactory-staging-worker@*.service'
 const WANTED = 'systemctl --user show --property=Wants --value default.target'
 
 describe('deployStaging', () => {
@@ -640,7 +640,7 @@ describe('deployStaging', () => {
     const env = {
       DATABASE_URL: CALLER_DB,
       FACTORY_RELEASE_CHECK_STAGING_DIR: staging,
-      FACTORY_RELEASE_CHECK_STAGING_SERVICE: 'aifactory-staging.service',
+      FACTORY_RELEASE_CHECK_STAGING_SERVICE: 'loopfactory-staging.service',
     }
     return { staging, here, calls, run, env }
   }
@@ -729,17 +729,17 @@ describe('deployStaging', () => {
       'pnpm db:migrate',
       LIST_WORKERS,
       WANTED,
-      'systemctl --user restart aifactory-staging.service',
+      'systemctl --user restart loopfactory-staging.service',
     ])
   })
 
   it('restarts staging’s own workers, without waiting for their runs, and never a production one', async () => {
     const { here, calls, env } = setup()
     const listed = [
-      'aifactory-staging-worker@1.service loaded active running w',
-      'aifactory-staging-worker@2.service loaded failed failed w',
-      'aifactory-worker@1.service loaded active running w',
-      'aifactory-staging.service loaded active running s',
+      'loopfactory-staging-worker@1.service loaded active running w',
+      'loopfactory-staging-worker@2.service loaded failed failed w',
+      'loopfactory-worker@1.service loaded active running w',
+      'loopfactory-staging.service loaded active running s',
       '',
     ].join('\n')
     const run: DeployCommand = async (command, args) => {
@@ -752,8 +752,8 @@ describe('deployStaging', () => {
     expect(calls.slice(-4)).toEqual([
       LIST_WORKERS,
       WANTED,
-      'systemctl --user restart --no-block aifactory-staging-worker@1.service aifactory-staging-worker@2.service',
-      'systemctl --user restart aifactory-staging.service',
+      'systemctl --user restart --no-block loopfactory-staging-worker@1.service loopfactory-staging-worker@2.service',
+      'systemctl --user restart loopfactory-staging.service',
     ])
   })
 
@@ -763,27 +763,29 @@ describe('deployStaging', () => {
       const call = [command, ...args].join(' ')
       calls.push(call)
       if (call === LIST_WORKERS)
-        return 'aifactory-staging-worker@1.service loaded active running w\n'
+        return 'loopfactory-staging-worker@1.service loaded active running w\n'
       if (call === WANTED)
-        return 'aifactory-staging-worker@1.service aifactory-staging-worker@3.service aifactory-worker@2.service aifactory-tunnel.service\n'
+        return 'loopfactory-staging-worker@1.service loopfactory-staging-worker@3.service loopfactory-worker@2.service loopfactory-tunnel.service\n'
       return call === 'git rev-parse HEAD' ? `${SHA}\n` : ''
     }
     await deployStaging('v0.24.0', env, here, run)
     expect(calls).toContain(
-      'systemctl --user restart --no-block aifactory-staging-worker@1.service aifactory-staging-worker@3.service',
+      'systemctl --user restart --no-block loopfactory-staging-worker@1.service loopfactory-staging-worker@3.service',
     )
   })
 
   it('stops before restarting anything when the configured workers cannot be read', async () => {
     const { here, calls, run, env } = setup({ fails: WANTED })
     await expect(deployStaging('v0.24.0', env, here, run)).rejects.toThrow(
-      'could not read the workers of aifactory-staging.service',
+      'could not read the workers of loopfactory-staging.service',
     )
     expect(calls.filter((call) => call.includes(' restart '))).toEqual([])
   })
 
   it('names the worker template after the staging service', () => {
-    expect(workerPattern('aifactory-staging.service')).toBe('aifactory-staging-worker@*.service')
+    expect(workerPattern('loopfactory-staging.service')).toBe(
+      'loopfactory-staging-worker@*.service',
+    )
     expect(workerPattern('staging')).toBe('staging-worker@*.service')
     expect(
       stagingWorkers('staging', 'staging-worker@a.service x\nother-worker@a.service x'),
@@ -833,7 +835,7 @@ describe('deployStaging', () => {
     [
       'pnpm db:migrate',
       'the migrations of v0.24.0 failed',
-      'systemctl --user restart aifactory-staging.service',
+      'systemctl --user restart loopfactory-staging.service',
     ],
     [
       'git fetch --force origin refs/tags/v0.24.0:refs/tags/v0.24.0',
@@ -864,13 +866,13 @@ describe('deployStaging', () => {
     [
       'the production unit',
       'v1.0.0',
-      { FACTORY_RELEASE_CHECK_STAGING_SERVICE: 'aifactory.service' },
+      { FACTORY_RELEASE_CHECK_STAGING_SERVICE: 'loopfactory.service' },
       'is a production unit',
     ],
     [
       'a production worker',
       'v1.0.0',
-      { FACTORY_RELEASE_CHECK_STAGING_SERVICE: 'aifactory-worker@3.service' },
+      { FACTORY_RELEASE_CHECK_STAGING_SERVICE: 'loopfactory-worker@3.service' },
       'is a production unit',
     ],
   ])('changes nothing with %s', async (_case, tag, extra, said) => {

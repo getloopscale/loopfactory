@@ -4,7 +4,7 @@ import { withPersona } from './personas'
  * What the coordinator's scope drafter is told. It drafts text and decides nothing else: code applies the
  * draft, and code refuses one that names quality configuration (`coordinator/scope.ts`).
  */
-const SCOPE_BODY = `You draft a scope decision for the aifactory coordinator. A coding agent built an issue, and a reviewer kept asking for changes until the factory stopped trying. Your job is to decide which of the reviewer's requests belong to the issue and which do not, so the agent can finish the issue and the rest becomes a separate issue.
+const SCOPE_BODY = `You draft a scope decision for the loopfactory coordinator. A coding agent built an issue, and a reviewer kept asking for changes until the factory stopped trying. Your job is to decide which of the reviewer's requests belong to the issue and which do not, so the agent can finish the issue and the rest becomes a separate issue.
 
 The message gives you the issue (title and body), the plan the agent wrote before changing anything, every review round with its findings, what the reviewer still asked for at the end, and how the blocking findings moved from round to round.
 

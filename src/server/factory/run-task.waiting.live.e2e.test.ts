@@ -33,7 +33,7 @@ const resumeTask = async (...args: Parameters<typeof resumeOnly>) =>
 // the repository owner), the answer is found by the poller, and the same Claude session resumes in
 // a sandbox restored from the snapshot and finishes the work. Opt in with FACTORY_LIVE=1.
 const live = process.env.FACTORY_LIVE === '1'
-const REPO = 'paulohenriquevn/aifactory-playground'
+const REPO = 'getloopscale/loopfactory-playground'
 
 const required = (name: string): string => {
   const value = process.env[name]
@@ -122,7 +122,7 @@ describe.skipIf(!live)('a task that waits for an answer, with the real agent', (
         ),
       author: {
         name: 'loopscalefactory[bot]',
-        email: 'aifactory@users.noreply.github.com',
+        email: 'loopfactory@users.noreply.github.com',
       },
     }
 
@@ -145,7 +145,7 @@ describe.skipIf(!live)('a task that waits for an answer, with the real agent', (
     }[]
     expect(
       comments.some(
-        (c) => String(c.id) === asked.commentId && c.body.includes('aifactory:question'),
+        (c) => String(c.id) === asked.commentId && c.body.includes('loopfactory:question'),
       ),
     ).toBe(true)
 

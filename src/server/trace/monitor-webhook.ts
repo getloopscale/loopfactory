@@ -113,7 +113,7 @@ export type Breach = z.infer<typeof breachSchema>
 const SEAL_VERSION = 'v1'
 
 const sealKey = (key: string) =>
-  Buffer.from(hkdfSync('sha256', key, '', 'aifactory looptrace monitor webhook secret', 32))
+  Buffer.from(hkdfSync('sha256', key, '', 'loopfactory looptrace monitor webhook secret', 32))
 
 /** A monitor's secret as the database keeps it: AES-256-GCM under a key derived from `key`. */
 export function sealSecret(secret: string, key: string): string {

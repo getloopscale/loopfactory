@@ -295,7 +295,7 @@ describe('the catalog of agents', () => {
 
   it('reads the real context file of the factory when it is not told another', () => {
     const view = agentCatalog({})
-    expect(view.shared[0].text).toContain('What the aifactory is')
+    expect(view.shared[0].text).toContain('What the loopfactory is')
   })
 
   it('carries no credential: it is built from prompts and names, never from the environment values', () => {
