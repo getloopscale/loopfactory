@@ -191,20 +191,20 @@ importers:
         specifier: ^2.3.7
         version: 2.3.7(supports-color@7.2.0)
       loopzero:
-        specifier: ^0.22.4
-        version: 0.22.4(fdd7604257e0460c821852142163d9cb)
+        specifier: ^0.22.5
+        version: 0.22.5(fdd7604257e0460c821852142163d9cb)
       loopzero-agents:
         specifier: ^0.18.0
         version: 0.18.0(patch_hash=e49383b184cad32433b94e1c5f0d887096340a17c2af71fa64ae5d9618d01134)(@bufbuild/protobuf@2.17.0)(@opentelemetry/api@1.9.1)(loopzero-http@0.2.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(reflect-metadata@0.2.2)(zod@4.6.7))(pg@8.23.1)(react@19.3.1)(vitest@5.1.2)(ws@8.23.2)(zod@4.6.7)
       loopzero-auth-access:
         specifier: ^0.1.0
-        version: 0.1.0(loopzero-sdk@0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2))(loopzero@0.22.4(fdd7604257e0460c821852142163d9cb))
+        version: 0.1.0(loopzero-sdk@0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2))(loopzero@0.22.5(fdd7604257e0460c821852142163d9cb))
       loopzero-auth-github:
         specifier: ^0.3.0
-        version: 0.3.0(loopzero-sdk@0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2))(loopzero@0.22.4(fdd7604257e0460c821852142163d9cb))
+        version: 0.3.0(loopzero-sdk@0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2))(loopzero@0.22.5(fdd7604257e0460c821852142163d9cb))
       loopzero-auth-google:
         specifier: ^0.3.0
-        version: 0.3.0(loopzero-sdk@0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2))(loopzero@0.22.4(fdd7604257e0460c821852142163d9cb))
+        version: 0.3.0(loopzero-sdk@0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2))(loopzero@0.22.5(fdd7604257e0460c821852142163d9cb))
       loopzero-sdk:
         specifier: ^0.26.1
         version: 0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2)
@@ -3622,8 +3622,8 @@ packages:
       yaml:
         optional: true
 
-  loopzero@0.22.4:
-    resolution: {integrity: sha512-rd8eW2xfch07+PvwFg92sy6wGTBB+hY6Bn1gZOX2ksG+efWBJvowc1DKIkmLHNv2yXaLbOgT/O0VBmVTai/baA==}
+  loopzero@0.22.5:
+    resolution: {integrity: sha512-PaVYZZ8VSSwb4CfNvJPR4Is1jvVKP7CmK7GJvPN2rjE3Vq7CnQRzi3pSCjLORvh7sRnSCIRj36BIKK6bedG+sw==}
     engines: {node: '>=22.19.0'}
     hasBin: true
     peerDependencies:
@@ -8050,20 +8050,20 @@ snapshots:
       - unpdf
       - vitest
 
-  loopzero-auth-access@0.1.0(loopzero-sdk@0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2))(loopzero@0.22.4(fdd7604257e0460c821852142163d9cb)):
+  loopzero-auth-access@0.1.0(loopzero-sdk@0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2))(loopzero@0.22.5(fdd7604257e0460c821852142163d9cb)):
     dependencies:
-      loopzero: 0.22.4(fdd7604257e0460c821852142163d9cb)
+      loopzero: 0.22.5(fdd7604257e0460c821852142163d9cb)
       loopzero-sdk: 0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2)
 
-  loopzero-auth-github@0.3.0(loopzero-sdk@0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2))(loopzero@0.22.4(fdd7604257e0460c821852142163d9cb)):
+  loopzero-auth-github@0.3.0(loopzero-sdk@0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2))(loopzero@0.22.5(fdd7604257e0460c821852142163d9cb)):
     dependencies:
-      loopzero: 0.22.4(fdd7604257e0460c821852142163d9cb)
+      loopzero: 0.22.5(fdd7604257e0460c821852142163d9cb)
       loopzero-sdk: 0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2)
 
-  loopzero-auth-google@0.3.0(loopzero-sdk@0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2))(loopzero@0.22.4(fdd7604257e0460c821852142163d9cb)):
+  loopzero-auth-google@0.3.0(loopzero-sdk@0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2))(loopzero@0.22.5(fdd7604257e0460c821852142163d9cb)):
     dependencies:
       jose: 6.3.1
-      loopzero: 0.22.4(fdd7604257e0460c821852142163d9cb)
+      loopzero: 0.22.5(fdd7604257e0460c821852142163d9cb)
       loopzero-sdk: 0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2)
 
   loopzero-http@0.2.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(reflect-metadata@0.2.2)(zod@4.6.7):
@@ -8144,7 +8144,7 @@ snapshots:
       - '@types/react-dom'
       - typescript
 
-  loopzero@0.22.4(fdd7604257e0460c821852142163d9cb):
+  loopzero@0.22.5(fdd7604257e0460c821852142163d9cb):
     dependencies:
       '@modelcontextprotocol/server': 2.6.0
       busboy: 1.6.0

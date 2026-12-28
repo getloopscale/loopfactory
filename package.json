@@ -44,7 +44,7 @@
     "e2b": "2.67.1",
     "hast-util-sanitize": "^5.0.2",
     "hast-util-to-jsx-runtime": "^2.3.7",
-    "loopzero": "^0.22.4",
+    "loopzero": "^0.22.5",
     "loopzero-agents": "^0.18.0",
     "loopzero-auth-access": "^0.1.0",
     "loopzero-auth-github": "^0.3.0",
