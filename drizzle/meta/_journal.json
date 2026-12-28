@@ -687,6 +687,13 @@
       "when": 1798461237330,
       "tag": "0100_trace_outcome",
       "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1798461695886,
+      "tag": "0101_outcome_labels",
+      "breakpoints": true
     }
   ]
 }

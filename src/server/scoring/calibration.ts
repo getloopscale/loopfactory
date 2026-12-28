@@ -148,16 +148,33 @@ export function calibrationStatus(
 export const trusted = (status: CalibrationStatus) => status === 'calibrated'
 
 /**
- * Whether a scorer needs a new run on its own: it has a labelled set, its last run was for another model or other
- * instructions, and no run for the current ones is waiting.
+ * The fewest labelled passes, a person's or an outcome's (#1659), a scorer needs before a first run is queued on its
+ * own: fewer say too little of a judge to trust its failures.
+ */
+export const CALIBRATION_MIN_LABELS = 10
+
+/**
+ * The most entries one run copies: every person's label, then the newest outcome labels. A judge reads each entry,
+ * so the set an outcome grows every day is cut here rather than in the judge's bill.
+ */
+export const CALIBRATION_SET_MAX = 60
+
+/**
+ * Whether a scorer needs a new run on its own, with no run for its judge as it is now (another model or other
+ * instructions, or no run at all): a labelled set when its last run was for another judge, or, for a scorer never
+ * calibrated, `CALIBRATION_MIN_LABELS` labelled passes with at least one failure, since a set with none cannot
+ * tell a false pass.
  */
 export function rerunDue(input: {
   labels: number
+  /** The labelled passes whose label is a failure. */
+  failing: number
   latest: { judgeModel: string; fingerprint: string } | undefined
   current: { judgeModel: string; fingerprint: string }
 }): boolean {
-  const { labels, latest, current } = input
-  if (labels === 0 || !latest) return false
+  const { labels, failing, latest, current } = input
+  if (labels === 0) return false
+  if (!latest) return labels >= CALIBRATION_MIN_LABELS && failing > 0
   return latest.judgeModel !== current.judgeModel || latest.fingerprint !== current.fingerprint
 }
 
@@ -211,6 +228,30 @@ export function isSendBack(detail: unknown): boolean {
 }
 
 /**
+ * The last pass a scorer may judge of each role of a task at or before `at`. A conversation or a quota stop is
+ * skipped, so it never takes what happened next away from the pass that did the work.
+ */
+export function lastPassesBefore(
+  passes: readonly TaskPass[],
+  taskId: number,
+  at: Date,
+): TaskPass[] {
+  const last = new Map<string, TaskPass>()
+  for (const pass of passes) {
+    if (!eligible(pass) || pass.taskId !== taskId || pass.at > at) continue
+    const seen = last.get(pass.role)
+    if (
+      !seen ||
+      pass.at > seen.at ||
+      (pass.at.getTime() === seen.at.getTime() && pass.runId > seen.runId)
+    ) {
+      last.set(pass.role, pass)
+    }
+  }
+  return [...last.values()]
+}
+
+/**
  * The passes whose work was sent back: for each send-back that stands (`isSendBack`), the last pass a scorer may
  * judge of each role of its task before it. The attempt number says nothing of it: a send-back may start a run at
  * attempt 1, and a retry of the checks reaches attempt 2. A conversation recorded before the send-back is skipped,
@@ -221,22 +262,9 @@ export function sentBackRuns(
   intakes: readonly { taskId: number; at: Date; detail: unknown }[],
 ): Set<number> {
   const sent = new Set<number>()
-  const judged = passes.filter(eligible)
   for (const back of intakes) {
     if (!isSendBack(back.detail)) continue
-    const last = new Map<string, TaskPass>()
-    for (const pass of judged) {
-      if (pass.taskId !== back.taskId || pass.at > back.at) continue
-      const seen = last.get(pass.role)
-      if (
-        !seen ||
-        pass.at > seen.at ||
-        (pass.at.getTime() === seen.at.getTime() && pass.runId > seen.runId)
-      ) {
-        last.set(pass.role, pass)
-      }
-    }
-    for (const pass of last.values()) sent.add(pass.runId)
+    for (const pass of lastPassesBefore(passes, back.taskId, back.at)) sent.add(pass.runId)
   }
   return sent
 }
