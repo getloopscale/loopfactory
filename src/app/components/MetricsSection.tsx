@@ -1,3 +1,4 @@
+import { Table } from '@getloopscale/ui'
 import { Activity, TriangleAlert } from 'lucide-react'
 
 import type { MetricBand, MetricRow, MetricsReport } from '../../shared/panel'
@@ -5,7 +6,7 @@ import { useCopy } from '../lib/copy'
 import { metricValue } from '../lib/format'
 import { useResource } from '../lib/live'
 
-import { Quiet, READABLE, Row, RowIcon, Rows, Surface, TABLE } from './ui/Surface'
+import { Quiet, READABLE, Row, RowIcon, Rows, Surface } from './ui/Surface'
 
 const BAND: Record<MetricBand, string> = {
   no_baseline: 'text-muted-foreground',
@@ -37,33 +38,35 @@ export function MetricsSection() {
         <Quiet>{t.metrics.empty}</Quiet>
       ) : (
         <div className="overflow-x-auto">
-          <table className={TABLE.table}>
-            <thead className={TABLE.head}>
-              <tr>
-                <th className={TABLE.th}>{t.metrics.indicator}</th>
-                <th className={TABLE.th}>{t.metrics.repository}</th>
-                <th className={TABLE.th}>{t.metrics.day}</th>
-                <th className={`${TABLE.th} text-right`}>{t.metrics.value}</th>
-                <th className={`${TABLE.th} text-right`}>{t.metrics.baseline}</th>
-                <th className={TABLE.th}>{t.metrics.band}</th>
-              </tr>
-            </thead>
-            <tbody>
+          <Table>
+            <Table.Header>
+              <Table.Row>
+                <Table.HeaderCell>{t.metrics.indicator}</Table.HeaderCell>
+                <Table.HeaderCell>{t.metrics.repository}</Table.HeaderCell>
+                <Table.HeaderCell>{t.metrics.day}</Table.HeaderCell>
+                <Table.HeaderCell align="right">{t.metrics.value}</Table.HeaderCell>
+                <Table.HeaderCell align="right">{t.metrics.baseline}</Table.HeaderCell>
+                <Table.HeaderCell>{t.metrics.band}</Table.HeaderCell>
+              </Table.Row>
+            </Table.Header>
+            <Table.Body>
               {data.rows.map((r) => (
-                <tr key={`${r.metric}-${r.repository}`} className={TABLE.row}>
-                  <td className={`${TABLE.td} font-medium`}>{r.label}</td>
-                  <td className={TABLE.td}>{where(r.repository)}</td>
-                  <td className={`${TABLE.td} font-mono text-xs`}>{r.day}</td>
-                  <td className={TABLE.number}>
+                <Table.Row key={`${r.metric}-${r.repository}`}>
+                  <Table.Cell className="font-medium">{r.label}</Table.Cell>
+                  <Table.Cell>{where(r.repository)}</Table.Cell>
+                  <Table.Cell className="font-mono text-xs">{r.day}</Table.Cell>
+                  <Table.Cell align="right" numeric>
                     {metricValue(r.value, r.unit)}
                     <span className="text-xs text-muted-foreground"> ({r.samples})</span>
-                  </td>
-                  <td className={TABLE.number}>{baseline(r)}</td>
-                  <td className={`${TABLE.td} ${BAND[r.band]}`}>{t.metrics.bands[r.band]}</td>
-                </tr>
+                  </Table.Cell>
+                  <Table.Cell align="right" numeric>
+                    {baseline(r)}
+                  </Table.Cell>
+                  <Table.Cell className={BAND[r.band]}>{t.metrics.bands[r.band]}</Table.Cell>
+                </Table.Row>
               ))}
-            </tbody>
-          </table>
+            </Table.Body>
+          </Table>
         </div>
       )}
       {data?.conflictSessions ? (

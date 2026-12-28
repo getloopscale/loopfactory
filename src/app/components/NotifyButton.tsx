@@ -26,7 +26,7 @@ export function NotifyButton() {
         <Button size="sm" variant="secondary" disabled aria-pressed="false">
           {t.attention.notify}
         </Button>
-        <p className="text-sm text-muted-foreground">{t.attention.notifyDenied}</p>
+        <p className="max-w-[60ch] text-sm text-muted-foreground">{t.attention.notifyDenied}</p>
       </div>
     )
   }

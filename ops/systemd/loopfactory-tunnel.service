@@ -1,0 +1,11 @@
+[Unit]
+Description=loopfactory Cloudflare Tunnel (webhook and health check only)
+After=network-online.target
+
+[Service]
+ExecStart=@CLOUDFLARED@ tunnel --config @HOME@/.cloudflared/loopfactory.yml run loopfactory
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

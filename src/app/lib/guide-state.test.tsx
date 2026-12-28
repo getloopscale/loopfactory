@@ -27,18 +27,18 @@ describe('what is kept about the guides', () => {
     expect(result.current).toMatchObject({ open: true, model: 'codex' })
     expect(result.current.seen('board')).toBe(true)
     expect(result.current.seen('plans')).toBe(false)
-    expect(window.localStorage.getItem('aifactory.guide.open')).toBe('1')
-    expect(JSON.parse(window.localStorage.getItem('aifactory.guide.seen') ?? '[]')).toEqual([
+    expect(window.localStorage.getItem('loopfactory.guide.open')).toBe('1')
+    expect(JSON.parse(window.localStorage.getItem('loopfactory.guide.seen') ?? '[]')).toEqual([
       'board',
       'health',
     ])
-    expect(window.localStorage.getItem('aifactory.guide.model')).toBe('codex')
+    expect(window.localStorage.getItem('loopfactory.guide.model')).toBe('codex')
   })
 
   it('comes back as it was left', () => {
-    window.localStorage.setItem('aifactory.guide.open', '1')
-    window.localStorage.setItem('aifactory.guide.seen', '["inbox"]')
-    window.localStorage.setItem('aifactory.guide.model', 'codex')
+    window.localStorage.setItem('loopfactory.guide.open', '1')
+    window.localStorage.setItem('loopfactory.guide.seen', '["inbox"]')
+    window.localStorage.setItem('loopfactory.guide.model', 'codex')
     const { result } = renderHook(() => useGuideState(), { wrapper })
     expect(result.current.open).toBe(true)
     expect(result.current.seen('inbox')).toBe(true)
@@ -46,11 +46,11 @@ describe('what is kept about the guides', () => {
   })
 
   it('copes with what it cannot read: a broken list, a list that is not one, an unknown model', () => {
-    window.localStorage.setItem('aifactory.guide.seen', '{broken')
-    window.localStorage.setItem('aifactory.guide.model', 'gpt')
+    window.localStorage.setItem('loopfactory.guide.seen', '{broken')
+    window.localStorage.setItem('loopfactory.guide.model', 'gpt')
     expect(renderHook(() => useGuideState(), { wrapper }).result.current.seen('board')).toBe(false)
     cleanup()
-    window.localStorage.setItem('aifactory.guide.seen', '{"a":1}')
+    window.localStorage.setItem('loopfactory.guide.seen', '{"a":1}')
     const { result } = renderHook(() => useGuideState(), { wrapper })
     expect(result.current.seen('board')).toBe(false)
     expect(result.current.model).toBe('openrouter')

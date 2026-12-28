@@ -133,7 +133,7 @@ beforeAll(async () => {
 })
 beforeEach(async () => {
   // No worker runs here: a test takes the merge-task job its run queued, and none is left for the next.
-  await getPool().query(`delete from loopzero_jobs where name = 'merge-task'`)
+  await getPool().query(`delete from loopzero_jobs where name in ('merge-task','evaluate-change')`)
   await getPool().query(
     'truncate table setting, promotion_wait, agent_event, agent_run, watch, delivery, decision, question, review, evidence, stage_event, task, ingress, repository restart identity cascade',
   )
@@ -401,7 +401,7 @@ function deps(sandbox: FakeSandbox, overrides: Partial<RunTaskDeps> = {}): RunTa
     // The tests of the plan turn it on; the rest measure what follows it.
     planFirst: false,
     pushRetryDelayMs: 0,
-    author: { name: 'aifactory[bot]', email: 'bot@users.noreply.github.com' },
+    author: { name: 'loopfactory[bot]', email: 'bot@users.noreply.github.com' },
     fetchIssue: async () => ({
       number: 7,
       title: 'Add truncate',
@@ -476,7 +476,7 @@ const changed = (extra?: (command: string) => Reply | undefined) => {
 }
 
 /** Whether a command runs on the checkout of the integration branch the run makes to blame a red base (#219). */
-const onBase = (command: string) => command.startsWith('cd /tmp/aifactory-base &&')
+const onBase = (command: string) => command.startsWith('cd /tmp/loopfactory-base &&')
 
 /** The push commands a run sent, from `push` on. */
 const pushesOf = (sandbox: FakeSandbox) =>
@@ -541,7 +541,7 @@ class RealGit {
   }
 
   static async open(): Promise<RealGit> {
-    const root = await mkdtemp(join(tmpdir(), 'aifactory-git-'))
+    const root = await mkdtemp(join(tmpdir(), 'loopfactory-git-'))
     const remote = join(root, 'remote.git')
     const work = join(root, 'work')
     const seed = join(root, 'seed')
@@ -666,6 +666,11 @@ class RealGit {
     return execFileSync('git', ['--git-dir', this.remote, 'show', `${sha}:${path}`], {
       encoding: 'utf8',
     })
+  }
+
+  /** The patch from `from` to `to` on the remote. */
+  diff(from: string, to: string): string {
+    return this.git('diff', from, to)
   }
 
   parentOf(sha: string): string {
@@ -1352,7 +1357,7 @@ describe('runTask', () => {
     const rows = await getDb().select().from(evidence).where(eq(evidence.taskId, id))
     expect(rows).toMatchObject([{ name: 'test', sha: 'abc123def', exitCode: 0, passed: true }])
     expect(seen.checkRuns).toMatchObject([
-      { name: 'aifactory/verify', headSha: 'abc123def', conclusion: 'success' },
+      { name: 'loopfactory/verify', headSha: 'abc123def', conclusion: 'success' },
     ])
     expect(seen.pulls).toEqual(['factory/7'])
     const [row] = await getDb().select().from(task).where(eq(task.id, id))
@@ -1801,7 +1806,7 @@ describe('runTask', () => {
       expect(pushed.length).toBeGreaterThanOrEqual(2)
       for (const line of pushed) {
         expect(line).toBe(
-          'Paulo Owner <paulo@example.com>|aifactory[bot] <bot@users.noreply.github.com>|',
+          'Paulo Owner <paulo@example.com>|loopfactory[bot] <bot@users.noreply.github.com>|',
         )
       }
       const head = git.remoteHead('factory/7')
@@ -3495,7 +3500,7 @@ describe('runTask review loop', () => {
         passed: false,
         output: expect.stringContaining('expected 2, got 3'),
       })
-      expect(sandbox.backend.commands).toContain('cd /tmp/aifactory-base && npm test')
+      expect(sandbox.backend.commands).toContain('cd /tmp/loopfactory-base && npm test')
       const stages = await stagesOf(id)
       expect(stages).not.toContain('review')
       expect(stages).not.toContain('merge')
@@ -3555,7 +3560,7 @@ describe('runTask review loop', () => {
 
     expect(result).toMatchObject({ status: 'failed', stage: 'verify' })
     expect(reworks).toBe(1)
-    expect(sandbox.backend.commands).toContain('cd /tmp/aifactory-base && npm test')
+    expect(sandbox.backend.commands).toContain('cd /tmp/loopfactory-base && npm test')
     const failed = (
       await getDb().select().from(stageEvent).where(eq(stageEvent.stage, 'failed'))
     )[0]
@@ -3593,7 +3598,7 @@ describe('runTask review loop', () => {
     }
     const sandbox = new FakeSandbox(
       changed((c) =>
-        c.endsWith('npm test') && !c.startsWith('cd /tmp/aifactory-base')
+        c.endsWith('npm test') && !c.startsWith('cd /tmp/loopfactory-base')
           ? { exitCode: 1, stdout: 'expected 2, got 3' }
           : undefined,
       ),
@@ -4166,6 +4171,7 @@ describe('runTask continuing from a branch a person sent back', () => {
     note: string,
     overrides: Partial<RunTaskDeps>,
     sandbox = new FakeSandbox(changed()),
+    waive: string[] = [],
   ) {
     const queued: { taskId: number; decisionId?: number; feedback?: string }[] = []
     await requestChanges(
@@ -4180,6 +4186,7 @@ describe('runTask continuing from a branch a person sent back', () => {
       },
       id,
       note,
+      waive,
     )
     const [decided] = await getDb()
       .select()
@@ -4227,6 +4234,71 @@ describe('runTask continuing from a branch a person sent back', () => {
       expect(prompt).toContain(note)
       expect(prompt).toContain("owner's request takes precedence")
     }
+  })
+
+  it('leaves an acceptance id the owner waived out of the review, so an approval delivers (#1684)', async () => {
+    const id = await seedTask()
+    branchPushed()
+    await getDb()
+      .update(task)
+      .set({ stage: 'handoff', headSha: 'oldsha1', pullRequestUrl: PR_URL })
+      .where(eq(task.id, id))
+    await getDb()
+      .insert(changePlan)
+      .values({
+        taskId: id,
+        baseSha: 'cut0001',
+        harness: 'fake-agent',
+        plan: {
+          acceptance: [
+            { id: 'A1', statement: 'it truncates', evidence: 'truncate.test.js' },
+            {
+              id: 'A17',
+              statement: 'the workflow declares push and pull_request triggers',
+              evidence: '.github/workflows/ci.yml',
+            },
+          ],
+          files: [{ path: 'src/truncate.js', why: 'the function' }],
+          order: [],
+          risks: [],
+          proof: [],
+          outOfScope: [],
+        },
+      })
+    const note = 'Deliver without the workflow: a person adds ci.yml later.'
+    // The reviewer says A17 is not met, as the round before the fix did: a waived id is not held either way.
+    const reviewer = reviewerSaying(
+      'Looked at it.\n' +
+        verdictBlock({
+          verdict: 'approve',
+          summary: 'The missing CI workflow is accepted by the owner.',
+          findings: [],
+          acceptance: [
+            { id: 'A1', met: true, where: 'truncate.test.js' },
+            { id: 'A17', met: false, where: 'no .github/workflows/ci.yml' },
+          ],
+        }),
+    )
+    const { result } = await sendBackAndRun(
+      id,
+      note,
+      { harness: resumableBuilder(), reviewer },
+      undefined,
+      ['A17'],
+    )
+
+    expect(result).toMatchObject({ status: 'done' })
+    expect(reviewer.prompts).toHaveLength(1)
+    const prompt = reviewer.prompts[0]!
+    expect(prompt).toContain('- A1: it truncates (evidence: truncate.test.js)')
+    expect(prompt).not.toContain(
+      '- A17: the workflow declares push and pull_request triggers (evidence',
+    )
+    expect(prompt).toContain('The owner waived these')
+    const [round] = await reviewsOf(id)
+    expect(round.findings as Finding[]).not.toContainEqual(
+      expect.objectContaining({ class: 'acceptance' }),
+    )
   })
 
   /** A task that ended resolved with no change: no pull request, and no branch on GitHub. */
@@ -4845,6 +4917,87 @@ describe('runTask continuing from a branch a person sent back', () => {
     } finally {
       await git.close()
     }
+  })
+
+  describe('in a repository that keeps the merge, whose owner rebase-merges (#1611)', () => {
+    const keepsTheMerge = () =>
+      getDb()
+        .insert(repository)
+        .values({ fullName: 'paulo/app', enabled: true, delivery: 'pull_request' })
+    let git: RealGit
+
+    afterEach(() => git?.close())
+
+    it('rebases the work onto the moved base: no merge commit, the same patch, and asks no agent', async () => {
+      await keepsTheMerge()
+      const id = await seedTask()
+      git = await RealGit.open()
+      git.divergeClean()
+      const before = git.remoteHead('factory/7')
+      const patch = git.diff(`${before}^`, before)
+      await getDb()
+        .update(task)
+        .set({ stage: 'intake', headSha: before, pullRequestUrl: PR_URL })
+        .where(eq(task.id, id))
+      branchPushed()
+      const prompts: string[] = []
+      const builder: CodingHarness = {
+        name: 'fake-agent',
+        egress: agentEgress,
+        run: async (_backend, input) => {
+          prompts.push(input.prompt)
+          return { ok: true, summary: 'Looked at it.' }
+        },
+      }
+
+      await runTask(deps(git.sandbox, { harness: builder }), id, undefined, {
+        feedback: conflictNote('workspace'),
+      })
+
+      const head = git.remoteHead('factory/7')
+      const base = git.remoteHead('workspace')
+      expect(prompts).toEqual([])
+      expect(head).not.toBe(before)
+      expect(git.log(`${base}..${head}`, '%P').every((parents) => !parents.includes(' '))).toBe(
+        true,
+      )
+      expect(git.parentOf(head)).toBe(base)
+      expect(git.diff(base, head)).toBe(patch)
+    })
+
+    it('rebases an appended changelog keeping both entries, with no merge commit', async () => {
+      await keepsTheMerge()
+      const id = await seedTask()
+      git = await RealGit.open()
+      git.divergeAppending()
+      const before = git.remoteHead('factory/7')
+      await getDb()
+        .update(task)
+        .set({ stage: 'intake', headSha: before, pullRequestUrl: PR_URL })
+        .where(eq(task.id, id))
+      branchPushed()
+      const prompts: string[] = []
+      const builder: CodingHarness = {
+        name: 'fake-agent',
+        egress: agentEgress,
+        run: async (_backend, input) => {
+          prompts.push(input.prompt)
+          return { ok: true, summary: 'Looked at it.' }
+        },
+      }
+
+      await runTask(deps(git.sandbox, { harness: builder }), id, undefined, {
+        feedback: conflictNote('workspace'),
+      })
+
+      const head = git.remoteHead('factory/7')
+      const base = git.remoteHead('workspace')
+      expect(prompts).toEqual([])
+      expect(git.parentsOf(head)).toEqual([base])
+      const pushed = git.show(head, 'CHANGELOG.md')
+      expect(pushed).toContain('- the work')
+      expect(pushed).toContain('- the base')
+    })
   })
 
   it('hands to a person work whose required checks failed when the agent finds nothing to change', async () => {
@@ -5568,7 +5721,7 @@ describe('runTask merging an integration branch that passes the checks again', (
     const sandbox = patchedSandbox('p1', 'p1', 'src/server/factory/review.ts')
     const reviewer = reviewerSaying(verdictJson('approve'))
     const result = await runTask(
-      deps(sandbox, { ownRepository: 'paulo/app', reviewer }),
+      deps(sandbox, { ownRepository: 'paulo/app', reviewer, evaluationMode: 'off' }),
       id,
       undefined,
       runContinuation(undefined, undefined, undefined, queued[0]!.mergeBase),
@@ -6488,7 +6641,7 @@ describe('run-task delivery for a newly opened factory issue', () => {
 
     const taskId = await deliverIssue(request, sandbox, okHarness, {
       readiness: { judge, drafter },
-      overrides: { ownRepository: 'paulo/app' },
+      overrides: { ownRepository: 'paulo/app', evaluationMode: 'off' },
     })
 
     expect(judged).toEqual([expect.stringContaining(request.body)])
@@ -6638,7 +6791,7 @@ describe('runTask waiting for an answer', () => {
     expect(sandbox.snapshots).toEqual(['snap-1'])
     expect(sandbox.backend.commands.some((c) => c.includes('push origin'))).toBe(false)
     expect(seen.comments).toHaveLength(1)
-    expect(seen.comments[0]).toContain('aifactory:question')
+    expect(seen.comments[0]).toContain('loopfactory:question')
     expect(seen.comments[0]).toContain('Should max count the ellipsis?')
     const [stored] = await getDb().select().from(question).where(eq(question.taskId, id))
     expect(stored).toMatchObject({
@@ -6800,6 +6953,33 @@ describe('runTask waiting for an answer', () => {
         }
       },
     )
+
+    it("gives the reviewer an owner's board answer that changes acceptance, through another question (#1649)", async () => {
+      const id = await seedTask()
+      const sandbox = new FakeSandbox(changed())
+      const builder = askingBuilder({ askOnResume: 1 })
+      const reviewer = approving()
+      const run = deps(sandbox, { harness: builder, reviewer })
+      await runTask(run, id)
+      expect(
+        await takeBoardAnswer(
+          inTx,
+          (await getDb().select().from(question).where(eq(question.taskId, id)))[0],
+          { text: note, by: 'owner', verifiedOwner: true, requestChanges: true },
+          new Date(),
+          60_000,
+          async () => {},
+        ),
+      ).toBe(true)
+      expect(await resumeTask(run, id)).toMatchObject({ status: 'waiting' })
+      replies(owner({ id: '902', body: 'Include the empty string.' }))
+      await poll(sandbox)
+      expect(await resumeTask(run, id)).toMatchObject({ status: 'done' })
+      expect(reviewer.prompts).toHaveLength(1)
+      expect(reviewer.prompts[0]).toContain(note)
+      expect(reviewer.prompts[0]).toContain(rule)
+      expect(reviewer.prompts[0]).not.toContain('Include the empty string.')
+    })
 
     it('does not turn an ordinary answer matching an old decision into a change request', async () => {
       const id = await seedTask()
@@ -7444,6 +7624,33 @@ describe('the factory always makes a pre-release', () => {
     expect(done.detail).toMatchObject({ mergedSha: 'merge0001', developSha: 'develop0001' })
   })
 
+  it.each([
+    ['src/server/evals/compare.ts'],
+    ['src/shared/skills.ts'],
+    ['src/server/agents/prompts/readiness.ts'],
+    ['evals/baseline.json'],
+    ['src/server/evals/cases.ts'],
+  ])(
+    'hands over mixed configuration and protected changes to %s without evaluating',
+    async (path) => {
+      const id = await seedTask()
+      const sandbox = new FakeSandbox(
+        changed((c) =>
+          c.includes('diff --name-status')
+            ? { stdout: `M\tsrc/server/factory/review.ts\nM\t${path}\n` }
+            : undefined,
+        ),
+      )
+      const result = await runTask(deps(sandbox, { ownRepository: 'paulo/app' }), id)
+      expect(result.status).toBe('handoff')
+      expect(
+        (await getPool().query("select input from loopzero_jobs where name='evaluate-change'"))
+          .rows,
+      ).toEqual([])
+      expect(seen.merges).toEqual([])
+    },
+  )
+
   it('hands approved work that changes agent configuration of the factory to a person, merging nothing (#139)', async () => {
     const id = await seedTask()
     const sandbox = new FakeSandbox(
@@ -7457,6 +7664,7 @@ describe('the factory always makes a pre-release', () => {
     const result = await runTask(
       deps(sandbox, {
         ownRepository: 'paulo/app',
+        evaluationMode: 'off',
         fetchIssue: async () => ({ number: 7, title: 'T', body: 'B', labels: ['needs-approval'] }),
       }),
       id,
@@ -7476,7 +7684,7 @@ describe('the factory always makes a pre-release', () => {
     expect(handoff.detail).toMatchObject({ cause: 'agent_configuration' })
   })
 
-  it('leaves the pull request an earlier pass made ready, with auto-merge on, a draft with auto-merge off (#1073)', async () => {
+  it('queues trial by default after disabling auto-merge and restoring the draft (#1073)', async () => {
     const id = await seedTask()
     // The first pass was approved and waited for CI; the owner sent it back, and the rework touches a gate.
     const earlier = repo().pullRequest({
@@ -7490,15 +7698,24 @@ describe('the factory always makes a pre-release', () => {
     })
     const sandbox = new FakeSandbox(
       changed((c) =>
-        c.includes('diff --name-status')
-          ? { stdout: 'M\tsrc/server/factory/review.ts\nA\tsrc/truncate.js\n' }
-          : undefined,
+        c.endsWith('rev-parse HEAD')
+          ? { stdout: 'a'.repeat(40) }
+          : c.includes('diff --name-status')
+            ? { stdout: 'M\tsrc/server/factory/review.ts\nA\tsrc/truncate.js\n' }
+            : undefined,
       ),
     )
 
     const result = await runTask(deps(sandbox, { ownRepository: 'paulo/app' }), id)
 
-    expect(result).toMatchObject({ status: 'handoff', pullRequestUrl: PR_URL })
+    expect(result).toMatchObject({ status: 'evaluating', pullRequestUrl: PR_URL })
+    const { rows } = await getPool().query(
+      "select input from loopzero_jobs where name='evaluate-change'",
+    )
+    expect(rows).toEqual([
+      { input: { taskId: id, sha: 'a'.repeat(40), eventId: expect.any(Number) } },
+    ])
+    expect(seen.comments).toEqual([])
     expect(earlier).toMatchObject({
       state: 'open',
       merged: false,
@@ -7510,6 +7727,52 @@ describe('the factory always makes a pre-release', () => {
     expect(githubApi.answered('convertToDraft')).toEqual([[12]])
     expect(seen.merges).toEqual([])
   })
+
+  it.each([false, true])(
+    'keeps the merge detail on the evaluation draft in auto unless the issue asks for approval (%s) (#1482)',
+    async (labelled) => {
+      const id = await seedTask()
+      const sandbox = new FakeSandbox(
+        changed((c) =>
+          c.endsWith('rev-parse HEAD')
+            ? { stdout: 'a'.repeat(40) }
+            : c.includes('diff --name-status')
+              ? { stdout: 'M\tsrc/server/factory/review.ts\n' }
+              : undefined,
+        ),
+      )
+      const result = await runTask(
+        deps(sandbox, {
+          ownRepository: 'paulo/app',
+          evaluationMode: 'auto',
+          fetchIssue: async () => ({
+            number: 7,
+            title: 'Add truncate',
+            body: 'Write truncate(text, max).',
+            labels: labelled ? ['needs-approval'] : [],
+          }),
+        }),
+        id,
+      )
+
+      expect(result).toMatchObject({ status: 'evaluating' })
+      const [pending] = await getDb()
+        .select()
+        .from(stageEvent)
+        .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'pr')))
+        .orderBy(desc(stageEvent.id))
+        .limit(1)
+      const draft = (pending.detail as { draft: Record<string, unknown> }).draft
+      if (labelled) expect(draft).not.toHaveProperty('merge')
+      else
+        expect(draft.merge).toMatchObject({
+          branch: 'factory/7',
+          sha: 'a'.repeat(40),
+          pullRequestBody: expect.any(String),
+        })
+      expect(seen.merges).toEqual([])
+    },
+  )
 
   it('fails the run rather than hand over a pull request it could not hold (#1073)', async () => {
     const id = await seedTask()
@@ -8142,8 +8405,80 @@ describe('release', () => {
     expect(await stageOf(id)).toBe('done')
   })
 
+  it('finishes the release when GitHub merged the promotion but answered a server error', async () => {
+    const id = await delivered()
+    repo().tags.add('v1.2.3')
+    const merge = githubApi.mergePullRequest.bind(githubApi)
+    githubApi.mergePullRequest = async (...args) => {
+      await merge(...args)
+      throw new Error('GitHub answered 502 merging paulo/app#13: {"message":"Server Error"}')
+    }
+
+    const result = await release(dependencies(), id, { bump: 'minor', actor: 'agent:coordinator' })
+
+    expect(result).toMatchObject({ tag: 'v1.3.0', mergeSha: 'merge0002' })
+    expect(seen.releases.at(-1)).toMatchObject({ tag: 'v1.3.0', sha: 'merge0002' })
+    expect(await stageOf(id)).toBe('released')
+  })
+
+  it('finishes a retried release that GitHub refuses as not mergeable because an earlier merge landed', async () => {
+    const id = await delivered()
+    repo().tags.add('v1.2.3')
+    const merge = githubApi.mergePullRequest.bind(githubApi)
+    githubApi.mergePullRequest = async (...args) => {
+      await merge(...args)
+      throw new Error(
+        'GitHub answered 405 merging paulo/app#13: {"message":"Pull Request is not mergeable"}',
+      )
+    }
+
+    const result = await release(dependencies(), id, { bump: 'minor', actor: 'agent:coordinator' })
+
+    expect(result).toMatchObject({ tag: 'v1.3.0', mergeSha: 'merge0002' })
+    expect(await stageOf(id)).toBe('released')
+  })
+
+  it('still refuses a release whose merge failed and left the release branch without the head', async () => {
+    const id = await delivered()
+    repo().tags.add('v1.2.3')
+    // The release branch holds nothing of what was promoted: the merge did not happen.
+    repo().holds(repo().resolve('main'), [])
+    githubApi.fail(
+      'mergePullRequest',
+      new Error('GitHub answered 502 merging paulo/app#13: {"message":"Server Error"}'),
+      { when: (number) => number === 13 },
+    )
+
+    await expect(
+      release(dependencies(), id, { bump: 'minor', actor: 'agent:coordinator' }),
+    ).rejects.toThrow(/GitHub did not merge it: GitHub answered 502/)
+
+    expect(await stageOf(id)).toBe('done')
+    expect(seen.releases.filter((r) => r.tag === 'v1.3.0')).toEqual([])
+  })
+
+  it('refuses, giving the task back, when the release branch cannot be read after a server error', async () => {
+    const id = await delivered()
+    repo().tags.add('v1.2.3')
+    githubApi.fail(
+      'mergePullRequest',
+      new Error('GitHub answered 502 merging paulo/app#13: {"message":"Server Error"}'),
+      { when: (number) => number === 13 },
+    )
+    githubApi.fail('recentCommits', new Error('GitHub answered 503 listing the commits of main'))
+
+    await expect(
+      release(dependencies(), id, { bump: 'minor', actor: 'agent:coordinator' }),
+    ).rejects.toThrow(
+      /GitHub answered 502 .*reading main to tell whether it merged failed: GitHub answered 503/s,
+    )
+
+    expect(await stageOf(id)).toBe('done')
+  })
+
   it('gives the claim of a resolved task back when GitHub does not merge the promotion', async () => {
     const id = await resolvedWork(10, 'res0001')
+    repo().holds(repo().resolve('main'), [])
     githubApi.fail('mergePullRequest', new Error('GitHub answered 405 merging'))
 
     await expect(release(dependencies(), id, { bump: 'patch', actor: 'human' })).rejects.toThrow(
@@ -8659,6 +8994,7 @@ describe('release', () => {
 
   it('gives the task back when GitHub will not merge, and says what GitHub said', async () => {
     const id = await delivered()
+    repo().holds(repo().resolve('main'), [])
     // Someone pushes to develop between the look at the pull request and the merge.
     githubApi.before('mergePullRequest', (_call, on) => void on.heads.set('develop', 'pushed0001'))
 
@@ -10866,7 +11202,7 @@ describe('runTask merging the integration branch before integrating (#227)', () 
           if (command.includes('rev-list --count')) return { stdout: merged ? '1\n' : '0\n' }
           if (command.endsWith('rev-parse HEAD') && merged) return { stdout: `${merge}\n` }
           if (command.endsWith('run-integration')) {
-            return command.includes('aifactory-base')
+            return command.includes('loopfactory-base')
               ? { exitCode: options.baseExit ?? 0 }
               : { exitCode: options.integrationExit ?? 0, stdout: 'integration output' }
           }

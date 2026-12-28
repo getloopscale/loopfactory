@@ -25,7 +25,7 @@ describe('POST /api/panel/login', () => {
     expect(statuses).toEqual([401, 401, 401, 401, 401, 429])
     const right = await call(TOKEN, '10.0.0.99')
     expect(right.status).toBe(200)
-    expect(right.headers.get('set-cookie')).toMatch(/^aifactory_panel=/)
+    expect(right.headers.get('set-cookie')).toMatch(/^loopfactory_panel=/)
   })
 })
 

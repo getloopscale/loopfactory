@@ -1,5 +1,6 @@
+import { Button } from '@getloopscale/ui'
 import { useTheme } from 'loopzero-ui'
-import { ChevronRight, Languages, Menu, Moon, Search, Sparkles, Sun } from 'lucide-react'
+import { ChevronRight, Languages, Menu, Moon, Search, CircleQuestionMark, Sun } from 'lucide-react'
 import { Link, NavLink, useLocation } from 'react-router'
 
 import type { PulseReport } from '../../../shared/panel'
@@ -39,9 +40,6 @@ function FactoryNow({ pulse }: { pulse: PulseReport }) {
         />
       </span>
       {t.topBar.working(pulse.working)}
-      <span aria-hidden className="text-foreground/30">
-        ·
-      </span>
       {t.topBar.queued(pulse.queued)}
     </Link>
   )
@@ -72,14 +70,15 @@ export function TopBar({
   return (
     <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border bg-card px-4">
       {compact && onMenu ? (
-        <button
+        <Button
+          variant="ghost"
+          size="icon"
           type="button"
           aria-label={t.topBar.openMenu}
           onClick={onMenu}
-          className="rounded-md p-1.5 text-foreground/80 hover:bg-muted/60"
         >
           <Menu className="size-[18px]" />
-        </button>
+        </Button>
       ) : null}
       <div
         role="tablist"
@@ -143,7 +142,7 @@ export function TopBar({
             onClick={() => setOpen(!open)}
             className={`relative ml-1 ${tool} ${open ? 'bg-muted text-foreground' : ''}`}
           >
-            <Sparkles className="size-4" />
+            <CircleQuestionMark className="size-4" />
             {compact ? null : t.topBar.guide}
             {!seen(guide.id) ? (
               <span

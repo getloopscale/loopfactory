@@ -107,27 +107,27 @@ describe('stageLabel', () => {
       'cancelled',
     ]
     expect(all.map((s) => stageLabel(s))).toEqual([
-      'queued',
-      'starting sandbox',
-      'planning',
-      'building',
-      'pushing',
-      'running checks',
-      'in review',
-      'waiting for you',
-      'opening pull request',
-      'pull request open',
-      'released',
-      'handed to a person',
-      'failed',
-      'cancelled',
+      'Queued',
+      'Starting sandbox',
+      'Planning',
+      'Building',
+      'Pushing',
+      'Running checks',
+      'In review',
+      'Waiting for you',
+      'Opening pull request',
+      'Pull request open',
+      'Released',
+      'Handed to a person',
+      'Failed',
+      'Cancelled',
     ])
   })
 
   it('calls a task delivered without a pull request already resolved, before anything else', () => {
-    expect(stageLabel('done', { resolved: true })).toBe('already resolved')
-    expect(stageLabel('done', { resolved: true, integrated: true })).toBe('already resolved')
-    expect(stageLabel('done', { resolved: false })).toBe('pull request open')
+    expect(stageLabel('done', { resolved: true })).toBe('Already resolved')
+    expect(stageLabel('done', { resolved: true, integrated: true })).toBe('Already resolved')
+    expect(stageLabel('done', { resolved: false })).toBe('Pull request open')
   })
 })
 
@@ -282,21 +282,21 @@ describe('describeEvent', () => {
 
 describe('stageLabel with what is known of the task', () => {
   it('calls a merged task integrated, and a failure that passes by itself a wait', () => {
-    expect(stageLabel('done', { integrated: true })).toBe('integrated')
-    expect(stageLabel('done', { integrated: false })).toBe('pull request open')
-    expect(stageLabel('failed', { retryable: 'quota' })).toBe('waiting for the limit')
-    expect(stageLabel('failed', { retryable: 'environment' })).toBe('will retry')
-    expect(stageLabel('failed', { retryable: 'deploy' })).toBe('will retry')
-    expect(stageLabel('failed', { retryable: 'blocked' })).toBe('waiting for another issue')
-    expect(stageLabel('failed', { retryable: 'base' })).toBe('waiting for the base to pass')
-    expect(stageLabel('build', { retryable: 'base' })).toBe('building')
-    expect(stageLabel('failed', { retryable: null })).toBe('failed')
-    expect(stageLabel('build', { integrated: true, retryable: 'quota' })).toBe('building')
+    expect(stageLabel('done', { integrated: true })).toBe('Integrated')
+    expect(stageLabel('done', { integrated: false })).toBe('Pull request open')
+    expect(stageLabel('failed', { retryable: 'quota' })).toBe('Waiting for the limit')
+    expect(stageLabel('failed', { retryable: 'environment' })).toBe('Will retry')
+    expect(stageLabel('failed', { retryable: 'deploy' })).toBe('Will retry')
+    expect(stageLabel('failed', { retryable: 'blocked' })).toBe('Waiting for another issue')
+    expect(stageLabel('failed', { retryable: 'base' })).toBe('Waiting for the base to pass')
+    expect(stageLabel('build', { retryable: 'base' })).toBe('Building')
+    expect(stageLabel('failed', { retryable: null })).toBe('Failed')
+    expect(stageLabel('build', { integrated: true, retryable: 'quota' })).toBe('Building')
   })
 
   it('says a finished task waits for the repository checks, rather than that it is not integrated', () => {
-    expect(stageLabel('done', { waitingForChecks: true })).toBe('waiting for CI')
-    expect(stageLabel('handoff', { waitingForChecks: true })).toBe('handed to a person')
+    expect(stageLabel('done', { waitingForChecks: true })).toBe('Waiting for CI')
+    expect(stageLabel('handoff', { waitingForChecks: true })).toBe('Handed to a person')
   })
 })
 
@@ -331,7 +331,7 @@ describe('in both languages', () => {
 
   it('says things differently in Portuguese', () => {
     expect(ago(before(120), now, DICTIONARIES['pt-BR'].time)).toBe('há 2min')
-    expect(stageLabel('intake', {}, DICTIONARIES['pt-BR'].stages)).toBe('na fila')
+    expect(stageLabel('intake', {}, DICTIONARIES['pt-BR'].stages)).toBe('Na fila')
   })
 })
 
@@ -349,8 +349,8 @@ describe('stepLine', () => {
       stepLine({ step, agent: 'codex', model: 'gpt-6.1-terra', attempt }, en.board)
 
     expect(at('building', 1)).toBe('building')
-    expect(at('building', 2)).toBe('building · attempt 2')
-    expect(at('reviewing', 3)).toBe('reviewing · round 3')
+    expect(at('building', 2)).toBe('building, attempt 2')
+    expect(at('reviewing', 3)).toBe('reviewing, round 3')
   })
 })
 
@@ -360,16 +360,16 @@ describe('workingLine', () => {
       { step: 'planning', agent: 'codex', model: 'gpt-6.1-terra', attempt: 1 },
       en.board,
     )
-    expect(line).toBe('Codex · gpt-6.1-terra · planning')
+    expect(line).toBe('Codex, gpt-6.1-terra, planning')
   })
 
   it('says which attempt a build is past the first, and that a rework fixes findings', () => {
     expect(
       workingLine({ step: 'building', agent: 'claude-code', model: 'opus', attempt: 2 }, en.board),
-    ).toBe('Claude Code · opus · building · attempt 2')
+    ).toBe('Claude Code, opus, building, attempt 2')
     expect(
       workingLine({ step: 'fixing', agent: 'claude-code', model: null, attempt: 2 }, en.board),
-    ).toBe('Claude Code · fixing findings · attempt 2')
+    ).toBe('Claude Code, fixing findings, attempt 2')
   })
 
   it('says which round a review is past the first', () => {
@@ -378,12 +378,12 @@ describe('workingLine', () => {
         { step: 'reviewing', agent: 'codex', model: 'gpt-6.1-terra', attempt: 2 },
         en.board,
       ),
-    ).toBe('Codex · gpt-6.1-terra · reviewing · round 2')
+    ).toBe('Codex, gpt-6.1-terra, reviewing, round 2')
   })
 
   it('names the checks while the factory verifies, with no agent', () => {
     expect(workingLine({ step: 'checks', checks: ['tests', 'lint'] }, en.board)).toBe(
-      'checks · tests, lint',
+      'checks, tests, lint',
     )
     expect(workingLine({ step: 'checks', checks: [] }, en.board)).toBe('checks')
   })
@@ -391,14 +391,14 @@ describe('workingLine', () => {
   it('speaks Portuguese with the Portuguese dictionary', () => {
     expect(
       workingLine({ step: 'reviewing', agent: 'codex', model: null, attempt: 3 }, ptBR.board),
-    ).toBe('Codex · revisando · rodada 3')
+    ).toBe('Codex, revisando, rodada 3')
   })
 })
 
 describe('lastAgentLine', () => {
   it('names who worked last, with the model when there is one', () => {
     expect(lastAgentLine({ agent: 'claude-code', model: 'opus' }, en.board)).toBe(
-      'last: Claude Code · opus',
+      'last: Claude Code, opus',
     )
     expect(lastAgentLine({ agent: 'codex', model: null }, ptBR.board)).toBe('por último: Codex')
   })

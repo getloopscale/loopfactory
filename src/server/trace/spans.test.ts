@@ -35,7 +35,7 @@ describe('passToOtlp', () => {
   it('carries the root attributes, the session and one child per step', () => {
     const payload = passToOtlp(run, task, events)
     expect(payload.resourceSpans[0]!.resource.attributes).toEqual([
-      { key: 'service.name', value: { stringValue: 'aifactory' } },
+      { key: 'service.name', value: { stringValue: 'loopfactory' } },
     ])
     const [root, ...children] = spans(payload)
     expect(root!.name).toBe('builder pass')
@@ -46,16 +46,28 @@ describe('passToOtlp', () => {
     expect(attr(root!, 'gen_ai.usage.input_tokens')).toEqual({ intValue: '100' })
     expect(attr(root!, 'gen_ai.usage.output_tokens')).toEqual({ intValue: '50' })
     expect(attr(root!, 'factory.cost_usd')).toEqual({ doubleValue: 0.25 })
+    expect(attr(root!, 'gen_ai.usage.cost')).toEqual({ doubleValue: 0.25 })
     expect(attr(root!, 'factory.duration_ms')).toEqual({ intValue: '60000' })
     expect(attr(root!, 'factory.ok')).toEqual({ boolValue: true })
     expect(attr(root!, 'factory.repository')).toEqual({ stringValue: 'o/r' })
     expect(attr(root!, 'factory.task_id')).toEqual({ intValue: '42' })
     expect(attr(root!, 'factory.issue_number')).toEqual({ intValue: '573' })
     expect(children.map((c) => c.name)).toEqual(['message', 'Bash', 'error'])
-    expect(attr(children[1]!, 'factory.output')).toEqual({ stringValue: 'a.ts' })
-    expect(attr(children[1]!, 'factory.input')).toEqual({ stringValue: 'command: ls' })
+    expect(attr(children[1]!, 'output.value')).toEqual({ stringValue: 'a.ts' })
+    expect(attr(children[1]!, 'input.value')).toEqual({ stringValue: 'command: ls' })
+    expect(attr(children[1]!, 'factory.output')).toBeUndefined()
+    expect(attr(children[1]!, 'factory.input')).toBeUndefined()
     expect(children[2]!.status.code).toBe(2)
     expect(children.every((c) => c.parentSpanId === root!.spanId)).toBe(true)
+  })
+
+  it('sends a whole dollar of cost as a number, and no cost when the pass measured none', () => {
+    const [root] = spans(passToOtlp({ ...run, costUsd: 1 }, task, events))
+    expect(attr(root!, 'gen_ai.usage.cost')).toEqual({ doubleValue: 1 })
+    const [unmeasured] = spans(passToOtlp({ ...run, costUsd: null }, task, events))
+    expect(attr(unmeasured!, 'gen_ai.usage.cost')).toBeUndefined()
+    const [, child] = spans()
+    expect(attr(child!, 'gen_ai.usage.cost')).toBeUndefined()
   })
 
   it('gives the same ids for the same pass, and other ids for another', () => {
@@ -66,5 +78,42 @@ describe('passToOtlp', () => {
     expect(spanIdOf(7, 10)).toMatch(/^[0-9a-f]{16}$/)
     expect(traceIdOf(8)).not.toBe(traceIdOf(7))
     expect(spanIdOf(8, 10)).not.toBe(spanIdOf(7, 10))
+  })
+
+  // LoopTrace never replaces a span, and an outcome or a verdict reaches a pass's trace days after the pass was
+  // sent, by these ids alone. Changing how they are derived splits every pass already sent from what comes later,
+  // as a rename did on 2026-12-28, so the values are pinned here.
+  it('keeps the ids of a pass the same across releases', () => {
+    expect(traceIdOf(7)).toBe('21510431504842bd1ae6668fcaa8608f')
+    expect(spanIdOf(7, 'root')).toBe('2202b01da0a957e9')
+    expect(spanIdOf(7, 10)).toBe('d50c45ba2dc8dfee')
+  })
+
+  it('puts the redacted input.value and output.value on the root and on each step', () => {
+    const secret = 'ghp_' + 'a'.repeat(30)
+    const withSecrets: PassEvent[] = [
+      { seq: 1, kind: 'tool_use', tool: 'Bash', content: `curl -H token ${secret}`, at: at(1) },
+      { seq: 2, kind: 'tool_result', tool: 'Bash', content: `echoed ${secret}`, at: at(2) },
+      { seq: 3, kind: 'message', tool: null, content: `done with ${secret}`, at: at(3) },
+      { seq: 4, kind: 'cost', tool: null, content: '0.25', at: at(4) },
+    ]
+    const [root, tool, message] = spans(
+      passToOtlp(run, { ...task, issueTitle: `Fix ${secret}` }, withSecrets),
+    )
+    expect(attr(root!, 'input.value')).toEqual({ stringValue: 'o/r#573: Fix [redacted]' })
+    expect(attr(root!, 'output.value')).toEqual({ stringValue: 'done with [redacted]' })
+    expect(attr(tool!, 'input.value')).toEqual({ stringValue: 'curl -H token [redacted]' })
+    expect(attr(tool!, 'output.value')).toEqual({ stringValue: 'echoed [redacted]' })
+    expect(attr(message!, 'input.value')).toBeUndefined()
+    expect(attr(message!, 'output.value')).toEqual({ stringValue: 'done with [redacted]' })
+    expect(JSON.stringify(spans(passToOtlp(run, task, withSecrets)))).not.toContain(secret)
+  })
+
+  it('names the operation of each kind of span', () => {
+    const [root, message, tool, error] = spans()
+    expect(attr(root!, 'gen_ai.operation.name')).toEqual({ stringValue: 'invoke_agent' })
+    expect(attr(message!, 'gen_ai.operation.name')).toEqual({ stringValue: 'chat' })
+    expect(attr(tool!, 'gen_ai.operation.name')).toEqual({ stringValue: 'execute_tool' })
+    expect(attr(error!, 'gen_ai.operation.name')).toEqual({ stringValue: 'chat' })
   })
 })

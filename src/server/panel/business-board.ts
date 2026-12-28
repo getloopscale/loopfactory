@@ -27,11 +27,13 @@ import {
   repository,
   requestAnswer,
   requestPriority,
+  review,
   schedulerDecision,
   stageEvent,
   task,
 } from '../db/schema'
 import { byFactory } from '../factory/issue-trust'
+import { TEST_FILE } from '../factory/test-weakening'
 import { takeBoardAnswer, type PollDeps } from '../factory/waiting'
 import type { GithubApp } from '../github/app'
 import type { Issue, ListedIssue } from '../github/issues'
@@ -110,7 +112,7 @@ const nowOf = (deps: Pick<BusinessDeps, 'now'>) => (deps.now ?? (() => new Date(
 export { requestMarker, refusedByGithub, CLAIM_WAIT_MS }
 /** Hidden in the comment that tells the issue the answer typed on the board. */
 export const boardAnswerMarker = (questionId: number) =>
-  `<!-- aifactory:board-answer:${questionId} -->`
+  `<!-- loopfactory:board-answer:${questionId} -->`
 
 /**
  * The person a subject is, whatever their role now: a PM who created a request is its creator, and stays it after
@@ -315,6 +317,8 @@ export async function businessBoard(
         .orderBy(question.taskId, desc(question.id))
     : []
   const asked = new Map(newest.map((q) => [q.taskId, q]))
+  // Only the owner may waive a deleted test file (#1642), so only the owner is offered the paths.
+  const waivable = role === 'owner' ? await waivableTests(db, waiting) : new Map<number, string[]>()
 
   // Answers typed on the board whose comment on the issue is not confirmed, by task.
   const unposted = ids.length
@@ -400,7 +404,14 @@ export async function businessBoard(
         since,
         stalled: stalled(column, since, now),
         queuePosition: column === 'queued' ? (places.get(card.id) ?? null) : null,
-        question: column === 'needs_answer' && q && !answered ? { id: q.id, text: q.body } : null,
+        question:
+          column === 'needs_answer' && q && !answered
+            ? {
+                id: q.id,
+                text: q.body,
+                ...(waivable.get(card.id)?.length ? { waivable: waivable.get(card.id) } : {}),
+              }
+            : null,
         unpostedAnswer:
           unpostedQuestion === undefined ? null : { taskId: card.id, questionId: unpostedQuestion },
         versions,
@@ -843,7 +854,7 @@ export async function createRequest(
   try {
     created = await deps.issues.createIssue(row.fullName, token, {
       title,
-      body: `${input.description.trim()}\n\n---\n_Requested from the aifactory business board._\n${requestMarker(input.submissionId)}`,
+      body: `${input.description.trim()}\n\n---\n_Requested from the loopfactory business board._\n${requestMarker(input.submissionId)}`,
       labels: [FACTORY_LABEL, KIND_LABELS[input.kind]],
     })
   } catch (error) {
@@ -941,6 +952,77 @@ export async function readChatIssue(deps: BusinessDeps, target: IssueTarget) {
         ? { questionId: latest.id, answer: latest.answer }
         : null,
   }
+}
+
+/**
+ * The deleted test files the newest review of each task holds as a major guard finding: the paths the owner may
+ * waive with an answer (#1642).
+ */
+async function waivableTests(db: Database, taskIds: number[]): Promise<Map<number, string[]>> {
+  if (taskIds.length === 0) return new Map()
+  const rows = await db
+    .selectDistinctOn([review.taskId], { taskId: review.taskId, findings: review.findings })
+    .from(review)
+    .where(inArray(review.taskId, taskIds))
+    .orderBy(review.taskId, desc(review.id))
+  return new Map(
+    rows.map((r) => [
+      r.taskId,
+      [
+        ...new Set(
+          (Array.isArray(r.findings) ? (r.findings as unknown[]) : []).flatMap((f) => {
+            const found = f as { severity?: unknown; file?: unknown; issue?: unknown } | null
+            return found?.severity === 'major' &&
+              found.issue === 'a test file was deleted' &&
+              typeof found.file === 'string'
+              ? [found.file]
+              : []
+          }),
+        ),
+      ],
+    ]),
+  )
+}
+
+/** The most deleted test files one answer may waive. */
+const WAIVES_MAX = 20
+
+/**
+ * The deleted test files an answer waives (#1642), checked: only the owner, answering on the board and not through
+ * the chat agent, may waive, and only paths that are test files. Nothing to waive gives nothing.
+ */
+export function boardWaivers(
+  paths: string[] | undefined,
+  by: { owner: boolean; fromChat: boolean },
+): string[] | undefined {
+  if (!paths || paths.length === 0) return undefined
+  if (!by.owner || by.fromChat)
+    throw new ActionRefused('only the owner, on the board, waives a deleted test file')
+  const kept = [...new Set(paths)]
+  if (kept.length > WAIVES_MAX)
+    throw new ActionRefused(`an answer waives at most ${WAIVES_MAX} test files`)
+  for (const path of kept) {
+    if (!path || path.length > 500 || !TEST_FILE.test(path))
+      throw new ActionRefused(`${JSON.stringify(path.slice(0, 100))} is not a test file`)
+  }
+  return kept
+}
+
+/**
+ * Whether a board answer is the owner's correction of the task (#1649): the owner, on the board, says the answer changes
+ * scope or acceptance, or waives a deleted test file the plan kept. Stored as `requestChanges`, it is the owner request
+ * the resumed run gives the builder, every review and every rework, through later questions too, as a "request
+ * changes" on the waiting question is. Any other answer stays an answer for the builder, and the reviewer never sees it.
+ * Only the question a builder asked is corrected so: a readiness answer goes into the first run's issue.
+ */
+export function ownerCorrection(
+  q: Pick<typeof question.$inferSelect, 'origin'>,
+  by: { owner: boolean; fromChat: boolean; changesAcceptance?: boolean; waives?: string[] },
+): boolean {
+  if (!by.changesAcceptance && !by.waives) return false
+  if (by.changesAcceptance && (!by.owner || by.fromChat))
+    throw new ActionRefused('only the owner, on the board, changes acceptance with an answer')
+  return q.origin === 'agent'
 }
 
 /** Only the owner-only chat agents expose this action, behind their approval. */
@@ -1092,6 +1174,8 @@ export async function answerRequest(
   questionId: number,
   text: string,
   approvedIssue?: { repository: string; issueNumber: number },
+  waive?: string[],
+  changesAcceptance?: boolean,
 ): Promise<{ taskId: number; questionId: number; commentId: string | null }> {
   const row = await taskFor(deps.db, subject, taskId)
   if (row.source !== 'github') throw new ActionRefused('only a GitHub issue takes an answer here')
@@ -1122,13 +1206,18 @@ export async function answerRequest(
   const reply = fromChat ? text : text.trim()
   if (!reply.trim()) throw new ActionRefused('an answer says something')
   if (reply.length > 4_000) throw new ActionRefused('the answer is longer than 4,000 characters')
+  const owner = roleOf(subject) === 'owner'
+  const waives = boardWaivers(waive, { owner, fromChat })
+  const correction = ownerCorrection(q, { owner, fromChat, changesAcceptance, waives })
   const taken = await takeBoardAnswer(
     deps.inTransaction,
     q,
     {
       text: reply,
       by: fromChat ? 'owner, in panel chat' : `${actor}, on the business board`,
-      verifiedOwner: roleOf(subject) === 'owner',
+      verifiedOwner: owner,
+      ...(waives ? { waives } : {}),
+      ...(correction ? { requestChanges: true as const } : {}),
     },
     nowOf(deps),
     deps.answerTtlMs,

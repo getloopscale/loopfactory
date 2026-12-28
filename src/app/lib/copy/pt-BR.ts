@@ -1,4 +1,8 @@
-import { SANDBOX_TEMPLATE_MISSING, type CalibrationSignal } from '../../../shared/panel'
+import {
+  SANDBOX_TEMPLATE_MISSING,
+  type CalibrationSignal,
+  type LoopTraceStatus,
+} from '../../../shared/panel'
 import {
   openRouterSentences,
   settingsOff,
@@ -110,6 +114,59 @@ function okfProblem(problem: string): string {
     default:
       return `${path} tem metadados em YAML inválido (${match[3]})`
   }
+}
+
+// The supervisor writes a finding's detail in English (`server/factory/supervise.ts`).
+// Translate only its fixed sentences; anything else, such as a job's error, is shown as is.
+const JOB_VERBS: Record<string, string> = {
+  run: 'executá-la',
+  merge: 'fazer o merge dela',
+  resume: 'retomá-la',
+}
+
+const findingDetails: [RegExp, (m: RegExpExecArray) => string][] = [
+  [
+    /^a snapshot(?: of (\d+) MB)? that no waiting question needs$/,
+    (m) =>
+      m[1] === undefined
+        ? 'um instantâneo de que nenhuma pergunta em espera precisa'
+        : `um instantâneo de ${m[1]} MB de que nenhuma pergunta em espera precisa`,
+  ],
+  [
+    /^in (\S+) and silent for (\d+) minutes, longer than any run should take$/,
+    (m) =>
+      `em ${m[1]} e sem notícias há ${m[2]} minutos, mais do que qualquer execução deveria levar`,
+  ],
+  [
+    /^it was answered (\d+) minutes ago and no job is left to resume it$/,
+    (m) => `foi respondida há ${m[1]} minutos e não sobrou nenhum job para retomá-la`,
+  ],
+  [
+    /^it is queued, and no job is left to run it$/,
+    () => 'está na fila e não sobrou nenhum job para executá-la',
+  ],
+  [
+    /^the review approved it and it waits in merge, and no job is left to merge it$/,
+    () => 'a revisão aprovou e ela espera no merge, e não sobrou nenhum job para fazer o merge',
+  ],
+  [
+    /^the default branch went red and the revert was never confirmed opened; check the repository$/,
+    () =>
+      'a branch padrão ficou vermelha e a abertura da reversão nunca foi confirmada; verifique o repositório',
+  ],
+  [
+    /^the job that should (run|merge|resume) it failed: (.*)$/s,
+    (m) =>
+      `o job que deveria ${JOB_VERBS[m[1]]} falhou: ${m[2] === 'no reason given' ? 'nenhum motivo informado' : m[2]}`,
+  ],
+]
+
+function findingDetail(detail: string): string {
+  for (const [pattern, say] of findingDetails) {
+    const m = pattern.exec(detail)
+    if (m) return say(m)
+  }
+  return detail
 }
 
 function dockerReason(reason: string): string {
@@ -357,6 +414,10 @@ export const ptBR: Copy = {
     closeJourneys: 'Esconder o que foi verificado',
     question: 'A pergunta',
     answerLabel: 'Sua resposta',
+    waiveDeletedTest: (path: string) =>
+      `A remoção de ${path} é desejada: retirar o apontamento da revisão sobre ele`,
+    changesAcceptance:
+      'Esta resposta muda o que o trabalho deve fazer: a revisão avalia o trabalho por ela',
     send: 'Enviar resposta',
     answered: 'Resposta enviada. O trabalho continua.',
     priority: 'Prioridade',
@@ -576,7 +637,7 @@ export const ptBR: Copy = {
       nothingOpen: 'Nada aberto.',
       noMetrics: 'Nenhum indicador tem ponto para este repositório ainda.',
       usual: (value: string) => `usual ${value}`,
-      outOfBand: 'fora da faixa',
+      outOfBand: 'Fora da faixa',
       costByRole: 'Custo por papel',
       costByRoleLede: 'Todos os repositórios juntos, sobre tudo o que foi registrado.',
       runs: (count: number) => `${count} passadas`,
@@ -689,7 +750,7 @@ export const ptBR: Copy = {
       review: 'Voltou: mudanças pedidas',
       other: 'Voltou de Entregue',
     },
-    returnedWhen: (label: string, when: string) => `${label} · ${when}`,
+    returnedWhen: (label: string, when: string) => `${label}, ${when}`,
     merge: {
       merging: (n: number) => `${n} fazendo merge`,
       opening_pr: (n: number) => `${n} abrindo o PR`,
@@ -707,7 +768,7 @@ export const ptBR: Copy = {
     orderLabel: 'Ordem',
     order: { newest: 'Mais novas', oldest: 'Mais antigas', cost: 'Maior custo' },
     summary: (active: number, needYou: number) =>
-      `${active} ${active === 1 ? 'tarefa ativa' : 'tarefas ativas'} · ${needYou} ${needYou === 1 ? 'precisa' : 'precisam'} de você`,
+      `${active} ${active === 1 ? 'tarefa ativa' : 'tarefas ativas'}, ${needYou} ${needYou === 1 ? 'precisa' : 'precisam'} de você`,
     noMatch: 'Nenhuma tarefa combina com os filtros.',
     origin: {
       person: 'aberta por uma pessoa',
@@ -735,8 +796,8 @@ export const ptBR: Copy = {
       on_track: 'No prazo',
       at_risk: 'Em risco',
       overdue: 'Estourado',
-      running: (time: string, status: string) => `Tempo de entrega ${time} · ${status}`,
-      delivered: (time: string, status: string) => `Entregue em ${time} · ${status}`,
+      running: (time: string, status: string) => `Tempo de entrega ${time}, ${status}`,
+      delivered: (time: string, status: string) => `Entregue em ${time}, ${status}`,
     },
     steps: {
       planning: 'planejando',
@@ -787,31 +848,31 @@ export const ptBR: Copy = {
     attention: 'Precisa de uma pessoa',
   },
   stages: {
-    intake: 'na fila',
-    sandbox: 'preparando o ambiente',
-    plan: 'planejando',
-    build: 'construindo',
-    push: 'enviando o código',
-    verify: 'rodando as verificações',
-    review: 'em revisão',
-    waiting: 'esperando você',
-    merge: 'em merge',
-    pr: 'abrindo o pull request',
-    done: 'pull request aberto',
-    released: 'publicada',
-    handoff: 'passada para uma pessoa',
-    failed: 'falhou',
-    cancelled: 'cancelada',
-    alreadyResolved: 'já resolvida',
-    integrated: 'integrada',
-    waitingForChecks: 'esperando a CI',
-    awaitingMerge: 'aprovada, aguardando merge',
-    waitingForLimit: 'esperando o limite',
-    willRetry: 'vai tentar de novo',
-    waitingForIssue: 'esperando outra issue',
-    waitingForBase: 'esperando a base passar',
-    passed: 'passou',
-    checkFailed: 'falhou',
+    intake: 'Na fila',
+    sandbox: 'Preparando o ambiente',
+    plan: 'Planejando',
+    build: 'Construindo',
+    push: 'Enviando o código',
+    verify: 'Rodando as verificações',
+    review: 'Em revisão',
+    waiting: 'Esperando você',
+    merge: 'Em merge',
+    pr: 'Abrindo o pull request',
+    done: 'Pull request aberto',
+    released: 'Publicada',
+    handoff: 'Passada para uma pessoa',
+    failed: 'Falhou',
+    cancelled: 'Cancelada',
+    alreadyResolved: 'Já resolvida',
+    integrated: 'Integrada',
+    waitingForChecks: 'Esperando a CI',
+    awaitingMerge: 'Aprovada, aguardando merge',
+    waitingForLimit: 'Esperando o limite',
+    willRetry: 'Vai tentar de novo',
+    waitingForIssue: 'Esperando outra issue',
+    waitingForBase: 'Esperando a base passar',
+    passed: 'Passou',
+    checkFailed: 'Falhou',
   },
   time: {
     secondsAgo: (n: number) => `há ${n}s`,
@@ -854,6 +915,11 @@ export const ptBR: Copy = {
       reviews: 'Revisões',
     },
     loading: 'Carregando…',
+    notFound: {
+      title: (id: number) => `Tarefa #${id} não encontrada`,
+      body: 'Ela pode ter sido removida, ou o link é antigo ou foi digitado errado.',
+      back: 'Voltar à caixa de entrada',
+    },
     attempts: (n: number) => `${n} de 3 tentativas`,
     preRelease: (tag: string) => `Pré-lançamento ${tag}`,
     release: (tag: string) => `Lançamento ${tag}`,
@@ -869,7 +935,7 @@ export const ptBR: Copy = {
     issueClosedAtRelease: 'Issue fechada no lançamento',
     issueUpdateFailed: 'Falha ao atualizar a issue',
     issueCommentPosted: 'Comentário publicado na issue',
-    deliveryMeta: (sha: string, actor: string, when: string) => `em ${sha} por ${actor} · ${when}`,
+    deliveryMeta: (sha: string, actor: string, when: string) => `em ${sha} por ${actor}, ${when}`,
     timeline: 'Linha do tempo',
     timelineView: {
       where: 'Para onde foi o tempo',
@@ -902,8 +968,10 @@ export const ptBR: Copy = {
     artifactOmitted: (reason: string) => `Não guardado: ${reason}`,
     evidence: 'Evidências',
     noChecks: 'Nenhuma verificação rodou ainda.',
+    noChecksAsked:
+      'Nenhuma verificação rodou: o agente parou para perguntar antes que o trabalho fosse verificado. As verificações rodam depois da sua resposta.',
     evidenceMeta: (sha: string, exit: number, secs: string) =>
-      `em ${sha} · saída ${exit} · ${secs} s`,
+      `em ${sha}, saída ${exit}, ${secs} s`,
     testProof: 'Prova dos testes',
     testProofOutcome: {
       proven: 'Provado: os testes falham na base',
@@ -911,7 +979,7 @@ export const ptBR: Copy = {
       no_tests: 'Nenhum arquivo de teste mudou',
       not_run: 'Não executado',
     },
-    testProofMeta: (sha: string, files: number) => `em ${sha} · ${files} arquivos de teste`,
+    testProofMeta: (sha: string, files: number) => `em ${sha}, ${files} arquivos de teste`,
     output: 'Saída',
     reviews: 'Revisões',
     securityReviews: 'Revisão de segurança',
@@ -921,6 +989,18 @@ export const ptBR: Copy = {
     notReviewed: 'Ainda não foi revisada.',
     reviewLine: (round: number, verdict: string) => `Tentativa ${round}: ${verdict}`,
     reviewedOn: (reviewer: string, sha: string) => `${reviewer} em ${sha}`,
+    failedChecks: 'Verificações que falharam',
+    failedCheckMeta: (exit: number) => `saída ${exit}`,
+    failedCheckTimedOut: 'parou no limite de tempo',
+    failedCheckNext: {
+      waiting:
+        'Próximo passo: responda à pergunta abaixo. As verificações rodam de novo no que o agente fizer depois.',
+      handoff:
+        'Próximo passo: a fábrica parou com esta verificação vermelha. Decida com as ações acima.',
+      failed:
+        'Próximo passo: a execução terminou com esta verificação vermelha. Tente de novo ou mude a issue.',
+    },
+    openEvidence: 'Ver todas as verificações em Evidências',
   },
   conversation: {
     goesTo: (role) => `suas mensagens vão para o ${role}, não para este agente`,
@@ -990,8 +1070,8 @@ export const ptBR: Copy = {
     failedSteps: (n: number) => `${n} ${n === 1 ? 'falhou' : 'falharam'}`,
     worked: (time: string) => `trabalhou por ${time}`,
     pass: (who: string, engine: string | null) =>
-      engine ? `${who} começou · ${engine}` : `${who} começou`,
-    doing: (what: string, time: string) => `${what} · ${time}`,
+      engine ? `${who} começou com ${engine}` : `${who} começou`,
+    doing: (what: string, time: string) => `${what}, ${time}`,
     working: 'trabalhando',
     running: (tool: string, target: string) =>
       target ? `rodando ${tool} ${target}` : `rodando ${tool}`,
@@ -1066,6 +1146,8 @@ export const ptBR: Copy = {
     askChanges: 'Pedir mudanças',
     changesPlaceholder: 'O que deve mudar? O agente continua a partir da branch que ele enviou.',
     sendBack: 'Devolver',
+    waiveAcceptance: (id: string, statement: string) =>
+      `Aceitar o trabalho sem ${id}: ${statement}`,
     sentBack: 'Devolvido ao agente.',
     sendBackWaiting: 'Uma devolução espera a execução começar. Retire-a para corrigir a nota.',
     withdraw: 'Retirar devolução',
@@ -1527,8 +1609,8 @@ export const ptBR: Copy = {
       none: 'Nenhum repositório corresponde à busca.',
       empty:
         'O App ainda não alcança nenhum repositório. Instale-o no GitHub e escolha os repositórios.',
-      private: 'privado',
-      public: 'público',
+      private: 'Privado',
+      public: 'Público',
       pick: 'Ligar',
       picking: 'Ligando…',
       chosen: (name: string) => `${name} está ligado.`,
@@ -1625,10 +1707,10 @@ export const ptBR: Copy = {
     noneTitle: 'O App ainda não alcança nenhum repositório',
     noneDescription:
       'Instale o App no GitHub e escolha os repositórios em que ele pode trabalhar. Depois, atualize.',
-    private: 'privado',
-    public: 'público',
+    private: 'Privado',
+    public: 'Público',
     noAccess: 'O App não tem acesso',
-    enabled: 'ativo',
+    enabled: 'Ativo',
     enable: 'Ativar',
     disable: 'Desativar',
     settings: {
@@ -1801,12 +1883,12 @@ export const ptBR: Copy = {
     title: 'Configuração',
     checkAgain: 'Conferir de novo',
     loading: 'Carregando…',
-    status: { ok: 'pronto', warn: 'conferir', missing: 'necessário' },
+    status: { ok: 'Pronto', warn: 'Conferir', missing: 'Necessário' },
     readyTitle: 'Pronto para construir',
     readyDescription: 'Abra Pedidos para descrever o trabalho e acompanhar até entrar no ar.',
     planTheWork: 'Planejar o trabalho',
     notReadyTitle: 'Ainda não está pronto',
-    notReadyDescription: 'Resolva as linhas marcadas como necessário e confira de novo.',
+    notReadyDescription: 'Resolva as linhas marcadas como Necessário e confira de novo.',
     sampleTitle: 'Veja uma tarefa do começo ao fim',
     sampleDescription:
       'Antes de conectar qualquer coisa, assista a uma execução gravada de uma tarefa real, da issue à release.',
@@ -1837,9 +1919,9 @@ export const ptBR: Copy = {
       retry: 'Consultar notificações novamente',
       allRequests: 'Receber notificações de todos os pedidos',
       label: 'Notificações neste dispositivo',
-      off: 'desligadas',
-      on: 'ligadas',
-      notConfigured: 'não configurado',
+      off: 'Desligadas',
+      on: 'Ligadas',
+      notConfigured: 'Não configurado',
       unsupported: 'Este navegador não recebe notificações. Instale o painel e abra-o por HTTPS.',
       notConfiguredHelp:
         'Defina antes as chaves de push e a origem do painel no servidor (veja o README).',
@@ -1903,6 +1985,10 @@ export const ptBR: Copy = {
     setupUnknown: 'A Configuração ainda não disse se a fábrica está pronta para receber trabalho.',
     since: (when: string) => `desde ${when}`,
     task: (id: number) => `Tarefa ${id}`,
+    snapshot: (id: string) => `Instantâneo ${id}`,
+    confirmSnapshot: (id: string) => `Apagar o instantâneo ${id}? Não dá para recuperá-lo.`,
+    findingKind: { stalled: 'parado', orphaned: 'órfão' },
+    findingDetail,
     kind: {
       run: 'Uma execução parou de andar',
       queued_run: 'Uma tarefa está na fila e nada vai executá-la',
@@ -2017,8 +2103,8 @@ export const ptBR: Copy = {
       'Uma classe de defeito que o revisor bloqueou em três ou mais tarefas deste repositório em 30 dias. A fábrica grava uma nota para o próximo construtor; você também pode propô-la como regra, o que abre um pull request no repositório de conhecimento para você mesclar.',
     none: 'Nenhum padrão ainda.',
     tasks: (count: number) => `${count} tarefas`,
-    noted: 'nota gravada',
-    notNoted: 'sem nota (trial)',
+    noted: 'Nota gravada',
+    notNoted: 'Sem nota (trial)',
     before: 'Tarefas que ela bloqueou nos 30 dias antes da nota',
     after: 'e nos 30 dias depois',
     measuring: 'Medido 30 dias depois da nota.',
@@ -2182,8 +2268,8 @@ export const ptBR: Copy = {
     modelOf: (role: string) => `Modelo do ${role}`,
     agentDefault: 'Padrão do agente',
     automatic: 'Automático',
-    runsWith: (engine: string, model: string) => `Usa ${engine} · ${model}`,
-    lastModel: (model?: string) => `Último modelo informado · ${model ?? 'desconhecido'}`,
+    runsWith: (engine: string, model: string) => `Usa ${engine}, ${model}`,
+    lastModel: (model?: string) => `Último modelo informado: ${model ?? 'desconhecido'}`,
     automaticEngine: (engine: string) => `Automático (${engine})`,
     automaticModel: (model: string) => `Automático (${model})`,
     modelUnavailable: (engine: string, model: string) =>
@@ -2415,7 +2501,7 @@ export const ptBR: Copy = {
     approveTask: {
       title: 'Aprovar o pull request',
       request: (id: string) =>
-        `Aprovar o PR da tarefa ${id}, no commit em que ele está agora. Isso não faz merge nem release.`,
+        `Aprovar o PR da tarefa ${id}, no commit em que ele está agora. Uma tarefa entregue a uma pessoa vai então para o branch de integração; nada é publicado.`,
     },
     updateRepository: {
       title: 'Salvar configurações',
@@ -2550,7 +2636,7 @@ export const ptBR: Copy = {
     title: 'Plano',
     none: 'Nenhum plano foi escrito para esta tarefa.',
     by: (harness: string, sha: string) => `por ${harness} sobre ${sha}`,
-    latestOf: (n: number) => ` · o último de ${n}`,
+    latestOf: (n: number) => `, o último de ${n}`,
     acceptance: 'Aceite',
     files: 'Arquivos',
     noFile: 'Nenhum arquivo: o construtor esperava que o código já fizesse o que a issue pede.',
@@ -2578,9 +2664,9 @@ export const ptBR: Copy = {
     persona: 'Persona',
     never: 'Nunca faz',
     effects: {
-      reads: 'só lê',
-      asks: 'muda algo, pede seu OK',
-      sandbox: 'age só dentro do sandbox',
+      reads: 'Só lê',
+      asks: 'Muda algo, pede seu OK',
+      sandbox: 'Age só dentro do sandbox',
     },
     instructions: 'Instruções',
     instructionsOf: 'Instruções do agente',
@@ -2876,7 +2962,7 @@ export const ptBR: Copy = {
     evidenceCount: (pieces: number, shots: number) =>
       pieces === 0
         ? 'sem evidência'
-        : `${pieces} ${pieces === 1 ? 'evidência' : 'evidências'} · ${shots} ${shots === 1 ? 'print' : 'prints'}`,
+        : `${pieces} ${pieces === 1 ? 'evidência' : 'evidências'}, ${shots} ${shots === 1 ? 'print' : 'prints'}`,
     noEvidence: 'Nenhuma evidência foi guardada para este item.',
     notRunYet: 'Esta jornada ainda não rodou, então não há o que mostrar.',
     did: 'Fez',
@@ -2898,7 +2984,7 @@ export const ptBR: Copy = {
       journeys: number
       findings: number
     }) =>
-      `${r.tag} · ${r.mode} · ${r.state} · começou ${r.started} · ${r.ended} de ${r.journeys} jornadas terminadas · ${r.findings} ${r.findings === 1 ? 'achado' : 'achados'}`,
+      `${r.tag}, ${r.mode}, ${r.state}, começou ${r.started}, ${r.ended} de ${r.journeys} jornadas terminadas, ${r.findings} ${r.findings === 1 ? 'achado' : 'achados'}`,
     lanes: {
       planned: 'Planejadas',
       running: 'Rodando',
@@ -3093,7 +3179,7 @@ export const ptBR: Copy = {
     noProposals:
       'Nada foi proposto ainda. Uma proposta abre quando dez vereditos de um avaliador e agente reprovam, ou três esperam há uma semana.',
     proposalLine: (o: { scorer: string; role: string; verdicts: number; when: string }) =>
-      `${o.scorer} · ${o.role} · ${o.verdicts} ${o.verdicts === 1 ? 'veredito' : 'vereditos'} · ${o.when}`,
+      `${o.scorer}, ${o.role}, ${o.verdicts} ${o.verdicts === 1 ? 'veredito' : 'vereditos'}, ${o.when}`,
     outcomes: {
       proposed: 'Proposta',
       skipped: 'Pulada',
@@ -3133,6 +3219,13 @@ export const ptBR: Copy = {
       existing: (n: number) => `Um avaliador com este nome já espera em #${n}.`,
       pullRequest: (n: number) => `Pull request #${n}`,
       pendingTitle: 'Esperando sua revisão',
+      pendingFailed: {
+        title: 'Não foi possível carregar os avaliadores esperando sua revisão',
+        body: 'O GitHub não respondeu. Os avaliadores acima não foram afetados. Tente de novo em instantes.',
+        detail: (error: string) => `Erro: ${error}`,
+        retry: 'Tentar de novo',
+        retrying: 'Tentando de novo',
+      },
       refusals: {
         empty: () => 'Preencha o campo marcado.',
         invalid: () => 'O nome precisa de pelo menos duas letras ou dígitos.',
@@ -3178,6 +3271,35 @@ export const ptBR: Copy = {
       runOf: (name: string) => `Rodar a calibração de ${name}`,
       threshold: (max: string) =>
         `Um juiz que aprova mais de ${max} das passagens que você reprovou não está calibrado.`,
+      looptrace: {
+        title: 'Calibração no LoopTrace',
+        about:
+          'Cada veredito também vai para o LoopTrace, que o compara com o que aconteceu com a passagem: liberada conta como trabalho bom; devolvida, revertida, com CI vermelho ou com achado na checagem de release, como ruim. Ninguém rotula nada. Quando o LoopTrace responde, um juiz só abre issue se as duas calibrações passarem; quando ele está fora do ar, a calibração acima decide sozinha.',
+        limits: (kappa: string, abstention: string, pairs: number) =>
+          `Também precisa de kappa de pelo menos ${kappa}, abstenções abaixo de ${abstention} e pelo menos ${pairs} pares.`,
+        scorer: 'Avaliador',
+        status: 'Situação',
+        agreement: 'Concordância',
+        kappaHead: 'Kappa',
+        falsePass: 'Taxa de falsas aprovações',
+        abstention: 'Abstenções',
+        pairs: 'Pares',
+        asked: 'Consultado',
+        kappa: (value: number, error: number | null) =>
+          error === null ? value.toFixed(2) : `${value.toFixed(2)} ± ${error.toFixed(2)}`,
+        unreached: (reason: string) => `Sem resposta desde: ${reason}`,
+        statuses: {
+          never: 'Ainda não consultado',
+          unreached: 'LoopTrace fora do ar: a calibração acima decide',
+          refused: 'Não calibrado: o avaliador no LoopTrace não é o da fábrica',
+          other_judge: 'Não calibrado: o LoopTrace calibrou outro juiz',
+          insufficient: 'Não calibrado: pares insuficientes',
+          abstains: 'Não calibrado: abstém-se demais',
+          above_threshold: 'Não calibrado: falsas aprovações demais',
+          low_agreement: 'Não calibrado: concordância baixa demais',
+          calibrated: 'Calibrado',
+        } satisfies Record<LoopTraceStatus | 'never', string>,
+      },
       candidatesTitle: 'Passagens para rotular',
       candidatesAbout:
         'Passagens concluídas dos últimos 30 dias e todas as que você rotulou. As que deram errado vêm primeiro.',
@@ -3189,7 +3311,7 @@ export const ptBR: Copy = {
         out_of_time: 'ficou sem tempo',
       } satisfies Record<CalibrationSignal, string>,
       passLine: (o: { role: string; repository: string; issue: number; attempt: number }) =>
-        `${o.role} · ${o.repository}#${o.issue} · tentativa ${o.attempt}`,
+        `${o.role}, ${o.repository}#${o.issue}, tentativa ${o.attempt}`,
       labelOf: (scorer: string, run: number) => `Seu rótulo da passagem ${run} para ${scorer}`,
       unlabelled: 'Sem rótulo',
       labelledBy: (by: string, when: string) => `rotulada por ${by} ${when}`,
@@ -3240,7 +3362,7 @@ export const ptBR: Copy = {
       running: 'Rodando',
       done: (when: string) => `Concluído ${when}`,
       requestLine: (o: { scorer: string; from: string; to: string; sample: number }) =>
-        `${o.scorer} · ${o.from} a ${o.to} · ${o.sample}%`,
+        `${o.scorer}, ${o.from} a ${o.to}, ${o.sample}%`,
     },
     rules: {
       pick: 'Escolha um avaliador à esquerda para ler como ele julga.',
@@ -3280,8 +3402,7 @@ export const ptBR: Copy = {
     anyRole: 'Qualquer papel',
     from: 'De',
     to: 'Até',
-    off: (variable: string) =>
-      `A busca no histórico está desligada. Defina ${variable} com o endereço do Looptrace para ligá-la.`,
+    off: 'A busca no histórico não está configurada. Peça ao administrador para ativá-la.',
     unavailable: 'O Looptrace não respondeu, então a busca não pôde ser feita.',
     empty: 'Nada encontrado.',
     attempt: (n: number) => `tentativa ${n}`,
@@ -3309,6 +3430,7 @@ export const ptBR: Copy = {
       `${provider} recusa a chave dos assistentes que rodam nele, então eles falham até ela ser trocada.`,
     queueIdle: 'Nenhum worker pega as execuções na fila',
     queueIdleAction: 'Confira se os workers estão rodando. Saúde tem os detalhes.',
+    checkFailed: 'falhou',
   },
   code: {
     heading: 'Modo Código',
@@ -3526,10 +3648,10 @@ export const ptBR: Copy = {
     earlier: 'Planos anteriores',
     none: 'Nenhum plano ainda.',
     status: {
-      planning: 'planejando',
-      ready: 'pronto para revisar',
-      failed: 'falhou',
-      created: 'issues criadas',
+      planning: 'Planejando',
+      ready: 'Pronto para revisar',
+      failed: 'Falhou',
+      created: 'Issues criadas',
     },
     back: '← Planos',
     loading: 'Carregando…',
@@ -3547,7 +3669,7 @@ export const ptBR: Copy = {
     remove: 'Tirar',
     descriptionOf: (n: number) => `Descrição da issue ${n}`,
     issueLink: (n: number) => `Issue #${n}`,
-    started: 'iniciada',
+    started: 'Iniciada',
     startThis: 'Iniciar esta',
     startedIssue: (n: number) => `Issue #${n} iniciada.`,
     saveChanges: 'Salvar alterações',

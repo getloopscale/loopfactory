@@ -79,7 +79,7 @@ export function checkAuth(tokens: OAuthTokens, now: () => number = Date.now): st
 
 /** Asks Codex one small question with the login, on this machine, in a folder of its own. */
 export function realVerify(tokens: OAuthTokens): Promise<string | undefined> {
-  const home = mkdtempSync(join(tmpdir(), 'aifactory-codex-check-'))
+  const home = mkdtempSync(join(tmpdir(), 'loopfactory-codex-check-'))
   writeFileSync(join(home, 'auth.json'), checkAuth(tokens), { mode: 0o600 })
   return new Promise((resolve) => {
     const finish = (verdict: string | undefined) => {

@@ -297,7 +297,7 @@ describe('the projects of the floor', () => {
 
     const bar = await screen.findByRole('progressbar', { name: 'builder $3.00' })
     const row = within(bar.closest('li')!)
-    expect(row.getByText('$3.00 · 4 passes · 30s')).toBeDefined()
+    expect(bar.closest('li')?.textContent).toContain('$3.00 4 passes 30s')
     expect(row.getByRole('img', { name: 'Claude Code' })).toBeDefined()
     expect(row.getByRole('img', { name: 'Codex' })).toBeDefined()
   })
@@ -307,7 +307,9 @@ describe('the projects of the floor', () => {
 
     show()
 
-    expect(await screen.findByText('$1.00 · 1 passes · 2m')).toBeDefined()
+    expect((await screen.findByText('1 passes')).closest('li')?.textContent).toContain(
+      '$1.00 1 passes 2m',
+    )
   })
 
   it('counts the passes that reported no cost', async () => {
@@ -315,9 +317,9 @@ describe('the projects of the floor', () => {
 
     show()
 
-    expect(
-      await screen.findByText('$1.00 · 3 passes · 30s · 2 with no cost reported'),
-    ).toBeDefined()
+    expect((await screen.findByText('3 passes')).closest('li')?.textContent).toContain(
+      '$1.00 3 passes 30s 2 with no cost reported',
+    )
   })
 
   it('shows a role that never ran with no time', async () => {
@@ -325,7 +327,9 @@ describe('the projects of the floor', () => {
 
     show()
 
-    expect(await screen.findByText('$0.00 · 0 passes · 0s')).toBeDefined()
+    expect((await screen.findByText('0 passes')).closest('li')?.textContent).toContain(
+      '$0.00 0 passes 0s',
+    )
     expect(screen.getByText('lens')).toBeDefined()
   })
 

@@ -314,7 +314,7 @@ describe('board', () => {
     ['en', 'attempt 4'],
     ['pt-BR', 'tentativa 4'],
   ])('shows the actual attempt count beyond three in %s', async (language, label) => {
-    window.localStorage.setItem('aifactory.language', language)
+    window.localStorage.setItem('loopfactory.language', language)
     serve({ tasks: [card({ issueNumber: 121, attempts: 4 })] })
     render(
       <MemoryRouter>
@@ -327,10 +327,10 @@ describe('board', () => {
   })
 
   it.each([
-    ['en', 'Lead time 5m · On track', 'checks'],
-    ['pt-BR', 'Tempo de entrega 5m · No prazo', 'verificações'],
+    ['en', 'Lead time 5m, On track', 'checks'],
+    ['pt-BR', 'Tempo de entrega 5m, No prazo', 'verificações'],
   ])('localizes lead time and check counts in %s', async (language, leadTime, checks) => {
-    window.localStorage.setItem('aifactory.language', language)
+    window.localStorage.setItem('loopfactory.language', language)
     serve({
       tasks: [
         card({ checks: { passed: 1, total: 2 } }),
@@ -441,7 +441,7 @@ describe('board', () => {
   })
 
   it('writes the seven lane titles in Portuguese, in the same order', async () => {
-    window.localStorage.setItem('aifactory.language', 'pt-BR')
+    window.localStorage.setItem('loopfactory.language', 'pt-BR')
     serve({ tasks: [card({ id: 1, title: 'Building one' })] })
     render(
       <MemoryRouter>
@@ -507,12 +507,12 @@ describe('the agent on a card', () => {
         <Page />
       </MemoryRouter>,
     )
-    const panel = await screen.findByLabelText('Codex · gpt-6.1-terra · reviewing · round 2')
+    const panel = await screen.findByLabelText('Codex, gpt-6.1-terra, reviewing, round 2')
     // The panel is lit while the agent works, and the agent is its mark, ringed as live.
     expect(panel.className).toContain('bg-primary/10')
     expect(within(panel).getByRole('img', { name: 'Codex' }).className).toContain('ring-2')
     expect(screen.getByText('gpt-6.1-terra')).toBeDefined()
-    expect(screen.getByText('reviewing · round 2')).toBeDefined()
+    expect(screen.getByText('reviewing, round 2')).toBeDefined()
     expect(screen.queryByLabelText(/^last:/)).toBeNull()
   })
 
@@ -531,7 +531,7 @@ describe('the agent on a card', () => {
         <Page />
       </MemoryRouter>,
     )
-    await screen.findByLabelText('checks · tests')
+    await screen.findByLabelText('checks, tests')
     expect(screen.queryByText(/Claude Code/)).toBeNull()
   })
 
@@ -550,7 +550,7 @@ describe('the agent on a card', () => {
         <Page />
       </MemoryRouter>,
     )
-    const last = await screen.findByLabelText('last: Claude Code · opus')
+    const last = await screen.findByLabelText('last: Claude Code, opus')
     // The agent keeps its mark, so the harness reads at a glance, but the panel is not lit as a running one.
     const mark = within(last).getByRole('img', { name: 'Claude Code' })
     expect(mark.className).not.toContain('ring-2')
@@ -579,7 +579,7 @@ describe('the agent on a card', () => {
         <Page />
       </MemoryRouter>,
     )
-    await screen.findByLabelText('Codex · gpt-6.1-terra · planning')
+    await screen.findByLabelText('Codex, gpt-6.1-terra, planning')
 
     served = building
     act(() =>
@@ -591,11 +591,11 @@ describe('the agent on a card', () => {
       }),
     )
 
-    await screen.findByLabelText('Claude Code · opus · building · attempt 2')
+    await screen.findByLabelText('Claude Code, opus, building, attempt 2')
   })
 
   it('writes the step in Portuguese', async () => {
-    window.localStorage.setItem('aifactory.language', 'pt-BR')
+    window.localStorage.setItem('loopfactory.language', 'pt-BR')
     serve({
       tasks: [
         card({
@@ -610,7 +610,7 @@ describe('the agent on a card', () => {
         </CopyProvider>
       </MemoryRouter>,
     )
-    await screen.findByLabelText('Claude Code · opus · corrigindo achados · tentativa 2')
+    await screen.findByLabelText('Claude Code, opus, corrigindo achados, tentativa 2')
   })
 })
 

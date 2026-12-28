@@ -70,6 +70,8 @@ export const SCORERS: readonly Scorer[] = [
     roles: ['builder', 'reviewer'],
     labels: graded(['concise', 'minor_verbosity', 'significantly_verbose', 'severely_verbose']),
     needsIssue: false,
+    // No outcome the factory observes says a pass was too verbose (#1659): it stays informational.
+    calibrated: false,
   },
   {
     key: 'rework',

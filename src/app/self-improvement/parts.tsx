@@ -1,6 +1,8 @@
+import { Table } from '@getloopscale/ui'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { Fragment, useState } from 'react'
 import { Link } from 'react-router'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import type {
   ScorerDay,
@@ -10,7 +12,7 @@ import type {
   ScorerVerdictView,
   SelfImprovementBoard,
 } from '../../shared/panel'
-import { Quiet, Row, Rows, TABLE, TONE_DOT, type Tone } from '../components/ui/Surface'
+import { Quiet, Row, Rows, TONE_DOT, type Tone } from '../components/ui/Surface'
 import { useCopy } from '../lib/copy'
 import { agentName, ago } from '../lib/format'
 import {
@@ -121,7 +123,7 @@ function RoleLine({ rate, due, passing }: { rate: ScorerRateView; due: number; p
           <div className="flex items-baseline justify-between gap-2 text-xs">
             <span className="font-medium text-foreground">{c.roles[rate.role] ?? rate.role}</span>
             <span className="font-mono tabular-nums text-muted-foreground">
-              {share ? `${share} · ${c.judgedCount(rate.judged)}` : c.noneJudged}
+              {share ? <MetaLine items={[share, c.judgedCount(rate.judged)]} /> : c.noneJudged}
             </span>
           </div>
           <div className="mt-1.5">
@@ -302,27 +304,27 @@ export function Verdicts({
   if (verdicts.length === 0) return <Quiet>{filtered ? c.noVerdictsFiltered : c.noVerdicts}</Quiet>
   return (
     <div className="overflow-x-auto">
-      <table className={TABLE.table}>
-        <thead className={TABLE.head}>
-          <tr>
-            <th className={`${TABLE.th} w-8`} />
-            <th className={TABLE.th}>{c.columns.when}</th>
-            <th className={TABLE.th}>{c.columns.pass}</th>
-            <th className={TABLE.th}>{c.columns.result}</th>
-            <th className={TABLE.th}>{c.columns.label}</th>
-            <th className={`${TABLE.th} text-right`}>{c.columns.score}</th>
-            <th className={`${TABLE.th} text-right`}>{c.columns.time}</th>
-            <th className={`${TABLE.th} text-right`}>{c.columns.cost}</th>
-          </tr>
-        </thead>
-        <tbody>
+      <Table>
+        <Table.Header>
+          <Table.Row>
+            <Table.HeaderCell className="w-8" />
+            <Table.HeaderCell>{c.columns.when}</Table.HeaderCell>
+            <Table.HeaderCell>{c.columns.pass}</Table.HeaderCell>
+            <Table.HeaderCell>{c.columns.result}</Table.HeaderCell>
+            <Table.HeaderCell>{c.columns.label}</Table.HeaderCell>
+            <Table.HeaderCell align="right">{c.columns.score}</Table.HeaderCell>
+            <Table.HeaderCell align="right">{c.columns.time}</Table.HeaderCell>
+            <Table.HeaderCell align="right">{c.columns.cost}</Table.HeaderCell>
+          </Table.Row>
+        </Table.Header>
+        <Table.Body>
           {verdicts.map((v) => {
             const shown = open === v.id
             const Chevron = shown ? ChevronDown : ChevronRight
             return (
               <Fragment key={v.id}>
-                <tr className={`${TABLE.row} ${shown ? 'bg-muted/40' : ''}`}>
-                  <td className="py-2 pl-3">
+                <Table.Row className={shown ? 'bg-muted/40' : ''}>
+                  <Table.Cell>
                     <button
                       type="button"
                       aria-expanded={shown}
@@ -332,37 +334,41 @@ export function Verdicts({
                     >
                       <Chevron aria-hidden className="size-4 stroke-muted-foreground" />
                     </button>
-                  </td>
-                  <td className={`${TABLE.td} whitespace-nowrap text-muted-foreground`}>
+                  </Table.Cell>
+                  <Table.Cell className="whitespace-nowrap text-muted-foreground">
                     {ago(v.createdAt, Date.now(), t.time)}
-                  </td>
-                  <td className={TABLE.td}>
+                  </Table.Cell>
+                  <Table.Cell>
                     <span className="block whitespace-nowrap font-medium text-foreground">
-                      #{v.issueNumber} · {c.roles[v.role] ?? v.role}
+                      <MetaLine items={[`#${v.issueNumber}`, c.roles[v.role] ?? v.role]} />
                     </span>
                     <span className="block font-mono text-[11px] text-muted-foreground">
                       {c.scorers[v.scorer] ?? v.title}
                     </span>
-                  </td>
-                  <td className={TABLE.td}>
+                  </Table.Cell>
+                  <Table.Cell>
                     <span className="flex items-center gap-2 whitespace-nowrap">
                       <Dot tone={RESULT_TONE[v.result]} />
                       {c.results[v.result]}
                     </span>
-                  </td>
-                  <td className={`${TABLE.td} whitespace-nowrap`}>
+                  </Table.Cell>
+                  <Table.Cell className="whitespace-nowrap">
                     {v.label ? (c.labels[v.label] ?? v.label) : '–'}
-                  </td>
-                  <td className={TABLE.number}>{v.score === null ? '–' : v.score.toFixed(2)}</td>
-                  <td className={`${TABLE.number} whitespace-nowrap`}>{passTime(v.durationMs)}</td>
-                  <td className={TABLE.number}>
+                  </Table.Cell>
+                  <Table.Cell align="right" numeric>
+                    {v.score === null ? '–' : v.score.toFixed(2)}
+                  </Table.Cell>
+                  <Table.Cell align="right" numeric className="whitespace-nowrap">
+                    {passTime(v.durationMs)}
+                  </Table.Cell>
+                  <Table.Cell align="right" numeric>
                     {v.costUsd === null ? '–' : smallMoney(v.costUsd)}
-                  </td>
-                </tr>
+                  </Table.Cell>
+                </Table.Row>
                 {shown ? (
-                  <tr className="border-b border-border bg-muted/40">
-                    <td />
-                    <td colSpan={7} className="max-w-3xl space-y-2 px-4 pt-1 pb-4 text-sm">
+                  <Table.Row className="border-b border-border bg-muted/40">
+                    <Table.Cell />
+                    <Table.Cell colSpan={7} className="max-w-3xl space-y-2 pt-1 pb-4">
                       <p>
                         <span className="block font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
                           {c.saw}
@@ -399,14 +405,14 @@ export function Verdicts({
                           </a>
                         ) : null}
                       </p>
-                    </td>
-                  </tr>
+                    </Table.Cell>
+                  </Table.Row>
                 ) : null}
               </Fragment>
             )
           })}
-        </tbody>
-      </table>
+        </Table.Body>
+      </Table>
     </div>
   )
 }
@@ -497,31 +503,33 @@ export function Rules({
       </section>
       <section>
         <h4 className={`mb-1 ${HEAD}`}>{r.labelsTitle}</h4>
-        <table className={`${TABLE.table} rounded-md border border-border`}>
-          <thead className={TABLE.head}>
-            <tr>
-              <th className={TABLE.th}>{r.label}</th>
-              <th className={`${TABLE.th} text-right`}>{r.score}</th>
-              <th className={TABLE.th}>{r.counts}</th>
-            </tr>
-          </thead>
-          <tbody>
+        <Table className="rounded-md border border-border">
+          <Table.Header>
+            <Table.Row>
+              <Table.HeaderCell>{r.label}</Table.HeaderCell>
+              <Table.HeaderCell align="right">{r.score}</Table.HeaderCell>
+              <Table.HeaderCell>{r.counts}</Table.HeaderCell>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body>
             {rule.labels.map((label) => (
-              <tr key={label.label} className={TABLE.row}>
-                <td className={TABLE.td}>
+              <Table.Row key={label.label}>
+                <Table.Cell>
                   <span className="flex items-center gap-2">
                     <Dot tone={labelTone(label, limits.passingScore)} />
                     {c.labels[label.label] ?? label.label}
                   </span>
-                </td>
-                <td className={TABLE.number}>{label.judged ? label.score.toFixed(2) : '–'}</td>
-                <td className={`${TABLE.td} text-muted-foreground`}>
+                </Table.Cell>
+                <Table.Cell align="right" numeric>
+                  {label.judged ? label.score.toFixed(2) : '–'}
+                </Table.Cell>
+                <Table.Cell className="text-muted-foreground">
                   {!label.judged ? r.nothing : label.passes ? r.pass : r.fail}
-                </td>
-              </tr>
+                </Table.Cell>
+              </Table.Row>
             ))}
-          </tbody>
-        </table>
+          </Table.Body>
+        </Table>
       </section>
       <section className="space-y-1">
         <h4 className={HEAD}>{r.thresholds}</h4>

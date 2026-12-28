@@ -305,7 +305,7 @@ describe('describeApproval for the choice of agent', () => {
 describe('describeApproval for the guides', () => {
   it('says in words what each change would do', () => {
     expect(describeApproval('approve_task', { id: 4 }).request).toContain(
-      'não faz merge nem release',
+      'vai então para o branch de integração',
     )
     expect(describeApproval('create_plan', { repository: 'o/r', goal: 'g' }).request).toContain(
       'Nenhuma issue é criada ainda',

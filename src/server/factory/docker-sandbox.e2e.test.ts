@@ -214,7 +214,7 @@ async function listed(): Promise<string[]> {
   const { execFileSync } = await import('node:child_process')
   return execFileSync(
     'docker',
-    ['ps', '-a', '--filter', 'label=aifactory.sandbox', '--format', '{{.Names}}'],
+    ['ps', '-a', '--filter', 'label=loopfactory.sandbox', '--format', '{{.Names}}'],
     {
       encoding: 'utf8',
     },
@@ -286,6 +286,17 @@ describe.runIf(process.env.FACTORY_GO_E2E === '1')('the go image', () => {
       expect((await run('golangci-lint --version')).stdout).toContain(
         SANDBOX_TOOLCHAIN.golangciLint,
       )
+      expect((await run('helm version --short')).stdout).toContain(`v${SANDBOX_TOOLCHAIN.helm}`)
+      const truffle = await run('trufflehog --version 2>&1')
+      expect(truffle.stdout + truffle.stderr).toContain(SANDBOX_TOOLCHAIN.trufflehog)
+      expect((await run('/usr/local/kubebuilder/bin/kube-apiserver --version')).stdout).toContain(
+        `v${SANDBOX_TOOLCHAIN.envtest}`,
+      )
+      expect((await run('helmfile --version')).stdout).toContain(SANDBOX_TOOLCHAIN.helmfile)
+      const promtool = await run('promtool --version 2>&1')
+      expect(promtool.stdout + promtool.stderr).toContain(SANDBOX_TOOLCHAIN.promtool)
+      expect((await run('untt --help')).exitCode).toBe(0)
+      expect((await run("python3 -c 'import yaml'")).exitCode).toBe(0)
     } finally {
       await go.stop()
     }

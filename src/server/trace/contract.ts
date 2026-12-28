@@ -1,0 +1,274 @@
+/**
+ * How the factory reaches LoopTrace: only as a customer of the LoopScale Console (#1662). One base URL that ends
+ * in `/v1/lens`, a `loopscale_live_*` key as a bearer token, and every route under that base. The console's edge
+ * rewrites `/v1/lens/*` to LoopTrace's `/v1/*`, and a LoopTrace on the factory's own host sits behind the same
+ * rewrite, so moving between the two changes only the base and the key.
+ *
+ * `TRACE_ROUTES` is the one list of what the factory calls; `looptrace-openapi.test.ts` checks it against a
+ * recorded copy of LoopTrace's OpenAPI document.
+ */
+
+import { isIP } from 'node:net'
+
+export type TraceEnv = Record<string, string | undefined>
+
+export const BASE_VARIABLE = 'FACTORY_TRACE_BASE_URL'
+/** The ingest URL the factory was configured with before the base (`<base>/traces`). Read only here. */
+const INGEST_VARIABLE = 'FACTORY_TRACE_ENDPOINT'
+const TOKEN_VARIABLE = 'FACTORY_TRACE_TOKEN'
+
+/** The path every base ends in: the console's prefix for LoopTrace. */
+export const CONSOLE_PREFIX = '/v1/lens'
+
+export type TraceRoute = {
+  method: 'GET' | 'POST'
+  /** Under the base, with `{name}` for a parameter. */
+  path: string
+  /** What the factory reads of the answer: the fields of the object at `at` under an OpenAPI component. */
+  reads?: {
+    component: string
+    at: readonly string[]
+    fields: readonly string[]
+    /** Fields the factory reads that LoopTrace's document does not describe. */
+    undocumented?: readonly string[]
+  }
+  /** What the factory sends as the JSON body: the fields of the OpenAPI component LoopTrace takes it as. */
+  sends?: {
+    component: string
+    fields: readonly string[]
+  }
+}
+
+export const TRACE_ROUTES = {
+  /** OTLP JSON in; the factory reads only the status. */
+  ingest: { method: 'POST', path: '/traces' },
+  list: {
+    method: 'GET',
+    path: '/traces',
+    reads: {
+      component: 'TraceListResponse',
+      at: ['traces'],
+      fields: [
+        'traceId',
+        'sessionId',
+        'startTimeUnixNano',
+        'costUsd',
+        'inputPreview',
+        'outputPreview',
+      ],
+    },
+  },
+  /**
+   * The span tree of one trace (`TraceTreeNode` in loop-trace: a `Span` and its `children`). The document gives
+   * this route no schema, so its fields are read against `Span`, and `children` is not described there.
+   */
+  detail: {
+    method: 'GET',
+    path: '/traces/{traceId}',
+    reads: {
+      component: 'Span',
+      at: [],
+      fields: ['name', 'inputValue', 'outputValue', 'attributes', 'children'],
+      undocumented: ['children'],
+    },
+  },
+  /**
+   * The evaluation suite's cases as a dataset, and each `evals:check` as an external experiment run (#1668). A
+   * dataset is created or got by name; an item the factory adds is a synthetic one, since a case is not a trace.
+   */
+  datasetEnsure: {
+    method: 'POST',
+    path: '/datasets',
+    reads: { component: 'Dataset', at: [], fields: ['id', 'version'] },
+  },
+  datasetDetail: {
+    method: 'GET',
+    path: '/datasets/{datasetId}',
+    reads: { component: 'DatasetDetail', at: [], fields: ['id', 'version', 'items'] },
+  },
+  datasetItemAdd: {
+    method: 'POST',
+    path: '/datasets/{datasetId}/items',
+    reads: { component: 'DatasetDetail', at: ['items'], fields: ['traceId', 'split', 'metadata'] },
+  },
+  /** Called with `?datasetId=`, which loop-trace's handler reads and its document does not list. */
+  experimentRuns: {
+    method: 'GET',
+    path: '/experiment-runs',
+    reads: {
+      component: 'ExperimentRunsListResponse',
+      at: ['runs'],
+      fields: ['id', 'name', 'mode', 'status', 'datasetVersion'],
+    },
+  },
+  experimentRunCreate: {
+    method: 'POST',
+    path: '/experiment-runs',
+    reads: { component: 'ExperimentRun', at: [], fields: ['id', 'status', 'datasetVersion'] },
+  },
+  experimentRunItems: {
+    method: 'POST',
+    path: '/experiment-runs/{runId}/items',
+    reads: { component: 'ExperimentRunItemsAcceptedResponse', at: [], fields: ['accepted'] },
+  },
+  experimentRunFinish: {
+    method: 'POST',
+    path: '/experiment-runs/{runId}/finish',
+    reads: { component: 'ExperimentRun', at: [], fields: ['id', 'status'] },
+  },
+  pairedComparison: {
+    method: 'GET',
+    path: '/experiment-runs/paired-comparison',
+    reads: {
+      component: 'ExperimentPairedComparisonResponse',
+      at: ['metrics', 'passRate'],
+      fields: [
+        'method',
+        'n',
+        'baselineMean',
+        'candidateMean',
+        'difference',
+        'standardError',
+        'ci95',
+        'minimumDetectableEffect',
+        'margin',
+        'verdict',
+      ],
+    },
+  },
+  /** Creates or puts back the evaluator of a scorer (`evaluators.ts`); LoopTrace upserts it by name. */
+  evaluator: {
+    method: 'POST',
+    path: '/evaluators',
+    reads: {
+      component: 'EvaluatorRecord',
+      at: [],
+      fields: ['id', 'name', 'kind', 'enabled', 'autoEnabled'],
+    },
+  },
+  /** A calibration of a scorer's verdicts against the outcome of each pass (#1670). */
+  calibrate: {
+    method: 'POST',
+    path: '/evaluators/{id}/calibrations',
+    sends: {
+      component: 'CalibrationRequestBody',
+      fields: ['from', 'to', 'groundTruth', 'mapping', 'judgeLabels', 'truthResolution'],
+    },
+    reads: {
+      component: 'CalibrationRecord',
+      at: [],
+      fields: [
+        'id',
+        'evaluatorId',
+        'judgeModel',
+        'promptHash',
+        'n',
+        'abstained',
+        'agreement',
+        'kappa',
+        'kappaStandardError',
+        'falsePassRate',
+        'abstentionRate',
+        'truncated',
+      ],
+    },
+  },
+  /** Creates the monitor of a configuration watch, with its webhook (#1669). */
+  createMonitor: {
+    method: 'POST',
+    path: '/monitors',
+    reads: { component: 'CreatedMonitorRecord', at: [], fields: ['id'] },
+  },
+} as const satisfies Record<string, TraceRoute>
+
+/** The path LoopTrace mounts a route at, behind the console's rewrite of `/v1/lens/*` to `/v1/*`. */
+export const engineRoutePath = (path: string) => `/v1${path}`
+
+const privateIPv4 = (host: string): boolean => {
+  const [a, b] = host.split('.').map(Number) as [number, number]
+  return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+}
+
+const privateIPv6 = (host: string): boolean => host === '::1' || /^f[cd][0-9a-f]{0,2}:/.test(host)
+
+/** A host plain HTTP may reach: localhost, loopback or a private address, never a name DNS would resolve. */
+export const privateHost = (hostname: string): boolean => {
+  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  if (host === 'localhost') return true
+  const family = isIP(host)
+  if (family === 4) return privateIPv4(host)
+  return family === 6 && privateIPv6(host)
+}
+
+function parse(variable: string, value: string): URL {
+  try {
+    return new URL(value)
+  } catch {
+    throw new Error(`${variable} is not a URL`)
+  }
+}
+
+/** The key and the spans that hold private code go there: `https:`, or `http:` only to a private address. */
+function refuseClearText(variable: string, url: URL): void {
+  if (url.protocol === 'https:') return
+  if (url.protocol === 'http:' && privateHost(url.hostname)) return
+  throw new Error(
+    `${variable} must be https, or http only to a loopback or private address: ${url.protocol}//${url.host}`,
+  )
+}
+
+function fromBase(value: string): string {
+  const url = parse(BASE_VARIABLE, value)
+  refuseClearText(BASE_VARIABLE, url)
+  const path = url.pathname.replace(/\/+$/, '')
+  if (path !== CONSOLE_PREFIX || url.search || url.hash) {
+    throw new Error(
+      `${BASE_VARIABLE} must end in ${CONSOLE_PREFIX}, the LoopScale Console prefix for LoopTrace: ${url.protocol}//${url.host}${url.pathname}`,
+    )
+  }
+  return `${url.origin}${path}`
+}
+
+function fromIngest(value: string): string {
+  const url = parse(INGEST_VARIABLE, value)
+  refuseClearText(INGEST_VARIABLE, url)
+  const ingest = `${CONSOLE_PREFIX}${TRACE_ROUTES.ingest.path}`
+  if (url.pathname.replace(/\/+$/, '') !== ingest || url.search || url.hash) {
+    throw new Error(
+      `${INGEST_VARIABLE} must be <origin>${ingest}; set ${BASE_VARIABLE} to the base instead: ${url.protocol}//${url.host}${url.pathname}`,
+    )
+  }
+  return `${url.origin}${CONSOLE_PREFIX}`
+}
+
+/**
+ * The base every LoopTrace route is under, with no trailing slash, or undefined when tracing is off. Throws,
+ * naming the variable, for a base outside the console contract. `FACTORY_TRACE_ENDPOINT`, the ingest URL, is
+ * read only when the base is not set.
+ */
+export function traceBase(env: TraceEnv = process.env): string | undefined {
+  const base = env[BASE_VARIABLE]?.trim()
+  if (base) return fromBase(base)
+  const ingest = env[INGEST_VARIABLE]?.trim()
+  return ingest ? fromIngest(ingest) : undefined
+}
+
+/** The URL of a route under the base. A parameter of the path that was not given throws. */
+export function traceUrl(
+  base: string,
+  route: TraceRoute,
+  params: Record<string, string> = {},
+): string {
+  const path = route.path.replace(/\{(\w+)\}/g, (_, name: string) => {
+    const value = params[name]
+    if (value === undefined) throw new Error(`the route ${route.path} needs ${name}`)
+    return encodeURIComponent(value)
+  })
+  return `${base}${path}`
+}
+
+/** The console key as a bearer token, or no header without one. */
+export function traceHeaders(env: TraceEnv = process.env): Record<string, string> {
+  const token = env[TOKEN_VARIABLE]?.trim()
+  return token ? { authorization: `Bearer ${token}` } : {}
+}

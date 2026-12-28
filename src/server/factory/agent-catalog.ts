@@ -86,7 +86,7 @@ function factoryAgents(env: NodeJS.ProcessEnv): AgentEntry[] {
   const options = effectiveOptions(env, engines)
   function engineValue(role: AgentRole): string {
     const { model, effort } = options[role]
-    return `${engines[role]} · ${model ?? DEFAULT_MODEL_WORD}${effort ? ` · esforço ${effort}` : ''}`
+    return `${engines[role]}, ${model ?? DEFAULT_MODEL_WORD}${effort ? `, esforço ${effort}` : ''}`
   }
   const choose =
     'Aqui mesmo, na página Agentes, vale para as próximas execuções sem reiniciar. A configuração de um repositório ou a label harness:<nome> numa issue mudam para uma só.'
@@ -223,7 +223,7 @@ function factoryAgents(env: NodeJS.ProcessEnv): AgentEntry[] {
       role: 'Depois que o revisor aprova, lê a mudança só pela segurança: segredos, dependências vulneráveis, injeção, autorização. Não edita nada. Um achado do piso determinístico bloqueia a tarefa, e nenhum agente pode dispensá-lo.',
       runsIn: 'sandbox',
       engine: {
-        value: `${engineValue('security')} · ${FIXED_EFFORT_WORD}${env.FACTORY_SECURITY ? '' : ' (o mesmo agente do construtor, numa sessão nova)'}`,
+        value: `${engineValue('security')}, ${FIXED_EFFORT_WORD}${env.FACTORY_SECURITY ? '' : ' (o mesmo agente do construtor, numa sessão nova)'}`,
         change:
           'Aqui mesmo, na página Agentes, só o agente e o modelo. O esforço é sempre o mais alto que o modelo oferece e não pode ser baixado.',
       },

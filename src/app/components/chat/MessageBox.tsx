@@ -1,4 +1,4 @@
-import { Button, DropdownMenu } from '@getloopscale/ui'
+import { Button, DropdownMenu, Textarea } from '@getloopscale/ui'
 import { ArrowUp, ListChecks, Plus, Square, TriangleAlert, FilePlus2 } from 'lucide-react'
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
 
@@ -70,7 +70,7 @@ export function MessageBox({
       }}
       className="rounded-xl border border-border bg-card focus-within:border-foreground/40"
     >
-      <textarea
+      <Textarea
         ref={box}
         rows={1}
         value={value}
@@ -80,7 +80,7 @@ export function MessageBox({
         onKeyDown={enterSends(() => {
           if (canSend) onSubmit(value)
         })}
-        className="block min-h-6 w-full resize-none bg-transparent px-3 pt-2.5 pb-1 text-sm leading-6 text-foreground outline-none [scrollbar-width:thin] placeholder:text-muted-foreground"
+        className="min-h-10 resize-none border-0 bg-transparent focus-visible:ring-0 focus-visible:ring-offset-0"
       />
       <div className="flex items-center gap-1 px-2 pb-2">
         {starts.length > 0 ? (

@@ -3,9 +3,9 @@ import { createContext, useContext, useMemo, useState, type ReactNode } from 're
 import type { GuideId } from '../../shared/guides'
 import type { ChatModel } from '../../shared/panel'
 
-const OPEN_KEY = 'aifactory.guide.open'
-const SEEN_KEY = 'aifactory.guide.seen'
-const MODEL_KEY = 'aifactory.guide.model'
+const OPEN_KEY = 'loopfactory.guide.open'
+const SEEN_KEY = 'loopfactory.guide.seen'
+const MODEL_KEY = 'loopfactory.guide.model'
 
 export type GuideState = {
   open: boolean

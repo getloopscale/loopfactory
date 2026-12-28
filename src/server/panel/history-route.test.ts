@@ -29,7 +29,7 @@ describe('GET /api/panel/history', () => {
   })
 
   it('reads only its own fields', () => {
-    const parsed = historyQuery.parse({ q: 'ab', session_id: 'task:1', limit: '9999', page: '2' })
+    const parsed = historyQuery.parse({ q: 'ab', sessionId: 'task:1', limit: '9999', page: '2' })
     expect(parsed).toEqual({ q: 'ab', page: 2 })
   })
 })
@@ -47,8 +47,8 @@ describe('GET /api/panel/history against a stand-in for Looptrace', () => {
     })
     await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
     vi.stubEnv(
-      'FACTORY_TRACE_ENDPOINT',
-      `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/traces`,
+      'FACTORY_TRACE_BASE_URL',
+      `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/lens`,
     )
   })
   afterEach(async () => {
@@ -69,7 +69,7 @@ describe('GET /api/panel/history against a stand-in for Looptrace', () => {
   })
 
   it('answers 502 with a typed error, never a partial list, for an answer that does not match', async () => {
-    body = { traces: [{ trace_id: 'a', session_id: 'task:1' }, { nope: true }] }
+    body = { traces: [{ traceId: 'a', sessionId: 'task:1' }, { nope: true }] }
     const response = (await call({ q: 'needle' })) as Response
     expect(response.status).toBe(502)
     const error = (await response.json()) as HistoryError
@@ -88,10 +88,10 @@ describe('GET /api/panel/history against a stand-in for Looptrace', () => {
   })
 
   it('answers enabled: false with the endpoint unset', async () => {
-    vi.stubEnv('FACTORY_TRACE_ENDPOINT', '')
+    vi.stubEnv('FACTORY_TRACE_BASE_URL', '')
     expect(await call({ q: 'needle' })).toEqual({
       enabled: false,
-      variable: 'FACTORY_TRACE_ENDPOINT',
+      variable: 'FACTORY_TRACE_BASE_URL',
     })
     expect(received).toEqual([])
   })

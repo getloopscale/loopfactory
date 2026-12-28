@@ -3,7 +3,7 @@
 import type { ListedSandbox, SandboxOwner } from './sandbox'
 
 /** Marks a sandbox as the factory's. A sandbox without it belongs to someone else, and is never stopped. */
-export const FACTORY_APP = 'aifactory'
+export const FACTORY_APP = 'loopfactory'
 
 /** How long a sandbox with no metadata at all may live before it is taken for nobody's: it may be one still being made. */
 export const SANDBOX_GRACE_MS = 10 * 60_000

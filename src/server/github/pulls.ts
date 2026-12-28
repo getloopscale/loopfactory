@@ -375,6 +375,11 @@ export type GithubApi = {
   mergeQueue(repo: string, token: string, branch: string): Promise<MergeQueue | undefined>
   readPullRequest(repo: string, token: string, number: number): Promise<PullRequestDetail>
   /**
+   * Whether the pull request is in its base's merge queue (GraphQL `isInMergeQueue`). A push to its branch takes
+   * it out of the queue, throwing away its place and the merge group's checks. Throws when GitHub does not say.
+   */
+  pullRequestInMergeQueue(repo: string, token: string, number: number): Promise<boolean>
+  /**
    * Posts one review on a pull request, pinned to the commit `sha` it read, and returns its id. The event is
    * always `COMMENT`: the factory never approves in GitHub's sense and never blocks a merge by requesting changes.
    */
@@ -479,10 +484,14 @@ export type GithubApi = {
  * name it, with ` (#<number>)` after it and no body.
  */
 export type PullRequestMerge =
-  { readonly method: 'merge' } | { readonly method: 'squash'; readonly title: string }
+  | { readonly method: 'merge' }
+  | { readonly method: 'squash'; readonly title: string }
+  /** Each commit lands on the base with its own author, as a repository that keeps the merge wants (#1611). */
+  | { readonly method: 'rebase' }
 
 function mergeFields(number: number, merge: PullRequestMerge): Record<string, string> {
   if (merge.method === 'merge') return { merge_method: 'merge' }
+  if (merge.method === 'rebase') return { merge_method: 'rebase' }
   return { merge_method: 'squash', commit_title: `${merge.title} (#${number})`, commit_message: '' }
 }
 
@@ -1396,6 +1405,23 @@ export function createGithubApi(
             }
           : {}),
       }
+    },
+
+    // GraphQL only: the REST API does not say whether a pull request is in a merge queue.
+    async pullRequestInMergeQueue(repo, token, number) {
+      const answer = await onPullRequest<{ node?: { isInMergeQueue?: boolean } | null }>(
+        repo,
+        token,
+        number,
+        'query($id: ID!) { node(id: $id) { ... on PullRequest { isInMergeQueue } } }',
+      )
+      const queued = answer.data?.node?.isInMergeQueue
+      if (answer.why || typeof queued !== 'boolean') {
+        throw new Error(
+          `GitHub did not say whether ${repo}#${number} is in the merge queue: ${answer.why ?? 'no answer'}`,
+        )
+      }
+      return queued
     },
 
     async enableAutoMerge(repo, token, number, sha) {

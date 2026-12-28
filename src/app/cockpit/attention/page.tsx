@@ -2,6 +2,7 @@ import { Badge } from '@getloopscale/ui'
 import { Hourglass, Siren, UserRound, Wrench } from 'lucide-react'
 import { useMemo } from 'react'
 import { Link } from 'react-router'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import type { CoordinatorActionView, InboxItem, TaskCard } from '../../../shared/panel'
 import { AgentLine } from '../../components/cockpit/CockpitCard'
@@ -78,7 +79,7 @@ export default function FloorAttentionPage() {
     if (task.waitingOnBase)
       return t.cockpit.waitingOnBase(task.waitingOnBase.branch, task.waitingOnBase.checks.length)
     if (task.retryable && task.retryAt)
-      return `${t.cockpit.retry[task.retryable]} · ${runsAgain(task.retryAt, Date.now(), t.time)}`
+      return `${t.cockpit.retry[task.retryable]}, ${runsAgain(task.retryAt, Date.now(), t.time)}`
     if (task.returned) return t.cockpit.returned[task.returned.reason]
     return lastAction.get(task.id)?.reason ?? t.cockpit.handledNoReason
   }
@@ -122,14 +123,17 @@ export default function FloorAttentionPage() {
                   title={
                     <>
                       {t.inbox[kind]}
-                      <span className="font-normal text-muted-foreground"> · {task.title}</span>
+                      <span className="ml-2 font-normal text-muted-foreground">{task.title}</span>
                     </>
                   }
                   meta={
-                    <>
-                      <ItemId item={task} /> {shortRepository(task.repository)} ·{' '}
-                      {ago(at, Date.now(), t.time)}
-                    </>
+                    <MetaLine
+                      items={[
+                        <ItemId key="id" item={task} />,
+                        shortRepository(task.repository),
+                        ago(at, Date.now(), t.time),
+                      ]}
+                    />
                   }
                   detail={
                     <>
@@ -225,11 +229,14 @@ export default function FloorAttentionPage() {
                     }
                     title={task.title}
                     meta={
-                      <>
-                        <ItemId item={task} /> {shortRepository(task.repository)}
-                        {action ? ` · ${action.action}` : ''} ·{' '}
-                        {ago(task.updatedAt, Date.now(), t.time)}
-                      </>
+                      <MetaLine
+                        items={[
+                          <ItemId key="id" item={task} />,
+                          shortRepository(task.repository),
+                          action?.action,
+                          ago(task.updatedAt, Date.now(), t.time),
+                        ]}
+                      />
                     }
                     detail={<span className="line-clamp-3">{why(task)}</span>}
                     trail={

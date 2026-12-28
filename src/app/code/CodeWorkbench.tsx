@@ -1,4 +1,6 @@
-import { Alert, Button } from '@getloopscale/ui'
+import { NativeSelect } from 'loopzero-ui/native-select'
+import { Checkbox } from 'loopzero-ui/checkbox'
+import { Alert, Button, Input, Textarea } from '@getloopscale/ui'
 import {
   ArrowLeft,
   ArrowUp,
@@ -77,6 +79,10 @@ const STATE_TONE: Record<SessionView['state'], Tone> = {
 const BLOCK =
   'flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card'
 
+/** The pill around a select has the border and the focus of both. */
+const IN_PILL =
+  '[&_select]:h-7 [&_select]:border-0 [&_select]:bg-transparent [&_select]:pl-1 [&_select]:text-xs [&_select]:focus-visible:ring-0 [&_select]:focus-visible:ring-offset-0'
+
 /** A choice under the first message: an icon and a small control, in one pill. */
 function Chip({ icon: Icon, children }: { icon: typeof Bot; children: ReactNode }) {
   return (
@@ -86,9 +92,6 @@ function Chip({ icon: Icon, children }: { icon: typeof Bot; children: ReactNode 
     </label>
   )
 }
-
-const CONTROL =
-  'h-full min-w-0 cursor-pointer rounded-md bg-transparent pr-1.5 text-xs text-foreground outline-none'
 
 /** Where a session starts: the first message, and under it where the agent works, which one, and how. */
 function StartForm({ harnesses }: { harnesses: string[] }) {
@@ -173,7 +176,7 @@ function StartForm({ harnesses }: { harnesses: string[] }) {
           {t.code.heroAbout}
         </p>
         <div className="mt-6 rounded-xl border border-border bg-card focus-within:border-foreground/40">
-          <textarea
+          <Textarea
             ref={box}
             rows={3}
             autoFocus
@@ -182,11 +185,11 @@ function StartForm({ harnesses }: { harnesses: string[] }) {
             onChange={(e) => setMessage(e.target.value)}
             onKeyDown={enterSends(() => void submit())}
             placeholder={t.code.messagePlaceholder}
-            className="block min-h-20 w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-sm leading-6 text-foreground outline-none [scrollbar-width:thin] placeholder:text-muted-foreground"
+            className="min-h-20 resize-none border-0 bg-transparent focus-visible:ring-0 focus-visible:ring-offset-0"
           />
           <div className="flex flex-wrap items-center gap-1.5 px-2 pb-2">
             <Chip icon={FolderGit2}>
-              <select
+              <NativeSelect
                 aria-label={t.code.repository}
                 title={t.code.repository}
                 value={chosen}
@@ -195,53 +198,53 @@ function StartForm({ harnesses }: { harnesses: string[] }) {
                   setRepository(e.target.value)
                   setBranch(undefined)
                 }}
-                className={`${CONTROL} max-w-52`}
+                className={`max-w-52 w-auto ${IN_PILL}`}
               >
                 {enabled.map((r) => (
                   <option key={r.fullName}>{r.fullName}</option>
                 ))}
-              </select>
+              </NativeSelect>
             </Chip>
             <Chip icon={GitBranch}>
-              <input
+              <Input
                 aria-label={t.code.baseBranch}
                 title={t.code.baseBranch}
                 value={base}
                 disabled={created !== undefined}
                 onChange={(e) => setBranch(e.target.value)}
-                size={Math.max(6, base.length)}
-                className={`${CONTROL} cursor-text font-mono`}
+                style={{ width: `${Math.max(6, base.length) + 2}ch` }}
+                className="h-7 w-auto border-0 bg-transparent px-1 py-0 font-mono text-xs focus-visible:ring-0 focus-visible:ring-offset-0"
               />
             </Chip>
             <Chip icon={Bot}>
-              <select
+              <NativeSelect
                 aria-label={t.code.agent}
                 title={t.code.agent}
                 value={harness}
                 disabled={created !== undefined}
                 onChange={(e) => setAgent(e.target.value)}
-                className={CONTROL}
+                className={`w-auto ${IN_PILL}`}
               >
                 {harnesses.map((name) => (
                   <option key={name}>{name}</option>
                 ))}
-              </select>
+              </NativeSelect>
             </Chip>
             <Chip icon={SlidersHorizontal}>
-              <select
+              <NativeSelect
                 aria-label={t.code.mode}
                 title={t.code.mode}
                 value={mode}
                 disabled={created !== undefined}
                 onChange={(e) => setMode(e.target.value as CodeMode)}
-                className={CONTROL}
+                className={`w-auto ${IN_PILL}`}
               >
                 {CODE_MODES.map((name) => (
                   <option key={name} value={name}>
                     {t.code.modes[name]}
                   </option>
                 ))}
-              </select>
+              </NativeSelect>
             </Chip>
             <Button
               size="sm"
@@ -316,25 +319,22 @@ function SessionList({
         </Link>
       </div>
       {sessions.length > 5 ? (
-        <label className="mx-3 mt-2 flex h-8 items-center gap-1.5 rounded-md border border-border px-2 text-muted-foreground focus-within:border-foreground/40">
-          <Search aria-hidden className="size-3.5 shrink-0" />
-          <input
+        <label className="relative mx-3 mt-2 block text-muted-foreground">
+          <Search aria-hidden className="absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2" />
+          <Input
             type="search"
             aria-label={t.code.filter}
             placeholder={t.code.filter}
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
-            className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
+            size="sm"
+            className="pl-8"
           />
         </label>
       ) : null}
       {anyEnded ? (
         <label className="mx-3 mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
-          <input
-            type="checkbox"
-            checked={hideEnded}
-            onChange={(e) => setHideEnded(e.target.checked)}
-          />
+          <Checkbox checked={hideEnded} onCheckedChange={(on) => setHideEnded(on === true)} />
           {t.code.hideEnded}
         </label>
       ) : null}
@@ -357,11 +357,10 @@ function SessionList({
                 />
                 <span className="min-w-0 flex-1">
                   <span className="line-clamp-2 text-[13px] font-medium leading-5">{s.title}</span>
-                  <span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                  <span className="mt-0.5 flex items-center gap-3 text-[11px] text-muted-foreground">
                     <span className="min-w-0 truncate font-mono">
                       {s.repository.slice(s.repository.indexOf('/') + 1)}
                     </span>
-                    <span aria-hidden>·</span>
                     <span className="shrink-0">{ago(s.updatedAt, Date.now(), t.time)}</span>
                   </span>
                 </span>
@@ -1078,15 +1077,17 @@ function Editor({
                 <Icon aria-hidden className="size-3.5 shrink-0" />
                 {name}
               </button>
-              <button
+              <Button
+                variant="ghost"
+                size="icon"
                 type="button"
                 aria-label={e.close(label)}
                 title={e.close(label)}
                 onClick={() => onClose(key)}
-                className={`flex size-5 items-center justify-center rounded hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring ${key === active ? '' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'}`}
+                className={`size-5 rounded [&_svg]:size-3 ${key === active ? '' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'}`}
               >
                 <X aria-hidden className="size-3" />
-              </button>
+              </Button>
             </div>
           )
         })}
@@ -1295,7 +1296,7 @@ function IdeSession({ id, sessions }: { id: string; sessions: SessionView[] }) {
             <span className="font-sans">{t.code.modes[session.mode]}</span>
             <span className="flex items-center gap-1">
               <Bot aria-hidden className="size-3 shrink-0" />
-              {[session.harness, session.model].filter(Boolean).join(' · ')}
+              {[session.harness, session.model].filter(Boolean).join(', ')}
             </span>
           </>
         ) : null

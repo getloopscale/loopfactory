@@ -1,3 +1,4 @@
+import { Input } from '@getloopscale/ui'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 
@@ -212,13 +213,12 @@ export function CodeFiles({
   return (
     <div>
       <div className="px-3 py-2">
-        <input
+        <Input
           type="search"
           aria-label={f.filter}
           placeholder={f.filter}
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
-          className="h-8 w-full rounded-lg border border-border bg-card px-2 text-sm text-foreground"
         />
       </div>
       {error ? (

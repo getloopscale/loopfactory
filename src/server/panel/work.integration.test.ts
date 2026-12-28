@@ -327,7 +327,7 @@ describe('the repositories page', () => {
     await saveRepository(deps(), 'paulo/app', { fixes: ['  pnpm prettier --write .  '] })
     const [row] = await getDb().select().from(repository)
     expect(row.fixes).toEqual(['pnpm prettier --write .'])
-    for (const fixes of [[''], ['a\nb'], ['x'.repeat(501)], Array(9).fill('x')]) {
+    for (const fixes of [[''], ['a\nb'], ['x'.repeat(2001)], Array(9).fill('x')]) {
       await expect(saveRepository(deps(), 'paulo/app', { fixes })).rejects.toThrow()
     }
   })
@@ -796,7 +796,7 @@ describe('a job from the panel', () => {
       labels: ['factory', 'harness:codex'],
     })
     expect(world.created[0].issue.body).toContain('Write it.')
-    expect(world.created[0].issue.body).toContain('Opened from the aifactory panel')
+    expect(world.created[0].issue.body).toContain('Opened from the loopfactory panel')
     expect(world.tokens.at(-1)).toBe('Paulo/App')
   })
 
@@ -978,7 +978,7 @@ describe('plans', () => {
       ['Item 2', ['factory'], 7],
     ])
     expect(world.created[0].issue.body).toContain(`Planned (plan ${id})`)
-    expect(world.created[0].issue.body).toMatch(/<!-- aifactory:request:plan:\d+:\d+ -->$/)
+    expect(world.created[0].issue.body).toMatch(/<!-- loopfactory:request:plan:\d+:\d+ -->$/)
     const after = (await getPlan(getDb(), id))!
     expect(after.status).toBe('created')
     expect(after.milestoneNumber).toBe(7)

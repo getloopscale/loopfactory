@@ -105,7 +105,7 @@ describe('the newest decision', () => {
     expect(all['release-check']?.lastDecision).toEqual({
       table: 'release_check_round',
       at: '2026-12-01T10:00:00.000Z',
-      summary: 'v1.2.0 · trial · passed · o/f',
+      summary: 'v1.2.0, trial, passed, o/f',
     })
     expect(all.coordinate?.lastDecision).toBeNull()
   })
@@ -120,11 +120,11 @@ describe('the newest decision', () => {
         reason: 'red',
         at,
       }),
-    ).toMatchObject({ summary: 'send_back · checks_red · applied · task 4', reason: 'red' })
+    ).toMatchObject({ summary: 'send_back, checks_red, applied, task 4', reason: 'red' })
     expect(
       DECISION_OF.scheduler_decision({ kind: 'order', mode: 'auto', taskId: 9, createdAt: at })
         .summary,
-    ).toBe('order · auto · task 9')
+    ).toBe('order, auto, task 9')
     expect(
       DECISION_OF.improver_decision({
         outcome: 'skipped',
@@ -134,7 +134,7 @@ describe('the newest decision', () => {
         reason: 'busy',
         createdAt: at,
       }),
-    ).toMatchObject({ summary: 'skipped · trial · o/r · missing_test', reason: 'busy' })
+    ).toMatchObject({ summary: 'skipped, trial, o/r, missing_test', reason: 'busy' })
     expect(
       DECISION_OF.knowledge_curation({
         action: 'merge',
@@ -143,7 +143,7 @@ describe('the newest decision', () => {
         repository: 'o/r',
         createdAt: at,
       }).summary,
-    ).toBe('merge · auto · pending · o/r')
+    ).toBe('merge, auto, pending, o/r')
     expect(
       DECISION_OF.scorer_verdict({
         scorer: 'verbosity',
@@ -152,7 +152,7 @@ describe('the newest decision', () => {
         outcome: 'error',
         createdAt: at,
       }).summary,
-    ).toBe('verbosity · builder · error')
+    ).toBe('verbosity, builder, error')
   })
 })
 
