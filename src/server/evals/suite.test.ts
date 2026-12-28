@@ -580,6 +580,27 @@ describe('fromTestStart', () => {
   })
 })
 
+describe('checkBeforeDeploy with held-out cases (#1658)', () => {
+  it('refuses a change that passes the quick set and falls on the held-out cases', async () => {
+    const checked = await checkBeforeDeploy({
+      quickIds: ['a', 'b', 'c', 'd'],
+      baseline,
+      changedPaths: ['src/server/agents/chat.ts'],
+      setup: baseline.setup,
+      runQuick: async () => ({
+        results: baseline.results,
+        skipped: [],
+        heldOut: { seed: 'feed', ids: ['x', 'y'], results: [result('x', 0.5, 0, false), result('y', 0.5, 0, false)] },
+      }),
+    })
+    expect(checked.ok).toBe(false)
+    expect(checked.reasons).toEqual([
+      "the held-out cases (seed feed: x, y) passed 0%, against the baseline's 100% on the fixed cases",
+    ])
+    expect(checked.heldOut).toMatchObject({ seed: 'feed', ids: ['x', 'y'], referencePassRate: 1 })
+  })
+})
+
 describe('checkBeforeDeploy with the quick set named', () => {
   const run = (quickIds: string[], results: CaseResult[]) =>
     checkBeforeDeploy({
@@ -747,6 +768,18 @@ describe('checkWithRecord', () => {
     expect(checked).toMatchObject({ ran: true, ok: true, recorded: true })
     expect([log.quick, log.judge]).toEqual([1, 1])
     expect(log.records).toMatchObject([{ fingerprint: 'print-one', quickCases: 1, judgeCases: 2 }])
+  })
+
+  it('records the held-out seed and ids on the pass', async () => {
+    const { log, input } = harness({
+      runQuick: async () => ({
+        results: baseline.results as CaseResult[],
+        skipped: [] as string[],
+        heldOut: { seed: 'feed', ids: ['x', 'y'], results: [result('x', 0.5), result('y', 0.5)] },
+      }),
+    })
+    expect(await run(input)).toMatchObject({ ok: true, recorded: true })
+    expect(log.records).toMatchObject([{ heldOut: { seed: 'feed', ids: ['x', 'y'] } }])
   })
 
   it('fails and records nothing when a judge case fails', async () => {
