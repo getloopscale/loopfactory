@@ -661,9 +661,13 @@ reads that file, not a convention.
   is committed or pushed. The websocket (`ws/panel/terminal.ts`) refuses a caller who is not the owner or whose
   `Origin` is not the panel's.
 - **A finished agent pass is exported to Looptrace by the `export-trace` job, never by the run.** `recordPass`
-  (`trace/record.ts`) stores the `agent_run` row and, only when `FACTORY_TRACE_ENDPOINT` is set, queues the job under
+  (`trace/record.ts`) stores the `agent_run` row and, only when `FACTORY_TRACE_BASE_URL` is set, queues the job under
   `trace-<run id>`; `trace/spans.ts` turns the stored, redacted steps into OTLP JSON with ids derived from the run and
   `seq`, and only the job calls `trace/export.ts` (`factory/` never imports it). Looptrace is never reachable through the tunnel: the spans hold private code.
+  The factory reaches LoopTrace only as a customer of the LoopScale Console (`trace/contract.ts`): one base that ends
+  in `/v1/lens`, refused at startup otherwise, a console key as a bearer token, and every call is an entry of
+  `TRACE_ROUTES`, which `looptrace-openapi.test.ts` checks against a recorded copy of LoopTrace's `openapi.json`
+  (`src/test/recorded/`). A new call is a new entry there, and a newer LoopTrace is a newly recorded document.
   Looptrace never replaces a span it has seen, so a task's outcome reaches it as one new span per pass on the pass's
   trace (`trace/outcome.ts`, `eval.outcome.label/score/explanation`): the `self-improve` cron reads the outcomes
   that settled (`settleOutcomes` in `trace/outcome-store.ts`) and claims each pass and outcome in `trace_outcome`,

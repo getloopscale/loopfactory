@@ -31,7 +31,7 @@ beforeEach(async () => {
   })
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
   env = {
-    FACTORY_TRACE_ENDPOINT: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/traces`,
+    FACTORY_TRACE_BASE_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/lens`,
   }
 })
 afterEach(() => new Promise((ok) => server.close(ok)))
