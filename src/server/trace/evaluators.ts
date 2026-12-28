@@ -1,6 +1,6 @@
 /**
  * The judges' side of LoopTrace (#1670): one evaluator per scorer, which holds the verdicts the factory sends as
- * `eval.<scorer>.label`, and its calibration against the outcome of each pass. Reached only through the console
+ * `eval.<scorer>.label`, and its calibration against the scorer's own truth on each pass (`truth.ts`). Reached only through the console
  * contract (`contract.ts`). LoopTrace calibrates an evaluator by id, so each scorer gets one, a `rule` evaluator that
  * is off and never runs on its own: LoopTrace's evaluators are `rule` or `llm_judge`, and only an `llm_judge` calls
  * a model. Creating it is idempotent, since LoopTrace upserts an evaluator by name.

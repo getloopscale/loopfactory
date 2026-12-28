@@ -1,6 +1,6 @@
 import type { LoopTraceStatus } from '../../shared/panel'
 import type { CalibrationAsk } from '../trace/evaluators'
-import { OUTCOME_LABELS, type OutcomeLabel } from '../trace/outcome'
+import { truthEvaluationOf } from '../trace/truth'
 
 import { CALIBRATION_MIN_LABELS, type CalibrationStatus } from './calibration'
 import { CANDIDATE_DAYS } from './calibration-store'
@@ -8,8 +8,10 @@ import { failed, type Scorer } from './scorers'
 
 /**
  * A judge's calibration in LoopTrace (#1670): its verdicts on the passes, sent as `eval.<scorer>.label`, against
- * what became of each pass, sent as `eval.outcome.label` (#1663), with no person labelling. Pure: it reads and
- * writes nothing; `looptrace-store.ts` asks LoopTrace and keeps the answer.
+ * the scorer's own truth on each pass, sent as `eval.truth_<scorer>.label` (#1706): the outcome label the factory
+ * recorded for that pass and scorer (#1659), the same one its own calibration reads, with no person labelling. The
+ * task's fate (`eval.outcome.*`) is no judge's truth: a pass whose task was sent back may still have been efficient.
+ * Pure: it reads and writes nothing; `looptrace-store.ts` asks LoopTrace and keeps the answer.
  */
 
 /**
@@ -27,7 +29,7 @@ export const KAPPA_MIN = 0.4
  */
 export const ABSTENTION_MAX = 0.1
 
-/** The fewest pairs of a verdict and an outcome a calibration needs: as many as a factory calibration needs labels. */
+/** The fewest pairs of a verdict and a truth a calibration needs: as many as a factory calibration needs labels. */
 export const MIN_PAIRS = CALIBRATION_MIN_LABELS
 
 /**
@@ -39,21 +41,13 @@ export const ASK_EVERY_MS = 60 * 60_000
 /** How far back the verdicts a calibration reads go: as far as the outcome labels of #1659. */
 export const PERIOD_MS = CANDIDATE_DAYS * 86_400_000
 
-/** Only work released counts as good; every other outcome led to work that was not. */
-export const OUTCOME_MAPPING: { pass: OutcomeLabel[]; fail: OutcomeLabel[] } = {
-  pass: ['released'],
-  fail: OUTCOME_LABELS.filter((label) => label !== 'released'),
-}
-
-/** The ground truth: the outcome evaluation the factory sends on each pass. */
-export const GROUND_TRUTH = { source: 'span_evaluation', name: 'outcome' } as const
-
 /**
- * What a pass whose outcome changed pairs with: a pass sent back and then released carries both labels, and the
- * work it judged was sent back, so its outcome is the fail. `worst` takes a fail over a pass, the latest among
- * equals; LoopTrace's default, `single`, would leave every such pass out of the calibration.
+ * What a pass whose truth was written more than once pairs with: the newest, which is the label the factory holds
+ * now. A label changes when the outcome does (a control band moves, a revert comes) and is withdrawn when the outcome
+ * no longer says it, and each write is a newer span (`trace/truth.ts`); `worst` would keep a fail the factory has
+ * since dropped, and LoopTrace's default, `single`, would leave every such pass out.
  */
-export const TRUTH_RESOLUTION = 'worst' satisfies CalibrationAsk['truthResolution']
+export const TRUTH_RESOLUTION = 'latest' satisfies CalibrationAsk['truthResolution']
 
 /** A scorer's judged labels, split into pass and fail. The one that says the judge could not tell is sent as `abstain`. */
 export function judgeLabelsOf(scorer: Scorer): { pass: string[]; fail: string[] } {
@@ -75,13 +69,17 @@ export function calibrationPeriod(now: Date, otherJudgeLastAt: Date | undefined)
   return { from: new Date(Math.max(floor, after)), to: now }
 }
 
-/** The calibration the factory asks LoopTrace for: a scorer's verdicts against the outcome of each pass. */
+/**
+ * The calibration the factory asks LoopTrace for: a scorer's verdicts against its own truth on each pass, read with
+ * the scorer's own pass and fail. A scorer the outcome labels nothing for (`verbosity`, `rework`) has no truth span,
+ * so LoopTrace pairs nothing and its answer is `insufficient`.
+ */
 export function calibrationAsk(scorer: Scorer, period: { from: Date; to: Date }): CalibrationAsk {
   return {
     from: period.from.toISOString(),
     to: period.to.toISOString(),
-    groundTruth: { ...GROUND_TRUTH },
-    mapping: { pass: [...OUTCOME_MAPPING.pass], fail: [...OUTCOME_MAPPING.fail] },
+    groundTruth: { source: 'span_evaluation', name: truthEvaluationOf(scorer.key) },
+    mapping: judgeLabelsOf(scorer),
     judgeLabels: judgeLabelsOf(scorer),
     truthResolution: TRUTH_RESOLUTION,
   }

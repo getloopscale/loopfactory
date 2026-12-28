@@ -457,8 +457,13 @@ reads that file, not a convention.
   the pass's trace with `eval.<scorer>.label`, `abstain` for the label that could not tell (`trace/verdict.ts`). Each
   hour `askLoopTrace` (`scoring/looptrace-store.ts`) puts back one evaluator per scorer in LoopTrace, a `rule` that is
   off and never runs on its own (`evaluatorBody` in `trace/evaluators.ts`; LoopTrace upserts it by name), and asks for
-  its calibration against `eval.outcome.label` (`released` is pass, every other outcome fail), from after the last
-  pass another judge gave a verdict on (`calibrationPeriod`), since the evaluator is not tied to a model or a prompt.
+  its calibration against the scorer's own truth, `eval.truth_<scorer>.label` read with the scorer's own pass and
+  fail labels, never the task's `eval.outcome` (#1706): every write or removal of an outcome label in
+  `recordOutcomeLabels` queues, in its transaction, an `export-trace` with `truth` that sends one new span on the
+  pass's trace with the label, or `unsettled` for one removed (`trace/truth.ts`, `truth-store.ts`), timed and keyed by
+  when it was written, and the calibration pairs the newest (`TRUTH_RESOLUTION`, `latest`), which is the label the
+  factory holds; a scorer with no outcome labels (`verbosity`, `rework`) gets no truth and is `insufficient` there. The
+  period starts after the last pass another judge gave a verdict on (`calibrationPeriod`), since the evaluator is not tied to a model or a prompt.
   Every request is a `scorer_looptrace_calibration` row: `answered`, `refused` (the evaluator is not the factory's)
   or `unreached` with why. `looptrace-calibration.ts` is pure: `loopTraceStatus` holds an answer to `MIN_PAIRS`, the
   owner's `falsePassMax`, `KAPPA_MIN` and `ABSTENTION_MAX`, and `trustedWith` never loosens: when LoopTrace answered
