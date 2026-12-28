@@ -70,11 +70,10 @@ describe('patchProblem', () => {
     }
   })
 
-  it('wants one line of at most 2000 characters for each command, and distinct names', () => {
+  it('wants one line of at most 500 characters for each command, and distinct names', () => {
     const command = (c: string) => problem({ checks: [{ name: 'a', command: c }] })
-    // A go test that names the 21 tests it skips takes about 1,200 characters (#1646).
-    expect(command('x'.repeat(2000))).toBeUndefined()
-    expect(command('x'.repeat(2001))).toMatch(/at most 2000/)
+    expect(command('x'.repeat(500))).toBeUndefined()
+    expect(command('x'.repeat(501))).toMatch(/at most 500/)
     expect(command('   ')).toMatch(/one line/)
     expect(command('a\nb')).toMatch(/one line/)
     expect(
@@ -87,15 +86,15 @@ describe('patchProblem', () => {
     ).toBe('two checks are named "a"')
   })
 
-  it('takes fixes with the limits of checks: eight at most, each one line of at most 2000 characters', () => {
+  it('takes fixes with the limits of checks: eight at most, each one line of at most 500 characters', () => {
     const fixes = (n: number) => Array.from({ length: n }, () => 'pnpm prettier --write .')
     expect(problem({ fixes: [] })).toBeUndefined()
     expect(problem({ fixes: fixes(8) })).toBeUndefined()
     expect(problem({ fixes: fixes(9) })).toBe('at most 8 fixes')
-    expect(problem({ fixes: [`  ${'x'.repeat(2000)}  `] })).toBeUndefined()
-    for (const bad of ['x'.repeat(2001), '   ', 'a\nb']) {
+    expect(problem({ fixes: [`  ${'x'.repeat(500)}  `] })).toBeUndefined()
+    for (const bad of ['x'.repeat(501), '   ', 'a\nb']) {
       expect(problem({ fixes: ['ok', bad] }), bad).toBe(
-        'each fix must be one line of at most 2000 characters',
+        'each fix must be one line of at most 500 characters',
       )
     }
   })

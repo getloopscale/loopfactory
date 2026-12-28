@@ -400,7 +400,7 @@ async function answersOf(db: Database, q: typeof question.$inferSelect): Promise
 export async function takeBoardAnswer(
   inTransaction: PollDeps['inTransaction'],
   q: typeof question.$inferSelect,
-  answer: Pick<AnswerReply, 'text' | 'by' | 'verifiedOwner' | 'requestChanges' | 'waives'>,
+  answer: Pick<AnswerReply, 'text' | 'by' | 'verifiedOwner' | 'requestChanges'>,
   now: Date,
   ttlMs: number,
   record: (tx: Database) => Promise<void>,

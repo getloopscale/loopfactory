@@ -146,9 +146,6 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- A check or fix command may be up to 2000 characters, up from 500, so a `go test` that names the tests it skips fits in one check (#1646)
-- `pnpm evals:check` gives the copy of the database time in proportion to its size (five minutes, or 2 MB/s when that is longer), so a 2.2 GB database no longer times out the dump before anything is measured (#1645)
-- The `go` sandbox image carries `helmfile` 1.8.7, `promtool` 2.55.1, helm-unittest 1.3.0 (as `untt`) and PyYAML, each archive checked against the SHA-256 getloopscale/loop-runtime pins, so a check can run its chart tests (#1644)
 - An envtest control plane starts in a sandbox of the go image: its kube-apiserver advertises 127.0.0.1 when the caller sets no address, since the sandbox's only route is link-local (#1639)
 - The go sandbox image carries trufflehog and the envtest binaries, at the versions getloopscale/loop-runtime's CI pins and checked against their published hashes, so a Go repository whose tests scan for secrets or start an API server passes its test check (#1635)
 - In a repository that keeps its own merge, a run makes the open pull request a draft before it pushes a rework, and the merge job marks it ready at the end, so the repository's CI runs once on the head that was verified and reviewed instead of on every push (#1633)

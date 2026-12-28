@@ -834,31 +834,6 @@ describe('diffFacts on renames and quoted paths (#866)', () => {
     })
   })
 
-  it('keeps only minor guards for a deleted test file the owner waived, so nothing blocks the review (#1642)', async () => {
-    const repo = changedRepository(
-      { 'tests/preflight.sh': 'exit 0\n', 'README.md': 'r\n' },
-      (dir) => {
-        spawnSync('git', ['-C', dir, 'rm', '-q', 'tests/preflight.sh'])
-      },
-    )
-    const backend = new FakeBackend(readsHistory(repo.dir, repo.dir))
-
-    const waived = await diffFacts(backend, repo.dir, {
-      baseSha: repo.baseSha,
-      plan,
-      issue,
-      waivers: [{ path: 'tests/preflight.sh', questionId: 20 }],
-    })
-    const unwaived = await factsOf(repo)
-
-    expect(waived.guards.map((g) => [g.severity, g.file])).toEqual([
-      ['minor', 'tests/preflight.sh'],
-    ])
-    expect(unwaived.guards.map((g) => [g.severity, g.file])).toEqual([
-      ['major', 'tests/preflight.sh'],
-    ])
-  })
-
   it('does not call a test renamed to another test deleted', async () => {
     const repo = changedRepository(
       { 'src/foo.test.ts': TEST },

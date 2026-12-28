@@ -155,8 +155,6 @@ export const en = {
     closeJourneys: 'Hide what was checked',
     question: 'The question',
     answerLabel: 'Your answer',
-    waiveDeletedTest: (path: string) =>
-      `The deletion of ${path} is wanted: withdraw the review's finding for it`,
     send: 'Send answer',
     answered: 'Answer sent. The work goes on.',
     priority: 'Priority',

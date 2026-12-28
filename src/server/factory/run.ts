@@ -102,7 +102,6 @@ import {
   securityFloor,
   securitySurfacesOf,
 } from './diff-facts'
-import { guardWaivers } from './guard-waivers'
 import {
   skippedBecause,
   decideSecurity,
@@ -247,7 +246,7 @@ export type RunContext = {
    */
   startingOver?: Continuation
   /** The builder starts with readiness answers. Security also needs answers given during the build. */
-  clarifications?: (Clarification & { origin: 'readiness' | 'agent'; questionId?: number })[]
+  clarifications?: (Clarification & { origin: 'readiness' | 'agent' })[]
   /** Times the steps of `Run.open` for the `sandbox_prepared` log line; untimed when absent. */
   preparation?: Preparation
   /**
@@ -3026,7 +3025,6 @@ export class Run {
         plan: this.plan,
         issue,
         checkRuns: await this.checkRuns(),
-        waivers: guardWaivers(this.c.clarifications),
       },
     )
     this.risk = this.assess(sha, { touched, size, unplanned })
@@ -3254,7 +3252,6 @@ export class Run {
         plan: this.plan,
         issue: this.c.issue,
         checkRuns: await this.checkRuns(),
-        waivers: guardWaivers(this.c.clarifications),
       },
     )
     if (guards.some((g) => g.severity !== 'minor')) return undefined

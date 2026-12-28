@@ -9,26 +9,11 @@ import { roles } from '../../../panel/policy'
 export const POST = route()
   .policy(roles('requester', 'pm'))
   .params(z.object({ task: z.coerce.number().int().positive() }))
-  .body(
-    z.object({
-      questionId: z.number().int().positive(),
-      text: z.string().max(4_000),
-      /** Deleted test files the owner waives with this answer (#1642). */
-      waiveDeletedTests: z.array(z.string().min(1).max(500)).max(20).optional(),
-    }),
-  )
+  .body(z.object({ questionId: z.number().int().positive(), text: z.string().max(4_000) }))
   .handler(async ({ params, body, ctx }) => {
     try {
       const subject = (ctx as { subject?: RouteSubject }).subject
-      return await answerRequest(
-        businessDeps(),
-        subject,
-        params.task,
-        body.questionId,
-        body.text,
-        undefined,
-        body.waiveDeletedTests,
-      )
+      return await answerRequest(businessDeps(), subject, params.task, body.questionId, body.text)
     } catch (error) {
       return refusal(error)
     }

@@ -16,28 +16,6 @@ describe('the go image', () => {
     expect(arg('HELM_VERSION')).toBe(SANDBOX_TOOLCHAIN.helm)
     expect(arg('TRUFFLEHOG_VERSION')).toBe(SANDBOX_TOOLCHAIN.trufflehog)
     expect(arg('ENVTEST_K8S_VERSION')).toBe(SANDBOX_TOOLCHAIN.envtest)
-    expect(arg('HELMFILE_VERSION')).toBe(SANDBOX_TOOLCHAIN.helmfile)
-    expect(arg('PROMTOOL_VERSION')).toBe(SANDBOX_TOOLCHAIN.promtool)
-    expect(arg('HELM_UNITTEST_VERSION')).toBe(SANDBOX_TOOLCHAIN.helmUnittest)
-  })
-
-  it("carries what getloopscale/loop-runtime's chart tests run, each archive checked against its SHA-256", () => {
-    // Its infra/tests/charts suite renders the staging Helmfile with helmfile, evaluates the dashboards' queries and
-    // the recording rules with promtool and renders rule files with PyYAML; its CI runs the charts' helm-unittest
-    // suites too. None of their download hosts is on the allowlist, so a check can only find them in the image.
-    expect(goDockerfile).toContain('helmfile --version')
-    expect(goDockerfile).toContain('promtool --version')
-    expect(goDockerfile).toContain('untt --help')
-    expect(goDockerfile).toContain('python3-yaml')
-    expect(arg('HELMFILE_SHA256_AMD64')).toBe(
-      '33ce9d7507fb631a59361fb78878e48050932326f26b8a1e3946d774b6623bc2',
-    )
-    expect(arg('PROMTOOL_SHA256_AMD64')).toBe(
-      '19700bdd42ec31ee162e4079ebda4cd0a44432df4daa637141bdbea4b1cd8927',
-    )
-    expect(arg('HELM_UNITTEST_SHA256_AMD64')).toBe(
-      '086174ce86e866266a70d1144764a8eac7dc04b9825141df09df0900773b040a',
-    )
   })
 
   it('puts the envtest binaries where envtest looks with no KUBEBUILDER_ASSETS, checked against their SHA-512', () => {

@@ -1,4 +1,3 @@
-import type { GuardWaiver } from './guard-waivers'
 import type { Finding } from './review'
 import { issueNamesModule, moduleStem, TEST_FILE, testWeakening } from './test-weakening'
 
@@ -243,8 +242,6 @@ export function diffGuards(input: {
   headTestScript?: string
   /** `git diff -U0` of the test files, with the issue it is for: what the change took from the tests. */
   tests?: { patch: string; issue: { labels: string[]; title: string; body: string } }
-  /** The deleted test files the owner waived on this task, each with the question it came from (#1642). */
-  waivers?: GuardWaiver[]
 }): Finding[] {
   const findings: Finding[] = []
   const github = changedPaths(input.changes)
@@ -263,7 +260,7 @@ export function diffGuards(input: {
     .filter((c) => c.status === 'D' && !TEST_FILE.test(c.path))
     .map((c) => c.path)
   for (const path of deletedTests(input.changes)) {
-    findings.push(deletedTest(path, deletedModules, input.tests?.issue, input.waivers))
+    findings.push(deletedTest(path, deletedModules, input.tests?.issue))
   }
   if (input.tests) findings.push(...testWeakening(input.tests))
   return findings
@@ -288,23 +285,13 @@ function deletedTests(changes: Change[]): string[] {
 /**
  * A deleted test file is major, unless the change deletes the module of the same name and the issue names
  * that module: then the tests went with the code the issue removes, and the reviewer judges whether their
- * cases are still covered. A path the owner waived in an answer to the task's question is a minor note too
- * (#1642), so the record still shows the deletion.
+ * cases are still covered.
  */
 function deletedTest(
   path: string,
   deletedModules: string[],
   issue: { labels: string[]; title: string; body: string } | undefined,
-  waivers: GuardWaiver[] = [],
 ): Finding {
-  const waived = waivers.find((w) => w.path === path)
-  if (waived) {
-    return {
-      severity: 'minor',
-      file: path,
-      issue: `a test file was deleted, which the owner waived in answer to question ${waived.questionId}`,
-    }
-  }
   const stem = moduleStem(path)
   const module = deletedModules.find((m) => moduleStem(m) === stem)
   if (module && issue && issueNamesModule(issue, stem)) {

@@ -339,11 +339,6 @@ export type AnswerReply = {
   source: 'comment' | 'automated' | 'board'
   /** Ask for changes on this question, recorded with the owner's decision. */
   requestChanges?: true
-  /**
-   * The deleted test files the owner withdrew the guard's finding for, chosen on the board (#1642): never read from
-   * text. Only a board reply of the verified owner carries them (`guardWaivers`).
-   */
-  waives?: string[]
   commentId?: string
   authorId?: number
   association?: string

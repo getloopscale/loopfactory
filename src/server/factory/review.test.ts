@@ -589,32 +589,6 @@ describe('diffGuards', () => {
     expect(findings[0].issue).toContain('consent-state.ts')
   })
 
-  it('keeps a deleted test file the owner waived as a minor note, for that path only (#1642)', () => {
-    const findings = diffGuards({
-      ...clean,
-      changes: [
-        { status: 'D', path: 'infra/tests/livetest/dogfood/preflight.sh' },
-        { status: 'D', path: 'tests/other.test.ts' },
-      ],
-      waivers: [{ path: 'infra/tests/livetest/dogfood/preflight.sh', questionId: 20 }],
-    })
-    expect(findings.map((f) => [f.severity, f.file])).toEqual([
-      ['minor', 'infra/tests/livetest/dogfood/preflight.sh'],
-      ['major', 'tests/other.test.ts'],
-    ])
-    expect(findings[0].issue).toContain('a test file was deleted')
-    expect(findings[0].issue).toContain('question 20')
-  })
-
-  it('keeps a deleted test file major when the waiver names another path', () => {
-    const findings = diffGuards({
-      ...clean,
-      changes: [{ status: 'D', path: 'tests/y.js' }],
-      waivers: [{ path: 'tests/y.ts', questionId: 3 }],
-    })
-    expect(findings.map((f) => f.severity)).toEqual(['major'])
-  })
-
   it('keeps a deleted test file major when its module stays or the issue does not name it', () => {
     const named = {
       labels: ['factory'],
