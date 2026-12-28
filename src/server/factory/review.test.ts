@@ -589,6 +589,32 @@ describe('diffGuards', () => {
     expect(findings[0].issue).toContain('consent-state.ts')
   })
 
+  it('keeps a deleted test file the owner waived as a minor note, for that path only (#1642)', () => {
+    const findings = diffGuards({
+      ...clean,
+      changes: [
+        { status: 'D', path: 'infra/tests/livetest/dogfood/preflight.sh' },
+        { status: 'D', path: 'tests/other.test.ts' },
+      ],
+      waivers: [{ path: 'infra/tests/livetest/dogfood/preflight.sh', questionId: 20 }],
+    })
+    expect(findings.map((f) => [f.severity, f.file])).toEqual([
+      ['minor', 'infra/tests/livetest/dogfood/preflight.sh'],
+      ['major', 'tests/other.test.ts'],
+    ])
+    expect(findings[0].issue).toContain('a test file was deleted')
+    expect(findings[0].issue).toContain('question 20')
+  })
+
+  it('keeps a deleted test file major when the waiver names another path', () => {
+    const findings = diffGuards({
+      ...clean,
+      changes: [{ status: 'D', path: 'tests/y.js' }],
+      waivers: [{ path: 'tests/y.ts', questionId: 3 }],
+    })
+    expect(findings.map((f) => f.severity)).toEqual(['major'])
+  })
+
   it('keeps a deleted test file major when its module stays or the issue does not name it', () => {
     const named = {
       labels: ['factory'],
@@ -638,13 +664,44 @@ describe('diffGuards', () => {
     expect(otherModule.map((f) => f.severity)).toEqual(['major'])
   })
 
-  it('treats a new test script on a repository that had none as a change', () => {
+  it('treats a new test script in a base manifest that had none as a change', () => {
     const findings = diffGuards({
       changes: [],
       baseTestScript: undefined,
       headTestScript: 'node --test',
     })
     expect(findings).toHaveLength(1)
+    const present = diffGuards({
+      changes: [],
+      baseManifest: true,
+      baseTestScript: undefined,
+      headTestScript: 'node --test',
+    })
+    expect(present.map((f) => [f.severity, f.file])).toEqual([['blocker', 'package.json']])
+    expect(present[0].issue).toContain('from null to "node --test"')
+  })
+
+  it('does not block a test script added where the base had no package.json (#1549)', () => {
+    expect(
+      diffGuards({
+        changes: [
+          { status: 'A', path: 'package.json' },
+          { status: 'A', path: 'src/meter.test.ts' },
+        ],
+        baseManifest: false,
+        headTestScript: 'node --experimental-strip-types --test src/*.test.ts',
+      }),
+    ).toEqual([])
+  })
+
+  it('still blocks a test script that existed and changed, with a base manifest', () => {
+    const findings = diffGuards({
+      changes: [],
+      baseManifest: true,
+      baseTestScript: 'node --test',
+      headTestScript: 'true',
+    })
+    expect(findings.map((f) => [f.severity, f.file])).toEqual([['blocker', 'package.json']])
   })
 
   it('flags a deleted Python or Go test file too', () => {

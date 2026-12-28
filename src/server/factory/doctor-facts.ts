@@ -22,6 +22,7 @@ import type { DoctorTried, RecipeWhy } from '../../shared/doctor-say'
 import {
   AGENT_GUIDES,
   fileTried,
+  GO_MANIFESTS,
   LOCKFILES,
   manifestVersion,
   sandboxProviderRefused,
@@ -79,6 +80,7 @@ export type DoctorSources = {
     | 'recentCommits'
     | 'recentPullRequestHeads'
     | 'requiredChecks'
+    | 'mergeQueue'
     | 'checkReports'
     | 'branchHead'
     | 'listDirectory'
@@ -159,7 +161,7 @@ export async function readImage(
   provider: DoctorSources['sandboxes'],
   image: RepoConfig['sandboxImage'],
 ): Promise<SandboxFacts['image']> {
-  if (image !== 'browser' || !provider?.imageAvailable) return undefined
+  if (!image || image === 'default' || !provider?.imageAvailable) return undefined
   const check = provider.imageAvailable.bind(provider)
   return attempt(triedOf('image'), async () => ({
     name: image,
@@ -336,12 +338,38 @@ async function readProviderProofs(db: Database, name: string): Promise<ProviderC
   return row ?? { proofs: {}, latest: null, checks: null, proven: [], provenSha: null }
 }
 
+/** The merge queues the rulesets of the integration and pre-release branches require, each branch read once. */
+export function readMergeQueues(
+  reader: Pick<Reader, 'api' | 'name' | 'token' | 'integration'>,
+): Promise<DoctorFacts['mergeQueues']> {
+  const { api, name, token, integration } = reader
+  const branches = [...new Set([integration, PRE_RELEASE_BRANCH])]
+  return attempt(
+    triedOf('merge_queue', { repo: name, branches: branches.join(', ') }),
+    async () => {
+      const found = await Promise.all(
+        branches.map(async (branch) => ({
+          branch,
+          queue: await api.mergeQueue(name, token, branch),
+        })),
+      )
+      return {
+        integration,
+        preRelease: PRE_RELEASE_BRANCH,
+        queued: found.flatMap(({ branch, queue }) =>
+          queue ? [{ branch, mergeMethod: queue.mergeMethod }] : [],
+        ),
+      }
+    },
+  )
+}
+
 async function readRepository(reader: Reader): Promise<RepositoryFacts> {
   const { api, name, token, config, integration } = reader
   const settings = await attempt(triedOf('settings', { repo: name }), () =>
     api.repositorySettings(name, token),
   )
-  const [branches, label, required, recent, publish, recipe] = await Promise.all([
+  const [branches, label, required, mergeQueues, recent, publish, recipe] = await Promise.all([
     readBranches(reader, settings),
     attempt(triedOf('labels', { repo: name }), () =>
       Promise.all(
@@ -354,6 +382,7 @@ async function readRepository(reader: Reader): Promise<RepositoryFacts> {
     attempt(triedOf('required', { repo: name, integration }), () =>
       api.requiredChecks(name, token, integration),
     ),
+    readMergeQueues(reader),
     attempt(triedOf('recent', { repo: name, integration }), () => readRecent(reader)),
     after(settings, triedOf('publish', { repo: name }), (s) =>
       readPublish(reader, s.defaultBranch),
@@ -368,6 +397,7 @@ async function readRepository(reader: Reader): Promise<RepositoryFacts> {
     branches,
     label,
     required,
+    mergeQueues,
     recent,
     publish,
     recipe: mapRead(recipe, ({ recipe: read, problem, why, url }) => ({
@@ -405,12 +435,13 @@ export async function firstFile(
 /** What the code of the repository gives an agent, read on the integration branch. */
 export async function readCodebase(reader: Reader) {
   const { api, name, token, integration: ref } = reader
-  const [guide, manifest, lockfile, recipeText] = await Promise.all([
+  const [guide, manifest, lockfile, goModule, recipeText] = await Promise.all([
     firstFile(reader, AGENT_GUIDES, ref),
     attempt(fileTried(name, 'package.json', ref), () =>
       api.readFile(name, token, 'package.json', ref),
     ),
     firstFile(reader, LOCKFILES, ref),
+    firstFile(reader, GO_MANIFESTS, ref),
     attempt(fileTried(name, RECIPE_PATH, ref), () => api.readFile(name, token, RECIPE_PATH, ref)),
   ])
   const recipeChecks: Read<boolean> = !recipeText.read
@@ -422,8 +453,10 @@ export async function readCodebase(reader: Reader) {
     guide,
     manifest,
     lockfile,
+    goModule,
     recipeChecks,
     savedChecks: (reader.config.checks ?? []).length > 0,
+    image: reader.config.sandboxImage ?? 'default',
   }
 }
 
@@ -478,12 +511,15 @@ export async function collectFacts(sources: DoctorSources, name: string): Promis
       guide: token,
       manifest: token,
       lockfile: token,
+      goModule: token,
       recipeChecks: token,
       savedChecks: (config.checks ?? []).length > 0,
+      image: config.sandboxImage ?? 'default',
       settings: token,
       branches: token,
       label: token,
       required: token,
+      mergeQueues: token,
       recent: token,
       factoryChecks: token,
       publish: token,

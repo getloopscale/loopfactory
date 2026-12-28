@@ -37,7 +37,7 @@ it('shows the effective author restriction for an obsolete saved filter', () => 
       restore={vi.fn()}
     />,
   )
-  expect(screen.getByText(/Saved preference · Enabled · No eligible authors/)).toBeTruthy()
+  expect(screen.getByText(/Saved preference, Enabled, No eligible authors/)).toBeTruthy()
 })
 
 it('distinguishes verified writers from explicit answer filters in history', () => {
@@ -66,5 +66,5 @@ it('distinguishes verified writers from explicit answer filters in history', () 
       /OWNER, MEMBER, COLLABORATOR or users with verified write, maintain or admin access/,
     ),
   ).toBeTruthy()
-  expect(screen.getByText(/Saved preference · Enabled · MEMBER$/)).toBeTruthy()
+  expect(screen.getByText(/Saved preference, Enabled, MEMBER$/)).toBeTruthy()
 })

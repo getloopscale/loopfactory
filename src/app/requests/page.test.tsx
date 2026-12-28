@@ -131,6 +131,51 @@ describe('the measures of the board', () => {
     expect(screen.queryByText(en.requests.metrics.cost)).toBeNull()
   })
 
+  it('shows every figure of the requests card outside the capped top part, so none is cut off (#1585)', async () => {
+    for (const [language, copy] of [
+      ['en', en],
+      ['pt-BR', ptBR],
+    ] as const) {
+      serve({
+        role: 'pm',
+        cards: [card({ title: 'Building' })],
+        metrics: metrics({ costPerRequest: { meanUsd: 0.08, incomplete: false } }),
+      })
+      render(<Page />, language)
+      const m = copy.requests.metrics
+      const region = await screen.findByRole('region', { name: m.title })
+      expect(region.closest('[data-top]')).toBeNull()
+      const layout = region.closest('[data-layout="board"]')!
+      expect(layout).not.toBeNull()
+      for (let el = region.parentElement; el && el !== layout; el = el.parentElement) {
+        const classes = el.className.split(' ')
+        expect(classes.some((c) => c.startsWith('max-h-'))).toBe(false)
+        expect(classes).not.toContain('overflow-y-auto')
+        expect(classes).not.toContain('overflow-auto')
+      }
+      const wrapper = region.closest('[data-measures]')!
+      expect(wrapper.className.split(' ')).toContain('shrink-0')
+      expect(wrapper.parentElement).toBe(layout)
+      const columns = screen.getByTestId('request-columns').parentElement!
+      expect(columns.parentElement).toBe(layout)
+      const figures = within(region)
+      for (const label of [
+        m.requestToLive,
+        m.waiting,
+        m.withoutPerson,
+        m.sentBack,
+        m.accepted,
+        m.changes,
+        m.unreviewed,
+        m.cost,
+      ]) {
+        expect(figures.getByText(label)).toBeDefined()
+      }
+      expect(region.textContent).toContain('$0.08')
+      cleanup()
+    }
+  })
+
   it('says there is no data instead of zero', async () => {
     serve({
       role: 'pm',
@@ -542,6 +587,41 @@ describe('the business board', () => {
       text: 'The monthly one',
     })
     expect(agents.every((path) => path === '/api/agents/assist-business')).toBe(true)
+  })
+
+  it('sends the deleted test files the owner waives with the answer (#1642)', async () => {
+    const calls = serve(
+      {
+        cards: [
+          card({
+            column: 'needs_answer',
+            question: {
+              id: 20,
+              text: 'Delete preflight.sh?',
+              waivable: ['infra/tests/preflight.sh', 'tests/other.test.ts'],
+            },
+          }),
+        ],
+      },
+      { 'POST /api/requests/1/answer': { ok: true } },
+    )
+    render(<Page />)
+    expect(await screen.findByText('Delete preflight.sh?')).toBeDefined()
+    fireEvent.change(screen.getByLabelText(en.requests.answerLabel), {
+      target: { value: 'Delete it.' },
+    })
+    fireEvent.click(
+      screen.getByRole('checkbox', {
+        name: en.requests.waiveDeletedTest('infra/tests/preflight.sh'),
+      }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: en.requests.send }))
+    expect(await screen.findByText(en.requests.answered)).toBeDefined()
+    expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
+      questionId: 20,
+      text: 'Delete it.',
+      waiveDeletedTests: ['infra/tests/preflight.sh'],
+    })
   })
 
   it('creates a request, with a description that asks for acceptance criteria for a feature', async () => {

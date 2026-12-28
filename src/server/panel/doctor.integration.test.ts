@@ -131,6 +131,7 @@ describe('the doctor of a repository', () => {
       ['branches', 'ok'],
       ['label', 'ok'],
       ['auto_merge', 'ok'],
+      ['merge_queue', 'ok'],
       ['ci_silent', 'ok'],
       ['checks_parity', 'ok'],
       ['publish_mode', 'ok'],

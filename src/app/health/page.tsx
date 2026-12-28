@@ -9,6 +9,7 @@ import {
   TriangleAlert,
 } from 'lucide-react'
 import { Link } from 'react-router'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import { openRouterFinding, OPENROUTER_CREDITS } from '../../shared/panel'
 import type {
@@ -78,9 +79,13 @@ function FindingRow({ finding, onDone }: { finding: FindingView; onDone: () => v
   // A second click can arrive before the render that disables the button.
   const sending = useRef(false)
   const subject = finding.subject
-  const todo: { label: string; confirm?: string } | undefined = actionable(subject)
+  const action: { label: string; confirm?: string } | undefined = actionable(subject)
     ? t.health.actions[subject]
     : undefined
+  // A snapshot has no task to name it, so its row and its confirmation name the snapshot itself.
+  const snapshotId = subject === 'snapshot' ? finding.ref : null
+  const todo =
+    action && snapshotId ? { ...action, confirm: t.health.confirmSnapshot(snapshotId) } : action
 
   async function resolve() {
     if (sending.current || !actionable(subject)) return
@@ -103,24 +108,28 @@ function FindingRow({ finding, onDone }: { finding: FindingView; onDone: () => v
       lead={<RowIcon icon={TriangleAlert} tone="warning" />}
       title={t.health.kind[finding.subject]}
       meta={
-        <>
-          {finding.kind}
-          {finding.taskId !== null ? (
-            <>
-              {' · '}
+        <MetaLine
+          items={[
+            t.health.findingKind[finding.kind],
+            snapshotId && (
+              <span key="snapshot" className="font-mono">
+                {t.health.snapshot(snapshotId)}
+              </span>
+            ),
+            finding.taskId !== null && (
               <Link
+                key="task"
                 to={`/tasks/${finding.taskId}`}
                 className="text-foreground underline underline-offset-2"
               >
                 {finding.taskTitle ?? t.health.task(finding.taskId)}
               </Link>
-            </>
-          ) : null}
-          {' · '}
-          {t.health.since(ago(finding.firstSeenAt, Date.now(), t.time))}
-        </>
+            ),
+            t.health.since(ago(finding.firstSeenAt, Date.now(), t.time)),
+          ]}
+        />
       }
-      detail={finding.detail}
+      detail={t.health.findingDetail(finding.detail)}
       trail={
         (linked(subject) && finding.ref) || todo ? (
           <span className="flex items-center gap-3">
@@ -240,17 +249,18 @@ function SelfDeployRow({ attempt }: { attempt: SelfDeployView }) {
   return (
     <Row
       lead={<RowIcon icon={Rocket} tone={DEPLOY_TONE[attempt.outcome]} />}
-      title={`${attempt.tag || s.unknown} · ${s.outcome[attempt.outcome]}`}
+      title={`${attempt.tag || s.unknown}: ${s.outcome[attempt.outcome]}`}
       meta={
-        <>
-          {s.commits(
-            shortSha(attempt.commitBefore, s.unknown),
-            shortSha(attempt.commitTarget, s.unknown),
-          )}
-          {attempt.commitAfter ? ` · ${s.after(shortSha(attempt.commitAfter, s.unknown))}` : null}
-          {' · '}
-          {ago(attempt.at, Date.now(), t.time)}
-        </>
+        <MetaLine
+          items={[
+            s.commits(
+              shortSha(attempt.commitBefore, s.unknown),
+              shortSha(attempt.commitTarget, s.unknown),
+            ),
+            attempt.commitAfter && s.after(shortSha(attempt.commitAfter, s.unknown)),
+            ago(attempt.at, Date.now(), t.time),
+          ]}
+        />
       }
       detail={attempt.reason}
     />

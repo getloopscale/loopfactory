@@ -85,6 +85,7 @@ import { mergeTask } from './merge-task'
 import { queuedMerges, thenMerge } from '../../test/merge-job'
 import { failureCause } from '../coordinator/exceptions'
 import { runContinuation } from './run-support'
+import { NO_CHANGE } from './failure-reasons'
 import { fixedBaseNote } from './ci-wait'
 import {
   conflictNote,
@@ -656,10 +657,20 @@ class RealGit {
     return this.git('rev-parse', `refs/heads/${branch}`)
   }
 
+  /** One line per commit of `range` on the remote, in `format`. */
+  log(range: string, format: string): string[] {
+    return this.git('log', `--format=${format}`, range).split('\n').filter(Boolean)
+  }
+
   show(sha: string, path: string): string {
     return execFileSync('git', ['--git-dir', this.remote, 'show', `${sha}:${path}`], {
       encoding: 'utf8',
     })
+  }
+
+  /** The patch from `from` to `to` on the remote. */
+  diff(from: string, to: string): string {
+    return this.git('diff', from, to)
   }
 
   parentOf(sha: string): string {
@@ -1759,6 +1770,50 @@ describe('runTask', () => {
       const remote = git.remoteHead('factory/7')
       expect(remote).toMatch(/^[0-9a-f]{40}$/)
       expect(git.show(remote, 'detached.txt')).toBe('made on a detached HEAD\n')
+    } finally {
+      await git.close()
+    }
+  })
+
+  it("gives every pushed commit the repository's commit author, the App committing, with no trailer (#1551)", async () => {
+    const id = await seedTask()
+    await getDb()
+      .insert(repository)
+      .values({
+        fullName: 'paulo/app',
+        enabled: true,
+        commitAuthor: { name: 'Paulo Owner', email: 'paulo@example.com' },
+      })
+    const git = await RealGit.open()
+    try {
+      const builder: CodingHarness = {
+        name: 'f',
+        egress: agentEgress,
+        run: async (_backend, input) => {
+          // A commit the agent made by itself, under the sandbox's own identity, then work left uncommitted.
+          await writeFile(join(input.cwd, 'own.txt'), 'committed by the agent\n')
+          const agent = ['-c', 'user.name=agent', '-c', 'user.email=agent@sandbox']
+          execFileSync('git', [...agent, 'add', '-A'], { cwd: input.cwd })
+          execFileSync('git', [...agent, 'commit', '-qm', 'the agent commits'], { cwd: input.cwd })
+          await writeFile(join(input.cwd, 'left.txt'), 'left for the factory\n')
+          return { ok: true, timedOut: false, summary: 'done' }
+        },
+      }
+
+      await runTask(deps(git.sandbox, { harness: builder }), id)
+
+      const pushed = git.log(`workspace..factory/7`, '%an <%ae>|%cn <%ce>|%(trailers:only)')
+      expect(pushed.length).toBeGreaterThanOrEqual(2)
+      for (const line of pushed) {
+        expect(line).toBe(
+          'Paulo Owner <paulo@example.com>|aifactory[bot] <bot@users.noreply.github.com>|',
+        )
+      }
+      const head = git.remoteHead('factory/7')
+      expect(git.show(head, 'own.txt')).toBe('committed by the agent\n')
+      expect(git.show(head, 'left.txt')).toBe('left for the factory\n')
+      // The integration branch's own commit is untouched.
+      expect(git.log('workspace', '%H')).toEqual([git.baseHead])
     } finally {
       await git.close()
     }
@@ -4795,6 +4850,87 @@ describe('runTask continuing from a branch a person sent back', () => {
     } finally {
       await git.close()
     }
+  })
+
+  describe('in a repository that keeps the merge, whose owner rebase-merges (#1611)', () => {
+    const keepsTheMerge = () =>
+      getDb()
+        .insert(repository)
+        .values({ fullName: 'paulo/app', enabled: true, delivery: 'pull_request' })
+    let git: RealGit
+
+    afterEach(() => git?.close())
+
+    it('rebases the work onto the moved base: no merge commit, the same patch, and asks no agent', async () => {
+      await keepsTheMerge()
+      const id = await seedTask()
+      git = await RealGit.open()
+      git.divergeClean()
+      const before = git.remoteHead('factory/7')
+      const patch = git.diff(`${before}^`, before)
+      await getDb()
+        .update(task)
+        .set({ stage: 'intake', headSha: before, pullRequestUrl: PR_URL })
+        .where(eq(task.id, id))
+      branchPushed()
+      const prompts: string[] = []
+      const builder: CodingHarness = {
+        name: 'fake-agent',
+        egress: agentEgress,
+        run: async (_backend, input) => {
+          prompts.push(input.prompt)
+          return { ok: true, summary: 'Looked at it.' }
+        },
+      }
+
+      await runTask(deps(git.sandbox, { harness: builder }), id, undefined, {
+        feedback: conflictNote('workspace'),
+      })
+
+      const head = git.remoteHead('factory/7')
+      const base = git.remoteHead('workspace')
+      expect(prompts).toEqual([])
+      expect(head).not.toBe(before)
+      expect(git.log(`${base}..${head}`, '%P').every((parents) => !parents.includes(' '))).toBe(
+        true,
+      )
+      expect(git.parentOf(head)).toBe(base)
+      expect(git.diff(base, head)).toBe(patch)
+    })
+
+    it('rebases an appended changelog keeping both entries, with no merge commit', async () => {
+      await keepsTheMerge()
+      const id = await seedTask()
+      git = await RealGit.open()
+      git.divergeAppending()
+      const before = git.remoteHead('factory/7')
+      await getDb()
+        .update(task)
+        .set({ stage: 'intake', headSha: before, pullRequestUrl: PR_URL })
+        .where(eq(task.id, id))
+      branchPushed()
+      const prompts: string[] = []
+      const builder: CodingHarness = {
+        name: 'fake-agent',
+        egress: agentEgress,
+        run: async (_backend, input) => {
+          prompts.push(input.prompt)
+          return { ok: true, summary: 'Looked at it.' }
+        },
+      }
+
+      await runTask(deps(git.sandbox, { harness: builder }), id, undefined, {
+        feedback: conflictNote('workspace'),
+      })
+
+      const head = git.remoteHead('factory/7')
+      const base = git.remoteHead('workspace')
+      expect(prompts).toEqual([])
+      expect(git.parentsOf(head)).toEqual([base])
+      const pushed = git.show(head, 'CHANGELOG.md')
+      expect(pushed).toContain('- the work')
+      expect(pushed).toContain('- the base')
+    })
   })
 
   it('hands to a person work whose required checks failed when the agent finds nothing to change', async () => {
@@ -8092,8 +8228,80 @@ describe('release', () => {
     expect(await stageOf(id)).toBe('done')
   })
 
+  it('finishes the release when GitHub merged the promotion but answered a server error', async () => {
+    const id = await delivered()
+    repo().tags.add('v1.2.3')
+    const merge = githubApi.mergePullRequest.bind(githubApi)
+    githubApi.mergePullRequest = async (...args) => {
+      await merge(...args)
+      throw new Error('GitHub answered 502 merging paulo/app#13: {"message":"Server Error"}')
+    }
+
+    const result = await release(dependencies(), id, { bump: 'minor', actor: 'agent:coordinator' })
+
+    expect(result).toMatchObject({ tag: 'v1.3.0', mergeSha: 'merge0002' })
+    expect(seen.releases.at(-1)).toMatchObject({ tag: 'v1.3.0', sha: 'merge0002' })
+    expect(await stageOf(id)).toBe('released')
+  })
+
+  it('finishes a retried release that GitHub refuses as not mergeable because an earlier merge landed', async () => {
+    const id = await delivered()
+    repo().tags.add('v1.2.3')
+    const merge = githubApi.mergePullRequest.bind(githubApi)
+    githubApi.mergePullRequest = async (...args) => {
+      await merge(...args)
+      throw new Error(
+        'GitHub answered 405 merging paulo/app#13: {"message":"Pull Request is not mergeable"}',
+      )
+    }
+
+    const result = await release(dependencies(), id, { bump: 'minor', actor: 'agent:coordinator' })
+
+    expect(result).toMatchObject({ tag: 'v1.3.0', mergeSha: 'merge0002' })
+    expect(await stageOf(id)).toBe('released')
+  })
+
+  it('still refuses a release whose merge failed and left the release branch without the head', async () => {
+    const id = await delivered()
+    repo().tags.add('v1.2.3')
+    // The release branch holds nothing of what was promoted: the merge did not happen.
+    repo().holds(repo().resolve('main'), [])
+    githubApi.fail(
+      'mergePullRequest',
+      new Error('GitHub answered 502 merging paulo/app#13: {"message":"Server Error"}'),
+      { when: (number) => number === 13 },
+    )
+
+    await expect(
+      release(dependencies(), id, { bump: 'minor', actor: 'agent:coordinator' }),
+    ).rejects.toThrow(/GitHub did not merge it: GitHub answered 502/)
+
+    expect(await stageOf(id)).toBe('done')
+    expect(seen.releases.filter((r) => r.tag === 'v1.3.0')).toEqual([])
+  })
+
+  it('refuses, giving the task back, when the release branch cannot be read after a server error', async () => {
+    const id = await delivered()
+    repo().tags.add('v1.2.3')
+    githubApi.fail(
+      'mergePullRequest',
+      new Error('GitHub answered 502 merging paulo/app#13: {"message":"Server Error"}'),
+      { when: (number) => number === 13 },
+    )
+    githubApi.fail('recentCommits', new Error('GitHub answered 503 listing the commits of main'))
+
+    await expect(
+      release(dependencies(), id, { bump: 'minor', actor: 'agent:coordinator' }),
+    ).rejects.toThrow(
+      /GitHub answered 502 .*reading main to tell whether it merged failed: GitHub answered 503/s,
+    )
+
+    expect(await stageOf(id)).toBe('done')
+  })
+
   it('gives the claim of a resolved task back when GitHub does not merge the promotion', async () => {
     const id = await resolvedWork(10, 'res0001')
+    repo().holds(repo().resolve('main'), [])
     githubApi.fail('mergePullRequest', new Error('GitHub answered 405 merging'))
 
     await expect(release(dependencies(), id, { bump: 'patch', actor: 'human' })).rejects.toThrow(
@@ -8609,6 +8817,7 @@ describe('release', () => {
 
   it('gives the task back when GitHub will not merge, and says what GitHub said', async () => {
     const id = await delivered()
+    repo().holds(repo().resolve('main'), [])
     // Someone pushes to develop between the look at the pull request and the merge.
     githubApi.before('mergePullRequest', (_call, on) => void on.heads.set('develop', 'pushed0001'))
 
@@ -10773,6 +10982,8 @@ describe('runTask merging the integration branch before integrating (#227)', () 
       documents?: boolean
       /** The work holds nothing the base lacks, so the merge fast-forwards the branch to `base` (#1230). */
       fastForward?: boolean
+      /** The work has commits beyond `base` that cancel each other: the merge has the tree of `base` (#1572). */
+      netEmpty?: boolean
     } = {},
   ) {
     let merged = false
@@ -10793,6 +11004,7 @@ describe('runTask merging the integration branch before integrating (#227)', () 
             return { exitCode: 0 }
           }
           if (command.includes('merge-base --is-ancestor')) return { exitCode: 1 }
+          if (command.includes('diff --quiet')) return { exitCode: options.netEmpty ? 0 : 1 }
           if (options.fastForward && command.endsWith('rev-parse HEAD') && merged) {
             return { stdout: `${base}\n` }
           }
@@ -10878,6 +11090,34 @@ describe('runTask merging the integration branch before integrating (#227)', () 
     })
     const [row] = await getDb().select().from(task).where(eq(task.id, id))
     expect(row.stage).toBe('handoff')
+    expect(row.pullRequestUrl).toBeNull()
+  })
+
+  it('opens no pull request for approved work whose commits cancel each other, and ends it as no change (#1572)', async () => {
+    await configured()
+    const id = await seedTask()
+    const world = behind({ netEmpty: true })
+
+    const result = await runTask(deps(world.sandbox), id)
+
+    // Before #1572 the run entered merge, and merge-task opened and merged a pull request of 0 files.
+    expect(result).toMatchObject({
+      status: 'failed',
+      error: expect.stringMatching(new RegExp(`^${NO_CHANGE}: .*no net change`)),
+    })
+    expect(seen.pulls).toEqual([])
+    expect(seen.merges).toEqual([])
+    expect(await queuedMerges(id)).toEqual([])
+    const stages = await stagesOf(id)
+    expect(stages).not.toContain('merge')
+    expect(stages).not.toContain('pr')
+    expect(stages).not.toContain('done')
+    expect(world.sandbox.backend.commands.some((c) => c.includes(`diff --quiet ${base} `))).toBe(
+      true,
+    )
+    const [row] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(row.stage).toBe('failed')
+    expect(row.mergedSha).toBeNull()
     expect(row.pullRequestUrl).toBeNull()
   })
 

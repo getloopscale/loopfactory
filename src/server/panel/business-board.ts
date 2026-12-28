@@ -29,11 +29,13 @@ import {
   repository,
   requestAnswer,
   requestPriority,
+  review,
   schedulerDecision,
   stageEvent,
   task,
 } from '../db/schema'
 import { byFactory } from '../factory/issue-trust'
+import { TEST_FILE } from '../factory/test-weakening'
 import { takeBoardAnswer, type PollDeps } from '../factory/waiting'
 import type { GithubApp } from '../github/app'
 import type { Issue, ListedIssue } from '../github/issues'
@@ -320,6 +322,8 @@ export async function businessBoard(
         .orderBy(question.taskId, desc(question.id))
     : []
   const asked = new Map(newest.map((q) => [q.taskId, q]))
+  // Only the owner may waive a deleted test file (#1642), so only the owner is offered the paths.
+  const waivable = role === 'owner' ? await waivableTests(db, waiting) : new Map<number, string[]>()
 
   // Answers typed on the board whose comment on the issue is not confirmed, by task.
   const unposted = ids.length
@@ -413,6 +417,7 @@ export async function businessBoard(
                 ...(mayAnswer && q.origin === 'agent'
                   ? { automaticAnswerAt: automaticAnswerAt(q.askedAt).toISOString() }
                   : {}),
+                ...(waivable.get(card.id)?.length ? { waivable: waivable.get(card.id) } : {}),
               }
             : null,
         unpostedAnswer:
@@ -957,6 +962,60 @@ export async function readChatIssue(deps: BusinessDeps, target: IssueTarget) {
   }
 }
 
+/**
+ * The deleted test files the newest review of each task holds as a major guard finding: the paths the owner may
+ * waive with an answer (#1642).
+ */
+async function waivableTests(db: Database, taskIds: number[]): Promise<Map<number, string[]>> {
+  if (taskIds.length === 0) return new Map()
+  const rows = await db
+    .selectDistinctOn([review.taskId], { taskId: review.taskId, findings: review.findings })
+    .from(review)
+    .where(inArray(review.taskId, taskIds))
+    .orderBy(review.taskId, desc(review.id))
+  return new Map(
+    rows.map((r) => [
+      r.taskId,
+      [
+        ...new Set(
+          (Array.isArray(r.findings) ? (r.findings as unknown[]) : []).flatMap((f) => {
+            const found = f as { severity?: unknown; file?: unknown; issue?: unknown } | null
+            return found?.severity === 'major' &&
+              found.issue === 'a test file was deleted' &&
+              typeof found.file === 'string'
+              ? [found.file]
+              : []
+          }),
+        ),
+      ],
+    ]),
+  )
+}
+
+/** The most deleted test files one answer may waive. */
+const WAIVES_MAX = 20
+
+/**
+ * The deleted test files an answer waives (#1642), checked: only the owner, answering on the board and not through
+ * the chat agent, may waive, and only paths that are test files. Nothing to waive gives nothing.
+ */
+export function boardWaivers(
+  paths: string[] | undefined,
+  by: { owner: boolean; fromChat: boolean },
+): string[] | undefined {
+  if (!paths || paths.length === 0) return undefined
+  if (!by.owner || by.fromChat)
+    throw new ActionRefused('only the owner, on the board, waives a deleted test file')
+  const kept = [...new Set(paths)]
+  if (kept.length > WAIVES_MAX)
+    throw new ActionRefused(`an answer waives at most ${WAIVES_MAX} test files`)
+  for (const path of kept) {
+    if (!path || path.length > 500 || !TEST_FILE.test(path))
+      throw new ActionRefused(`${JSON.stringify(path.slice(0, 100))} is not a test file`)
+  }
+  return kept
+}
+
 /** Only the owner-only chat agents expose this action, behind their approval. */
 export async function answerChatQuestion(
   deps: BusinessDeps,
@@ -1106,6 +1165,7 @@ export async function answerRequest(
   questionId: number,
   text: string,
   approvedIssue?: { repository: string; issueNumber: number },
+  waive?: string[],
 ): Promise<{ taskId: number; questionId: number; commentId: string | null }> {
   const row = await taskFor(deps.db, subject, taskId)
   if (row.source !== 'github') throw new ActionRefused('only a GitHub issue takes an answer here')
@@ -1136,13 +1196,16 @@ export async function answerRequest(
   const reply = fromChat ? text : text.trim()
   if (!reply.trim()) throw new ActionRefused('an answer says something')
   if (reply.length > 4_000) throw new ActionRefused('the answer is longer than 4,000 characters')
+  const owner = roleOf(subject) === 'owner'
+  const waives = boardWaivers(waive, { owner, fromChat })
   const taken = await takeBoardAnswer(
     deps.inTransaction,
     q,
     {
       text: reply,
       by: fromChat ? 'owner, in panel chat' : `${actor}, on the business board`,
-      verifiedOwner: roleOf(subject) === 'owner',
+      verifiedOwner: owner,
+      ...(waives ? { waives } : {}),
     },
     nowOf(deps),
     deps.answerTtlMs,

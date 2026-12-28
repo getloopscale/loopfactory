@@ -829,6 +829,20 @@ describe('answering from the board', () => {
     },
   )
 
+  it('records the deleted test files the owner waives, and refuses them from anyone else (#1642)', async () => {
+    const { deps } = github()
+    const id = await aTask(8, ['intake', 'waiting'])
+    const q = await aQuestion(id)
+    await expect(
+      answerRequest(deps, PM, id, q.id, 'Delete it.', undefined, ['tests/preflight.sh']),
+    ).rejects.toThrow('only the owner')
+    await answerRequest(deps, OWNER, id, q.id, 'Delete it.', undefined, ['tests/preflight.sh'])
+    const [stored] = await getDb().select().from(question).where(eq(question.id, q.id))
+    expect(stored.answerReplies).toMatchObject([
+      { source: 'board', verifiedOwner: true, waives: ['tests/preflight.sh'] },
+    ])
+  })
+
   it('stores a readiness answer the way poll-answers does: the task is queued for its first run', async () => {
     const { world, deps } = github()
     await createRequest(deps, ALICE, request())

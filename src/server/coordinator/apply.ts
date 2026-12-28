@@ -359,6 +359,13 @@ export const bareSha = (head: string) => head.split('@')[0]
 async function rerunChecks(deps: ApplyDeps, exception: TaskException): Promise<string> {
   const ci = deps.ciChecks
   const sha = bareSha(exception.head)
+  // A repository that keeps its own merge reruns no check (#1573): `decide` and the unblocker never ask for it, and
+  // a decision that still does is refused before anything reaches GitHub.
+  if (exception.pullRequestDelivery) {
+    throw new ActionRefused(
+      'this repository keeps its own merge (delivery: pull request): no check is rerun, a failed one goes back to the builder',
+    )
+  }
   if (!ci?.rerunFailedJobs || sha === 'none') {
     throw new ActionRefused('no commit or no way to read its checks to rerun')
   }

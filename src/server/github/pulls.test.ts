@@ -392,6 +392,51 @@ describe('markReadyForReview', () => {
   })
 })
 
+describe('pullRequestInMergeQueue', () => {
+  it('asks GraphQL whether the pull request is in the merge queue', async () => {
+    const { fetch, calls } = fakeFetch({
+      'GET /pulls/12': { status: 200, body: { node_id: 'PR_12' } },
+      'POST https://api.github.com/graphql': {
+        status: 200,
+        body: { data: { node: { isInMergeQueue: true } } },
+      },
+    })
+
+    expect(await createGithubApi(fetch).pullRequestInMergeQueue('o/r', 'tok', 12)).toBe(true)
+
+    const graphql = calls.find((c) => c.url.includes('graphql'))!
+    expect(graphql.auth).toBe('Bearer tok')
+    expect((graphql.body as { variables: object }).variables).toEqual({ id: 'PR_12' })
+    expect((graphql.body as { query: string }).query).toContain('isInMergeQueue')
+  })
+
+  it('answers false for a pull request out of the queue', async () => {
+    const { fetch } = fakeFetch({
+      'GET /pulls/12': { status: 200, body: { node_id: 'PR_12' } },
+      'POST https://api.github.com/graphql': {
+        status: 200,
+        body: { data: { node: { isInMergeQueue: false } } },
+      },
+    })
+
+    expect(await createGithubApi(fetch).pullRequestInMergeQueue('o/r', 'tok', 12)).toBe(false)
+  })
+
+  it('throws when GitHub does not say', async () => {
+    const { fetch } = fakeFetch({
+      'GET /pulls/12': { status: 200, body: { node_id: 'PR_12' } },
+      'POST https://api.github.com/graphql': {
+        status: 200,
+        body: { errors: [{ message: 'Resource not accessible by integration' }] },
+      },
+    })
+
+    await expect(createGithubApi(fetch).pullRequestInMergeQueue('o/r', 't', 12)).rejects.toThrow(
+      /o\/r#12 is in the merge queue: Resource not accessible by integration/,
+    )
+  })
+})
+
 describe('reopenPullRequest', () => {
   it('sets the pull request open and throws when GitHub refuses', async () => {
     const ok = fakeFetch({ 'PATCH /pulls/12': { status: 200 } })
@@ -865,6 +910,16 @@ describe('pull request state and merge', () => {
     await createGithubApi(fetch).mergePullRequest('o/r', 't', 9, 'abc', { method: 'merge' })
 
     expect(calls[0].body).toEqual({ sha: 'abc', merge_method: 'merge' })
+  })
+
+  it('rebases when asked, so each commit keeps its author (#1611)', async () => {
+    const { fetch, calls } = fakeFetch({
+      'PUT /pulls/9/merge': { status: 200, body: { sha: 'merge1' } },
+    })
+
+    await createGithubApi(fetch).mergePullRequest('o/r', 't', 9, 'abc', { method: 'rebase' })
+
+    expect(calls[0].body).toEqual({ sha: 'abc', merge_method: 'rebase' })
   })
 
   it('throws when GitHub refuses the merge, as it does when the head moved', async () => {
@@ -1685,6 +1740,36 @@ describe('what integrating through the repository CI needs', () => {
     await expect(createGithubApi(fetch).requiredChecks('o/r', 't', 'workspace')).rejects.toThrow(
       /404 reading the branch workspace of o\/r/,
     )
+  })
+
+  it('reads the merge queue a ruleset puts in front of a branch, with its merge method', async () => {
+    const { fetch, calls } = fakeFetch({
+      'GET /rules/branches/develop': {
+        status: 200,
+        body: [
+          { type: 'required_status_checks', parameters: { required_status_checks: [] } },
+          { type: 'merge_queue', parameters: { merge_method: 'REBASE' } },
+        ],
+      },
+    })
+    expect(await createGithubApi(fetch).mergeQueue('o/r', 't', 'develop')).toEqual({
+      mergeMethod: 'REBASE',
+    })
+    expect(calls.map((c) => c.url)).toEqual(['/rules/branches/develop'])
+  })
+
+  it('finds no merge queue on a branch whose rules hold none, or that has no rules', async () => {
+    const none = fakeFetch({
+      'GET /rules/branches/develop': { status: 200, body: [{ type: 'deletion' }] },
+    })
+    expect(await createGithubApi(none.fetch).mergeQueue('o/r', 't', 'develop')).toBeUndefined()
+    const missing = fakeFetch({ 'GET /rules/branches/develop': { status: 404 } })
+    expect(await createGithubApi(missing.fetch).mergeQueue('o/r', 't', 'develop')).toBeUndefined()
+  })
+
+  it('throws when the rules of a branch cannot be read, rather than saying it has no merge queue', async () => {
+    const { fetch } = fakeFetch({ 'GET /rules/branches/develop': { status: 500 } })
+    await expect(createGithubApi(fetch).mergeQueue('o/r', 't', 'develop')).rejects.toThrow(/500/)
   })
 
   it('reads a pull request by number, with its merge commit and whether auto-merge is on', async () => {

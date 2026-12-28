@@ -21,6 +21,7 @@ import {
   HANDOFF_DECISIONS,
   networkGit,
   runContinuation,
+  gitConfig,
 } from './run-support'
 import { heldFor } from './run'
 import { outcome, type Facts } from './transitions'
@@ -704,5 +705,45 @@ describe('how a review is named and recorded', () => {
     })
 
     expect(body).toContain('The reviewer listed no test it ran.')
+  })
+})
+
+describe('gitConfig (#1551)', () => {
+  const bot = { name: 'aifactory[bot]', email: '1+aifactory[bot]@users.noreply.github.com' }
+
+  it('is the App alone, as before, without a commit author', () => {
+    expect(gitConfig(bot)).toBe(
+      '[user]\n\tname = aifactory[bot]\n\temail = 1+aifactory[bot]@users.noreply.github.com\n',
+    )
+  })
+
+  it('refuses a commit author over two lines', () => {
+    expect(() => gitConfig(bot, { name: 'a\nb', email: 'a@x.co' })).toThrow(/single line/)
+  })
+
+  it("makes the repository's author the author and the App the committer, with no trailer", () => {
+    const dir = mkdtempSync(join(tmpdir(), 'git-config-'))
+    try {
+      const config = join(dir, 'gitconfig')
+      writeFileSync(config, gitConfig(bot, { name: 'Ana #1; Silva', email: 'ana@example.com' }))
+      const git = (...args: string[]) => {
+        const ran = spawnSync('git', ['-C', join(dir, 'repo'), ...args], {
+          encoding: 'utf8',
+          env: { ...process.env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: '1' },
+        })
+        if (ran.status !== 0) throw new Error(ran.stderr)
+        return ran.stdout.trim()
+      }
+      mkdirSync(join(dir, 'repo'))
+      git('init', '-q')
+      writeFileSync(join(dir, 'repo', 'a.txt'), 'a\n')
+      git('add', '-A')
+      git('commit', '-q', '-m', 'the work')
+      expect(git('log', '-1', '--format=%an <%ae>|%cn <%ce>|%(trailers)|%B')).toBe(
+        `Ana #1; Silva <ana@example.com>|${bot.name} <${bot.email}>||the work`,
+      )
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

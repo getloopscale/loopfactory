@@ -11,6 +11,7 @@ import {
 import { businessRequest, plan, planItem, repository } from '../db/schema'
 import { ensureBranches, integrationBranch } from '../factory/branches'
 import { safeArtifactPath } from '../factory/artifacts'
+import { commitAuthorProblem } from '../factory/commit-author'
 import { proofView, provenAfter, unprovenChecks } from '../factory/prove-checks'
 import { DOMAIN, validBranch } from '../factory/repo-config'
 import { NEEDS_APPROVAL } from '../factory/run-types'
@@ -31,6 +32,7 @@ import type {
 import { leadTimeLimitsProblem } from '../../shared/lead-time'
 import { MAX_RUN_MINUTES, MIN_RUN_MINUTES } from '../../shared/panel'
 import { ActionRefused } from './actions'
+import { MAX_COMMAND } from './repository-schema'
 
 /** The label that asks the factory to take an issue. */
 export const FACTORY_LABEL = 'factory'
@@ -94,10 +96,14 @@ export type RepositoryPatch = {
   harness?: string | null
   reviewer?: string | null
   releaseMode?: 'manual' | 'trial' | 'auto' | null
+  /** `pull_request` opens the pull request and stops: no merge, promotion or tag (#1550). */
+  delivery?: 'integrate' | 'pull_request'
   /** How long a run may last, in minutes; `null` clears it, so the factory's default applies. */
   runLimitMinutes?: number | null
-  /** The sandbox image: `browser` has a headless browser preinstalled. */
-  sandboxImage?: 'default' | 'browser'
+  /** The author of every commit the factory makes there (#1551); `null` clears it, so the App is author. */
+  commitAuthor?: { name: string; email: string } | null
+  /** The sandbox image: `browser` has a headless browser preinstalled, `go` a Go toolchain. */
+  sandboxImage?: 'default' | 'browser' | 'go'
   /** From this many minutes of lead time a task is at risk; `null` clears it, so the default applies. */
   leadTimeAtRiskMinutes?: number | null
   /** From this many minutes of lead time a task is overdue; `null` clears it, so the default applies. */
@@ -109,10 +115,10 @@ const MAX_CHECKS = 8
 const MAX_DOMAINS = 20
 const MAX_ARTIFACT_PATHS = 10
 
-/** A command the sandbox runs as the owner typed it: one line, not empty, at most 500 characters. */
+/** A command the sandbox runs as the owner typed it: one line, not empty, at most `MAX_COMMAND` characters. */
 function oneLineCommand(command: string): boolean {
   const trimmed = command.trim()
-  return trimmed !== '' && trimmed.length <= 500 && !trimmed.includes('\n')
+  return trimmed !== '' && trimmed.length <= MAX_COMMAND && !trimmed.includes('\n')
 }
 
 function checksProblem(checks: NonNullable<RepositoryPatch['checks']>): string | undefined {
@@ -125,7 +131,7 @@ function checksProblem(checks: NonNullable<RepositoryPatch['checks']>): string |
     if (names.has(check.name)) return `two checks are named "${check.name}"`
     names.add(check.name)
     if (!oneLineCommand(check.command)) {
-      return `the command of "${check.name}" must be one line of at most 500 characters`
+      return `the command of "${check.name}" must be one line of at most ${MAX_COMMAND} characters`
     }
     const declared = check.artifacts ?? []
     if (declared.length > MAX_ARTIFACT_PATHS || !declared.every(safeArtifactPath)) {
@@ -138,7 +144,8 @@ function checksProblem(checks: NonNullable<RepositoryPatch['checks']>): string |
 /** Fixes take the limits of checks: as many, and each command as long. */
 function fixesProblem(fixes: string[]): string | undefined {
   if (fixes.length > MAX_CHECKS) return `at most ${MAX_CHECKS} fixes`
-  if (!fixes.every(oneLineCommand)) return 'each fix must be one line of at most 500 characters'
+  if (!fixes.every(oneLineCommand))
+    return `each fix must be one line of at most ${MAX_COMMAND} characters`
   return undefined
 }
 
@@ -150,6 +157,10 @@ export function patchProblem(patch: RepositoryPatch, agents: string[]): string |
     (patch.fixes ? fixesProblem(patch.fixes) : undefined) ??
     (patch.riskPatterns ? riskPatternsProblem(patch.riskPatterns) : undefined)
   if (listed) return listed
+  if (patch.commitAuthor) {
+    const author = commitAuthorProblem(patch.commitAuthor)
+    if (author) return author
+  }
   const minutes = patch.runLimitMinutes
   if (minutes != null && (minutes < MIN_RUN_MINUTES || minutes > MAX_RUN_MINUTES)) {
     return `a run may last from ${MIN_RUN_MINUTES} to ${MAX_RUN_MINUTES} minutes`
@@ -221,7 +232,9 @@ export async function listRepositories(deps: WorkDeps): Promise<RepositoriesView
       harness: row?.harness ?? null,
       reviewer: row?.reviewer ?? null,
       releaseMode: row?.releaseMode ?? null,
+      delivery: row?.delivery ?? 'integrate',
       runLimitMinutes: row?.runLimitMinutes ?? null,
+      commitAuthor: row?.commitAuthor ?? null,
       sandboxImage: row?.sandboxImage ?? 'default',
       leadTimeAtRiskMinutes: row?.leadTimeAtRiskMinutes ?? null,
       leadTimeOverdueMinutes: row?.leadTimeOverdueMinutes ?? null,
@@ -423,7 +436,16 @@ export async function saveRepository(
     ...(patch.harness === undefined ? {} : { harness: patch.harness }),
     ...(patch.reviewer === undefined ? {} : { reviewer: patch.reviewer }),
     ...(patch.releaseMode === undefined ? {} : { releaseMode: patch.releaseMode }),
+    ...(patch.delivery === undefined ? {} : { delivery: patch.delivery }),
     ...(patch.runLimitMinutes === undefined ? {} : { runLimitMinutes: patch.runLimitMinutes }),
+    ...(patch.commitAuthor === undefined
+      ? {}
+      : {
+          commitAuthor: patch.commitAuthor && {
+            name: patch.commitAuthor.name.trim(),
+            email: patch.commitAuthor.email.trim(),
+          },
+        }),
     ...(patch.sandboxImage === undefined ? {} : { sandboxImage: patch.sandboxImage }),
     ...(patch.leadTimeAtRiskMinutes === undefined
       ? {}

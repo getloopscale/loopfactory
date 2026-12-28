@@ -1,0 +1,1 @@
+ALTER TABLE "repository" ADD COLUMN "commit_author" jsonb;

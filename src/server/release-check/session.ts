@@ -1,4 +1,5 @@
 import type { CodingHarness } from '../factory/harness'
+import { quotaResumesAt } from '../factory/quota-reset'
 import { mergeEgress } from '../factory/run-support'
 import {
   createIsolatedSandbox,
@@ -166,7 +167,18 @@ export function agentWith(deps: SessionDeps, access: StagingAccess) {
       await prepareBrowser(sandbox.backend, access.url)
       await agent.prepare?.(sandbox.backend)
       const result = await agent.run(sandbox.backend, { cwd: WORK_DIR, timeoutMs, prompt })
-      if (result.quota) return { ok: false, reason: `the quota ran out: ${result.quota.message}` }
+      if (result.quota) {
+        // A quota stop is a wait, not a result: the round reads it apart (#1558).
+        const resumesAt = quotaResumesAt(result.quota.resetsAt, new Date())
+        return {
+          ok: false,
+          reason: `the quota ran out: ${result.quota.message}`,
+          quota: {
+            message: result.quota.message,
+            ...(resumesAt ? { resumesAt: resumesAt.toISOString() } : {}),
+          },
+        }
+      }
       // Read before the sandbox stops: what the agent saw is evidence whether or not it ended with an answer.
       const shots = await collectShots(sandbox.backend)
       return result.ok

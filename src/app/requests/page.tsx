@@ -2,6 +2,7 @@ import { Link, useSearchParams, useNavigate } from 'react-router'
 import RequestPlan from './RequestPlan'
 import { Button, Input, Textarea } from '@getloopscale/ui'
 import { useEffect, useRef, useState } from 'react'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import {
   BUSINESS_COLUMNS,
@@ -122,10 +123,13 @@ function Board() {
             }}
           />
         ) : null}
-        {view?.metrics ? (
-          <Measures metrics={view.metrics} period={period} onPeriod={setPeriod} />
-        ) : null}
       </div>
+      {/* The measures sit outside the capped part and never scroll, so every figure shows in full (#1585). */}
+      {view?.metrics ? (
+        <div data-measures="" className="mt-2 shrink-0">
+          <Measures metrics={view.metrics} period={period} onPeriod={setPeriod} />
+        </div>
+      ) : null}
       {view ? (
         view.cards.length === 0 && !view.olderLive ? (
           <Surface padded className="mt-2">
@@ -331,7 +335,7 @@ export function RequestCard({
           {card.plan
             ? card.repository
             : card.issueNumber === null
-              ? `${card.repository} · ${card.opening === 'unconfirmed' ? t.requests.unconfirmed : t.requests.beingOpened}`
+              ? `${card.repository}: ${card.opening === 'unconfirmed' ? t.requests.unconfirmed : t.requests.beingOpened}`
               : `${card.repository}#${card.issueNumber}`}
         </span>
       </div>
@@ -350,7 +354,7 @@ export function RequestCard({
           <ol className="list-decimal space-y-1 pl-5 text-xs">
             {card.plan.steps.map((step, i) => (
               <li key={i}>
-                {step.title} ·{' '}
+                {step.title}:{' '}
                 {step.issueNumber === null
                   ? card.plan!.confirmed
                     ? t.requests.pending
@@ -378,8 +382,12 @@ export function RequestCard({
         />
       ) : null}
       <p className="text-xs text-muted-foreground">
-        {t.requests.inColumn(time.days, time.hours)}
-        {card.queuePosition !== null ? ` · ${t.requests.queuePlace(card.queuePosition)}` : ''}
+        <MetaLine
+          items={[
+            t.requests.inColumn(time.days, time.hours),
+            card.queuePosition !== null && t.requests.queuePlace(card.queuePosition),
+          ]}
+        />
       </p>
       {card.stalled ? (
         <p className="flex items-center gap-1.5 text-xs text-foreground">
@@ -657,6 +665,7 @@ function Answer({
 }) {
   const { t } = useCopy()
   const [text, setText] = useState('')
+  const [waived, setWaived] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string>()
   const sent = message === t.requests.answered
@@ -683,12 +692,30 @@ function Answer({
             context={`the question: ${question.text}`}
             onUse={(p) => setText(p.text)}
           />
+          {(question.waivable ?? []).map((path) => (
+            <label key={path} className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={waived.includes(path)}
+                onChange={(e) =>
+                  setWaived((now) =>
+                    e.target.checked ? [...now, path] : now.filter((p) => p !== path),
+                  )
+                }
+              />
+              {t.requests.waiveDeletedTest(path)}
+            </label>
+          ))}
           <Button
             size="sm"
             disabled={busy || text.trim() === ''}
             onClick={() => {
               setBusy(true)
-              post(`/api/requests/${taskId}/answer`, { questionId: question.id, text })
+              post(`/api/requests/${taskId}/answer`, {
+                questionId: question.id,
+                text,
+                ...(waived.length > 0 ? { waiveDeletedTests: waived } : {}),
+              })
                 .then(
                   () => {
                     setMessage(t.requests.answered)

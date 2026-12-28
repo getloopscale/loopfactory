@@ -252,11 +252,25 @@ describe('one agent pass', () => {
       expect(await agentWith(deps, ACCESS)('p', 'explorer')).toEqual({
         ok: false,
         reason,
-        ...('quota' in result ? {} : { shots: [] }),
+        ...('quota' in result ? { quota: { message: 'resets at noon' } } : { shots: [] }),
       })
       expect(stops()).toBe(1)
     },
   )
+
+  it('says when a quota stop comes back, when the quota gave its reset (#1558)', async () => {
+    const { deps } = world({
+      ok: false,
+      summary: '',
+      quota: { message: "You've hit your weekly limit", resetsAt: 'Dec 28, 2099, 7pm (UTC)' },
+    } as Partial<HarnessResult>)
+
+    expect(await agentWith(deps, ACCESS)('p', 'journey:release')).toEqual({
+      ok: false,
+      reason: "the quota ran out: You've hit your weekly limit",
+      quota: { message: "You've hit your weekly limit", resumesAt: '2099-12-28T19:00:00.000Z' },
+    })
+  })
 
   it('starts no sandbox when staging refuses the sign-in', async () => {
     const { deps, specs } = world({}, () => new Response('no', { status: 503 }))

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   FINDING_STATES,
   MAX_ISSUES_PER_ROUND,
+  QUOTA_RETRY_MS,
   ROUND_LIMIT_MS,
   decideFilings,
   environmentSignature,
@@ -13,6 +14,7 @@ import {
   findingSignature,
   nextFindingState,
   pageSurface,
+  quotaPauseUntil,
   roundExpired,
   roundState,
   type FiledBefore,
@@ -30,6 +32,7 @@ const facts = (over: Partial<RoundFacts> = {}): RoundFacts => ({
   tested: [],
   blocked: [],
   pause: null,
+  quotaPause: null,
   now: at(10),
   running: false,
   ...over,
@@ -79,6 +82,42 @@ describe('whether a release check round starts', () => {
       action: 'none',
       reason: 'tested',
     })
+  })
+
+  it('waits for the agent quota before opening the blocked tag again (#1558)', () => {
+    const quotaPause = {
+      reason: "You've hit your weekly limit",
+      since: at(5).toISOString(),
+      until: at(40).toISOString(),
+    }
+    const blocked = ['v1.2.0']
+    expect(decideRound(facts({ quotaPause, blocked }))).toEqual({
+      action: 'none',
+      reason: 'quota_paused',
+    })
+    // A newer release would only stop on the same quota: it waits too.
+    expect(decideRound(facts({ quotaPause }))).toEqual({ action: 'none', reason: 'quota_paused' })
+    expect(decideRound(facts({ quotaPause, blocked, now: at(40) }))).toEqual({
+      action: 'start',
+      release: release('v1.2.0', 10),
+      skipped: [],
+    })
+  })
+
+  it('waits for the reset the quota gave, or an hour when it gave none in the future', () => {
+    expect(quotaPauseUntil(at(50).toISOString(), at(10))).toEqual(at(50))
+    expect(quotaPauseUntil(undefined, at(10))).toEqual(new Date(at(10).getTime() + QUOTA_RETRY_MS))
+    expect(quotaPauseUntil(at(5).toISOString(), at(10))).toEqual(
+      new Date(at(10).getTime() + QUOTA_RETRY_MS),
+    )
+    expect(quotaPauseUntil('not a date', at(10))).toEqual(
+      new Date(at(10).getTime() + QUOTA_RETRY_MS),
+    )
+  })
+
+  it('files no environment issue for a quota stop', () => {
+    expect(environmentSignature('auto', 'quota')).toBeUndefined()
+    expect(environmentSignature('auto', 'canary')).toBe('release-check:environment:canary')
   })
 
   it('starts a round for the newest release that has none', () => {

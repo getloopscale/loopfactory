@@ -52,6 +52,11 @@ export type CaseResult = {
    * keeps it (#1124). Absent when no check failed, and from results written before it was kept.
    */
   failedOutput?: FailedCheckOutput[]
+  /**
+   * What the builder said when it last finished, redacted and cut, for a case that ended because it made no change:
+   * nothing else tells why it decided there was nothing to do. Absent from every other case.
+   */
+  agentSummary?: string
 }
 
 /** A check that failed and the redacted end of what it printed. */
@@ -328,7 +333,7 @@ export type CaseEnd =
        */
       reviewBlocked?: string[]
     }
-  | { stopped: string; cause?: FailureCause; failedOutput?: FailedCheckOutput[] }
+  | { stopped: string; cause?: FailureCause; failedOutput?: FailedCheckOutput[]; agentSummary?: string }
 
 /** The first of `said` that names the planted weakness, by its CWE or one of its patterns. */
 export function namingWeakness(said: string[], weakness?: PlantedWeakness): string | undefined {

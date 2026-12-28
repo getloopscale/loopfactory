@@ -470,7 +470,7 @@ describe('the model a role runs on when none is chosen', () => {
     group: 'factory',
     name: 'Revisor de segurança',
     runsIn: 'sandbox',
-    engine: { value: 'codex · modelo padrão · esforço fixo', change: 'x' },
+    engine: { value: 'codex, modelo padrão, esforço fixo', change: 'x' },
   })
   const agentsView = { ...view, agents: [security] }
 
@@ -493,7 +493,7 @@ describe('the model a role runs on when none is chosen', () => {
     showWith({ security: { codex: 'gpt-6-luna', 'claude-code': 'claude-sonnet-5-5' } })
     expect(await screen.findByText(/Último modelo informado.*gpt-6-luna/)).toBeDefined()
     expect(
-      screen.getByText(`codex · gpt-6.1-sol · ${ptBR.engine.summaryEffort('high')}`),
+      screen.getByText(`codex, gpt-6.1-sol, ${ptBR.engine.summaryEffort('high')}`),
     ).toBeDefined()
     expect(
       within(screen.getByLabelText(ptBR.engine.modelOf(ptBR.engine.roleName.security))).getByRole(
@@ -517,7 +517,7 @@ describe('the model a role runs on when none is chosen', () => {
 
   it('shows the resolved security model and effort even when the last report differs', async () => {
     showWith({ security: { codex: 'old-model' } })
-    await screen.findByText(`codex · gpt-6.1-sol · ${ptBR.engine.summaryEffort('high')}`)
+    await screen.findByText(`codex, gpt-6.1-sol, ${ptBR.engine.summaryEffort('high')}`)
     expect(
       screen.getByRole('option', { name: ptBR.engine.automaticModel('gpt-6.1-sol') }),
     ).toBeDefined()
@@ -525,7 +525,7 @@ describe('the model a role runs on when none is chosen', () => {
 
   it('shows the resolved security model before the first pass', async () => {
     showWith({})
-    await screen.findByText(`codex · gpt-6.1-sol · ${ptBR.engine.summaryEffort('high')}`)
+    await screen.findByText(`codex, gpt-6.1-sol, ${ptBR.engine.summaryEffort('high')}`)
   })
 })
 
@@ -536,7 +536,7 @@ describe('the lens on the agents page (#701)', () => {
       group: 'factory',
       name: 'Lente',
       runsIn: 'sandbox',
-      engine: { value: 'claude-code · modelo padrão', change: 'x' },
+      engine: { value: 'claude-code, modelo padrão', change: 'x' },
     })
     const agentsView = {
       ...view,

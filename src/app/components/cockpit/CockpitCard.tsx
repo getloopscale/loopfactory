@@ -10,7 +10,7 @@ export function waitLine(task: TaskCard, t: ReturnType<typeof useCopy>['t']): st
   if (task.waitingOnBase)
     return t.cockpit.waitingOnBase(task.waitingOnBase.branch, task.waitingOnBase.checks.length)
   if (task.retryable && task.retryAt)
-    return `${t.cockpit.retry[task.retryable]} · ${runsAgain(task.retryAt, Date.now(), t.time)}`
+    return `${t.cockpit.retry[task.retryable]}, ${runsAgain(task.retryAt, Date.now(), t.time)}`
   if (task.returned) return t.cockpit.returned[task.returned.reason] ?? t.cockpit.returned.other
   if (task.queue?.position) return t.cockpit.place(task.queue.position)
   return ''

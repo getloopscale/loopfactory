@@ -564,7 +564,7 @@ describe('the model an agent runs on by default', () => {
       }),
     )
     expect(screen.getByRole('option', { name: 'GPT-6-Luna', selected: true })).toBeDefined()
-    expect(screen.getByText(/Runs with codex · gpt-6.1-sol/)).toBeDefined()
+    expect(screen.getByText(/Runs with codex, gpt-6.1-sol/)).toBeDefined()
     expect((screen.getByRole('button', { name: e.save }) as HTMLButtonElement).disabled).toBe(true)
   })
 

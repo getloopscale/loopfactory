@@ -1,4 +1,4 @@
-import { Sparkles, X } from 'lucide-react'
+import { CircleQuestionMark, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useLocation } from 'react-router'
 
@@ -47,7 +47,7 @@ export function GuidePanel() {
     >
       <header className="flex items-center gap-3 border-b border-border px-4 py-3">
         <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-muted">
-          <Sparkles className="size-[18px]" />
+          <CircleQuestionMark className="size-[18px]" />
         </span>
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-[15px] font-medium">{guide.name}</h2>

@@ -26,9 +26,11 @@ import {
   networkFor,
   SANDBOX_ENV,
   sandboxOptions,
+  templateFor,
   templateTagExists,
   UPLOAD_BATCH,
 } from './e2b-sandbox'
+import { E2B_BROWSER_TEMPLATE, E2B_GO_TEMPLATE, E2B_TEMPLATE } from './e2b-template'
 import { THIS_PROCESS, withLease } from './sandbox-lease'
 
 const spec = (egress: { domain: string; headers?: Record<string, string> }[]) => ({
@@ -358,6 +360,15 @@ describe('E2BBackend after the stream to a running command drops', () => {
     )
     await expect(backend.execute('true')).rejects.toThrow('something else')
     expect(connects).toHaveLength(0)
+  })
+})
+
+describe('the go image', () => {
+  it('starts from its own template, with the environment of the default one', () => {
+    expect(templateFor('go')).toBe(E2B_GO_TEMPLATE)
+    expect(templateFor('browser')).toBe(E2B_BROWSER_TEMPLATE)
+    expect(templateFor()).toBe(E2B_TEMPLATE)
+    expect(envFor('go')).toEqual(SANDBOX_ENV)
   })
 })
 

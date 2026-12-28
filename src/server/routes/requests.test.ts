@@ -115,7 +115,16 @@ describe('the business board routes', () => {
       body: { questionId: 4, text: 'yes' },
     })) as Response
     expect(response.status).toBe(409)
-    expect(calls.list).toEqual([['answer', 'deps', ALICE, 3, 4, 'yes']])
+    expect(calls.list).toEqual([['answer', 'deps', ALICE, 3, 4, 'yes', undefined, undefined]])
+  })
+
+  it('hands the deleted test files an answer waives to the board (#1642)', async () => {
+    await run(answer.POST, {
+      ctx: { subject: ALICE },
+      params: { task: 3 },
+      body: { questionId: 4, text: 'yes', waiveDeletedTests: ['tests/a.sh'] },
+    })
+    expect(calls.list).toEqual([['answer', 'deps', ALICE, 3, 4, 'yes', undefined, ['tests/a.sh']]])
   })
 
   it('lets only a PM change a priority or open a round, never a requester', async () => {
