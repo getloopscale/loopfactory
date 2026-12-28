@@ -164,6 +164,12 @@ export const TRACE_ROUTES = {
       ],
     },
   },
+  /** Creates the monitor of a configuration watch, with its webhook (#1669). */
+  createMonitor: {
+    method: 'POST',
+    path: '/monitors',
+    reads: { component: 'CreatedMonitorRecord', at: [], fields: ['id'] },
+  },
 } as const satisfies Record<string, TraceRoute>
 
 /** The path LoopTrace mounts a route at, behind the console's rewrite of `/v1/lens/*` to `/v1/*`. */
