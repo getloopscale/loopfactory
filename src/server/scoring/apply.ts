@@ -13,21 +13,21 @@ import {
   task,
 } from '../db/schema'
 import type { CreatedIssue, NewIssue } from '../github/issues-api'
+import type { TraceEnv } from '../trace/contract'
+import type { LoopTraceJudges } from '../trace/evaluators'
 import { loadPass } from '../trace/record'
+import { recordVerdict, type EnqueueVerdict } from '../trace/verdict-store'
 
 import { parseVerdict, type JudgeAnswer } from './answer'
-import {
-  CALIBRATION_PER_PASS,
-  DEFAULT_FALSE_PASS_MAX,
-  calibrationStatus,
-  trusted,
-} from './calibration'
+import { CALIBRATION_PER_PASS, DEFAULT_FALSE_PASS_MAX, calibrationStatus } from './calibration'
 import {
   latestCalibrations,
   pendingCalibrations,
   queueStale,
   type CurrentJudge,
 } from './calibration-store'
+import { loopTraceStatus, trustedWith } from './looptrace-calibration'
+import { answerOf, askLoopTrace, loopTraceStandings } from './looptrace-store'
 import { recordOutcomeLabels } from './outcome-store'
 import {
   BACKFILL_FIRST,
@@ -92,6 +92,15 @@ export type ScoringDeps = {
    * (#1235); `DEFAULT_FALSE_PASS_MAX` when not given.
    */
   falsePassMax?: number
+  /**
+   * LoopTrace's judges, when tracing is on (#1670): each scorer's verdicts are calibrated there against the outcome
+   * of each pass, and a scorer files only when that calibration agrees with the factory's own. Undefined when
+   * tracing is off, and the factory's calibration decides alone.
+   */
+  looptrace?: LoopTraceJudges
+  /** Where the trace base is read from, for the verdict spans; `process.env` when not given. */
+  traceEnv?: TraceEnv
+  enqueueVerdict?: EnqueueVerdict
 }
 
 export type ScoringResult = {
@@ -304,7 +313,8 @@ async function judgePairs(
         ...unjudged('the pass kept no steps to read'),
       }
     }
-    await deps.db.insert(scorerVerdict).values(row).onConflictDoNothing()
+    // With tracing on, the verdict's span is queued in the same transaction (#1670).
+    await recordVerdict(deps.db, row, deps.traceEnv, deps.enqueueVerdict)
     own++
     left--
     spent.recorded++
@@ -550,17 +560,22 @@ async function proposeDue(
   }
 }
 
-/** The scorers whose last calibration is current and within the owner's threshold. */
+/**
+ * The scorers whose last calibration is current and within the owner's threshold, and, when LoopTrace answered for
+ * the judge as it is now, whose calibration there is within every limit too (#1670).
+ */
 async function calibrated(deps: ScoringDeps): Promise<Set<ScorerKey>> {
   const latest = await latestCalibrations(deps.db)
   const current = currentJudge(deps)
   const max = deps.falsePassMax ?? DEFAULT_FALSE_PASS_MAX
+  const standings = deps.looptrace ? await loopTraceStandings(deps.db, current) : new Map()
   return new Set(
-    SCORERS.filter(
-      (scorer) =>
-        scorer.calibrated !== false &&
-        trusted(calibrationStatus(latest.get(scorer.key), current(scorer.key), max)),
-    ).map((scorer) => scorer.key),
+    SCORERS.filter((scorer) => {
+      if (scorer.calibrated === false) return false
+      const own = calibrationStatus(latest.get(scorer.key), current(scorer.key), max)
+      const standing = standings.get(scorer.key)
+      return trustedWith(own, standing && loopTraceStatus(answerOf(standing.deciding), max))
+    }).map((scorer) => scorer.key),
   )
 }
 
@@ -584,6 +599,9 @@ export async function scorePasses(
   const now = (deps.now ?? (() => new Date()))()
   await judgeCalibrations(deps, now, result)
   await judgePasses(deps, now, result)
+  if (deps.looptrace) {
+    await askLoopTrace({ db: deps.db, looptrace: deps.looptrace, now, current: currentJudge(deps) })
+  }
   await proposeDue(deps, mode, now, result)
   return result
 }

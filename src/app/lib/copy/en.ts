@@ -6,7 +6,7 @@ import {
   type SetupSentences,
 } from '../../../shared/setup-say'
 import { DOCTOR_SAY_EN, DOCTOR_TRIED_EN } from '../../../shared/doctor-say'
-import type { CalibrationSignal } from '../../../shared/panel'
+import type { CalibrationSignal, LoopTraceStatus } from '../../../shared/panel'
 
 const setupSentences: SetupSentences = SETUP_SAY_EN
 
@@ -2629,6 +2629,35 @@ export const en = {
       runOf: (name: string) => `Run the calibration of ${name}`,
       threshold: (max: string) =>
         `A judge that passes more than ${max} of the passes you failed is not calibrated.`,
+      looptrace: {
+        title: 'Calibration in LoopTrace',
+        about:
+          'Every verdict also goes to LoopTrace, which compares it with what became of the pass: released counts as good work, sent back, reverted, a red CI or a release check finding as bad. No one labels anything. When LoopTrace answers, a judge files only if both calibrations pass; when it cannot be reached, the calibration above decides alone.',
+        limits: (kappa: string, abstention: string, pairs: number) =>
+          `It also needs a kappa of at least ${kappa}, abstentions under ${abstention} and at least ${pairs} pairs.`,
+        scorer: 'Scorer',
+        status: 'Status',
+        agreement: 'Agreement',
+        kappaHead: 'Kappa',
+        falsePass: 'False pass rate',
+        abstention: 'Abstentions',
+        pairs: 'Pairs',
+        asked: 'Asked',
+        kappa: (value: number, error: number | null) =>
+          error === null ? value.toFixed(2) : `${value.toFixed(2)} ± ${error.toFixed(2)}`,
+        unreached: (reason: string) => `No answer since: ${reason}`,
+        statuses: {
+          never: 'Not asked yet',
+          unreached: 'LoopTrace not reached: the calibration above decides',
+          refused: 'Not calibrated: the LoopTrace evaluator is not the factory’s',
+          other_judge: 'Not calibrated: LoopTrace calibrated another judge',
+          insufficient: 'Not calibrated: not enough pairs to tell',
+          abstains: 'Not calibrated: abstains too often',
+          above_threshold: 'Not calibrated: too many false passes',
+          low_agreement: 'Not calibrated: agreement too low',
+          calibrated: 'Calibrated',
+        } satisfies Record<LoopTraceStatus | 'never', string>,
+      },
       candidatesTitle: 'Passes to label',
       candidatesAbout:
         'Settled passes of the last 30 days and every pass you labelled. A pass that went badly comes first.',

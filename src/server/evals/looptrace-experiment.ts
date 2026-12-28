@@ -11,7 +11,7 @@
  *
  * Every call goes through the console contract (`trace/contract.ts`): the routes of `TRACE_ROUTES`, under the
  * base that ends in `/v1/lens`, with the factory's key. The shapes read here are those of loop-trace's OpenAPI
- * document at `7408a5fb`, which `looptrace-openapi.test.ts` checks the routes against.
+ * document at `c0f0f305`, which `looptrace-openapi.test.ts` checks the routes against.
  */
 
 import { z } from 'zod'
