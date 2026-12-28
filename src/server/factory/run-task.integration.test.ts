@@ -4171,6 +4171,7 @@ describe('runTask continuing from a branch a person sent back', () => {
     note: string,
     overrides: Partial<RunTaskDeps>,
     sandbox = new FakeSandbox(changed()),
+    waive: string[] = [],
   ) {
     const queued: { taskId: number; decisionId?: number; feedback?: string }[] = []
     await requestChanges(
@@ -4185,6 +4186,7 @@ describe('runTask continuing from a branch a person sent back', () => {
       },
       id,
       note,
+      waive,
     )
     const [decided] = await getDb()
       .select()
@@ -4232,6 +4234,71 @@ describe('runTask continuing from a branch a person sent back', () => {
       expect(prompt).toContain(note)
       expect(prompt).toContain("owner's request takes precedence")
     }
+  })
+
+  it('leaves an acceptance id the owner waived out of the review, so an approval delivers (#1684)', async () => {
+    const id = await seedTask()
+    branchPushed()
+    await getDb()
+      .update(task)
+      .set({ stage: 'handoff', headSha: 'oldsha1', pullRequestUrl: PR_URL })
+      .where(eq(task.id, id))
+    await getDb()
+      .insert(changePlan)
+      .values({
+        taskId: id,
+        baseSha: 'cut0001',
+        harness: 'fake-agent',
+        plan: {
+          acceptance: [
+            { id: 'A1', statement: 'it truncates', evidence: 'truncate.test.js' },
+            {
+              id: 'A17',
+              statement: 'the workflow declares push and pull_request triggers',
+              evidence: '.github/workflows/ci.yml',
+            },
+          ],
+          files: [{ path: 'src/truncate.js', why: 'the function' }],
+          order: [],
+          risks: [],
+          proof: [],
+          outOfScope: [],
+        },
+      })
+    const note = 'Deliver without the workflow: a person adds ci.yml later.'
+    // The reviewer says A17 is not met, as the round before the fix did: a waived id is not held either way.
+    const reviewer = reviewerSaying(
+      'Looked at it.\n' +
+        verdictBlock({
+          verdict: 'approve',
+          summary: 'The missing CI workflow is accepted by the owner.',
+          findings: [],
+          acceptance: [
+            { id: 'A1', met: true, where: 'truncate.test.js' },
+            { id: 'A17', met: false, where: 'no .github/workflows/ci.yml' },
+          ],
+        }),
+    )
+    const { result } = await sendBackAndRun(
+      id,
+      note,
+      { harness: resumableBuilder(), reviewer },
+      undefined,
+      ['A17'],
+    )
+
+    expect(result).toMatchObject({ status: 'done' })
+    expect(reviewer.prompts).toHaveLength(1)
+    const prompt = reviewer.prompts[0]!
+    expect(prompt).toContain('- A1: it truncates (evidence: truncate.test.js)')
+    expect(prompt).not.toContain(
+      '- A17: the workflow declares push and pull_request triggers (evidence',
+    )
+    expect(prompt).toContain('The owner waived these')
+    const [round] = await reviewsOf(id)
+    expect(round.findings as Finding[]).not.toContainEqual(
+      expect.objectContaining({ class: 'acceptance' }),
+    )
   })
 
   /** A task that ended resolved with no change: no pull request, and no branch on GitHub. */

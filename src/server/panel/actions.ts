@@ -2,8 +2,10 @@ import { issueRef } from '../factory/item-ref'
 import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
+import type { ChangePlan } from '../factory/change-plan'
 import {
   agentMessage,
+  changePlan,
   decision,
   finding,
   question,
@@ -119,6 +121,8 @@ async function requeue(
    * once the conditional update moved the task, and before its run is queued, so a refusal leaves it undone.
    */
   afterClaim?: () => Promise<void>,
+  /** The acceptance ids the owner waived in this send-back, already checked against the task's plan (#1684). */
+  waive?: string[],
 ): Promise<number | null> {
   return deps.inTransaction(async (tx, enqueueRun) => {
     // What a person's send-back clears is kept on its intake, so withdrawing it can give it back. It is read
@@ -217,6 +221,7 @@ async function requeue(
         ...(kind === 'request_changes'
           ? { decisionId: made.id, restore: { ...before, autoMerge: stopped } }
           : {}),
+        ...(waive && waive.length > 0 ? { waive } : {}),
       },
     })
     if (conversation) {
@@ -490,11 +495,13 @@ export async function requestChanges(
   deps: Pick<ActionDeps, 'db' | 'inTransaction'> & Partial<ActionDeps>,
   taskId: number,
   note: string,
+  waive: string[] = [],
 ) {
   const text = note.trim()
   if (text === '') throw new ActionRefused('say what should change')
   const row = await load(deps.db, taskId)
   mustAllow(row, 'request_changes')
+  const waived = await planIds(deps.db, taskId, waive)
   await refuseWhileInMergeQueue(deps, row)
   const decisionId = await requeue(
     deps,
@@ -503,8 +510,36 @@ export async function requestChanges(
     'request_changes',
     text.slice(0, NOTE_MAX),
     row.headSha,
+    undefined,
+    false,
+    undefined,
+    undefined,
+    waived,
   )
   return { decisionId }
+}
+
+/**
+ * The acceptance ids a send-back waives (#1684), once each, every one an id of the task's latest plan: a waiver of
+ * an id the plan does not have is refused with the id, since the review would hold nothing different.
+ */
+async function planIds(db: Database, taskId: number, waive: string[]): Promise<string[]> {
+  const ids = [...new Set(waive.map((id) => id.trim()).filter((id) => id !== ''))]
+  if (ids.length === 0) return []
+  const [latest] = await db
+    .select({ plan: changePlan.plan })
+    .from(changePlan)
+    .where(eq(changePlan.taskId, taskId))
+    .orderBy(desc(changePlan.id))
+    .limit(1)
+  const known = new Set(
+    ((latest?.plan as ChangePlan | undefined)?.acceptance ?? []).map((a) => a.id),
+  )
+  const unknown = ids.filter((id) => !known.has(id))
+  if (unknown.length > 0) {
+    throw new ActionRefused(`the task's plan has no acceptance ${unknown.join(', ')} to waive`)
+  }
+  return ids
 }
 
 /**

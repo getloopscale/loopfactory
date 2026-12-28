@@ -8,6 +8,7 @@ import { storageFromUrl } from '../db/config'
 import {
   agentEvent,
   agentRun,
+  changePlan,
   coordinatorAction,
   decision,
   delivery,
@@ -1103,6 +1104,59 @@ describe('actions', () => {
         key: `task-${id}-auto${intake.id}`,
       },
     ])
+  })
+
+  describe('a send-back that waives acceptance (#1684)', () => {
+    async function planned() {
+      const id = await seed('handoff', { headSha: 'abc' })
+      await getDb()
+        .insert(changePlan)
+        .values({
+          taskId: id,
+          baseSha: 'base',
+          harness: 'fake-agent',
+          plan: {
+            acceptance: [
+              { id: 'A1', statement: 'it truncates', evidence: 'x' },
+              { id: 'A17', statement: 'the CI workflow runs the tests', evidence: 'ci.yml' },
+            ],
+            files: [],
+            order: [],
+            risks: [],
+            proof: [],
+            outOfScope: [],
+          },
+        })
+      return id
+    }
+
+    it('stores the waived ids of the plan with the send-back', async () => {
+      const id = await planned()
+      const { decisionId } = await requestChanges(deps(), id, 'Deliver without the workflow.', [
+        'A17',
+        ' A17 ',
+      ])
+      const [intake] = await getDb()
+        .select()
+        .from(stageEvent)
+        .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'intake')))
+      expect(intake.detail).toMatchObject({ decisionId, waive: ['A17'] })
+      expect(queued).toHaveLength(1)
+    })
+
+    it('refuses a waiver of an id the plan does not have, naming it, and queues nothing', async () => {
+      const id = await planned()
+      await expect(
+        requestChanges(deps(), id, 'Deliver without it.', ['A17', 'A99']),
+      ).rejects.toThrow("the task's plan has no acceptance A99 to waive")
+      expect(queued).toEqual([])
+      expect(await getDb().select().from(decision).where(eq(decision.taskId, id))).toEqual([])
+      const [row] = await getDb().select().from(task).where(eq(task.id, id))
+      expect(row.stage).toBe('handoff')
+      // A task without a plan has no id to waive.
+      const bare = await seed('handoff', { headSha: 'abc' })
+      await expect(requestChanges(deps(), bare, 'n', ['A1'])).rejects.toThrow(ActionRefused)
+    })
   })
 
   describe('a send-back of work whose pull request waits for its checks (#1073)', () => {

@@ -608,6 +608,36 @@ describe('task actions', () => {
     })
   })
 
+  it('waives an acceptance id of the latest plan with the send-back (#1684)', async () => {
+    const calls = serve({ 'POST /api/panel/tasks/5/changes': { decisionId: 1 } })
+    const plan = {
+      id: 1,
+      baseSha: 'abc',
+      harness: 'claude-code',
+      acceptance: [
+        { id: 'A1', statement: 'it truncates', evidence: 'x' },
+        { id: 'A17', statement: 'the CI workflow runs the tests', evidence: 'ci.yml' },
+      ],
+      files: [],
+      order: [],
+      risks: [],
+      proof: [],
+      outOfScope: [],
+      at: '2026-11-04T10:01:00Z',
+    }
+    render(<TaskActions detail={detail({ plans: [plan] })} onDone={noop} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for changes' }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Deliver without CI.' } })
+    fireEvent.click(
+      screen.getByRole('checkbox', {
+        name: 'Accept the work without A17: the CI workflow runs the tests',
+      }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Send back' }))
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0].body).toEqual({ note: 'Deliver without CI.', waive: ['A17'] })
+  })
+
   it('shows the reason when the server refuses', async () => {
     serve({
       'POST /api/panel/tasks/5/approve': () =>
