@@ -968,6 +968,8 @@ export const ptBR: Copy = {
     artifactOmitted: (reason: string) => `Não guardado: ${reason}`,
     evidence: 'Evidências',
     noChecks: 'Nenhuma verificação rodou ainda.',
+    noChecksAsked:
+      'Nenhuma verificação rodou: o agente parou para perguntar antes que o trabalho fosse verificado. As verificações rodam depois da sua resposta.',
     evidenceMeta: (sha: string, exit: number, secs: string) =>
       `em ${sha}, saída ${exit}, ${secs} s`,
     testProof: 'Prova dos testes',

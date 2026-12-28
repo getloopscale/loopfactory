@@ -714,6 +714,8 @@ export const en = {
     artifactOmitted: (reason: string) => `Not kept: ${reason}`,
     evidence: 'Evidence',
     noChecks: 'No checks have run yet.',
+    noChecksAsked:
+      'No check has run: the agent stopped to ask before its work was checked. The checks run after your answer.',
     evidenceMeta: (sha: string, exit: number, secs: string) => `on ${sha}, exit ${exit}, ${secs} s`,
     testProof: 'Test proof',
     testProofOutcome: {

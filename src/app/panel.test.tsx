@@ -461,6 +461,71 @@ describe('task page', () => {
     expect(screen.getByText('paulo answered: Yes')).toBeDefined()
   })
 
+  describe('an open question with no checks run (#1693)', () => {
+    const asking = () =>
+      detail({
+        task: { ...base, stage: 'waiting', column: 'waiting', headSha: null },
+        evidence: [],
+        questions: [
+          {
+            id: 1,
+            body: 'Earlier?',
+            askedAt: '2026-11-04T10:00:00Z',
+            answer: 'Yes',
+            answeredBy: 'paulo',
+            answeredAt: '2026-11-04T10:01:00Z',
+          },
+          {
+            id: 7,
+            body: 'Proceed with docs/status.md?',
+            askedAt: '2026-11-04T10:10:00Z',
+            answer: null,
+            answeredBy: null,
+            answeredAt: null,
+          },
+        ],
+      })
+
+    it('answers the waiting question from the task page', async () => {
+      const calls = serve({
+        'GET /api/panel/tasks/5': asking(),
+        'POST /api/requests/5/answer': { taskId: 5, questionId: 7, commentId: '1' },
+      })
+      renderTask()
+      await screen.findByText('Proceed with docs/status.md?')
+      // One box, for the open question only.
+      const boxes = screen.getAllByRole('textbox', { name: en.requests.answerLabel })
+      expect(boxes).toHaveLength(1)
+      fireEvent.change(boxes[0]!, { target: { value: 'Keep it unchanged' } })
+      fireEvent.click(screen.getByRole('button', { name: en.requests.send }))
+      expect(await screen.findByText(en.requests.answered)).toBeDefined()
+      const sent = calls.find((c) => c.method === 'POST')
+      expect(sent?.url).toBe('/api/requests/5/answer')
+      expect(sent?.body).toEqual({ questionId: 7, text: 'Keep it unchanged' })
+    })
+
+    it('says no check ran because the agent asked, on the question and in Evidence', async () => {
+      serve({ 'GET /api/panel/tasks/5': asking() })
+      renderTask()
+      const questions = await screen.findByRole('region', { name: en.task.questions })
+      expect(within(questions).getByText(en.task.noChecksAsked)).toBeDefined()
+      const evidence = screen.getByRole('region', { name: en.task.evidence })
+      expect(within(evidence).getByText(en.task.noChecksAsked)).toBeDefined()
+      expect(within(evidence).queryByText(en.task.noChecks)).toBeNull()
+    })
+
+    it('offers no answer box once the task is not waiting', async () => {
+      serve({
+        'GET /api/panel/tasks/5': { ...asking(), task: { ...base, stage: 'failed' } },
+      })
+      renderTask()
+      await screen.findByText('Proceed with docs/status.md?')
+      expect(screen.queryByRole('textbox', { name: en.requests.answerLabel })).toBeNull()
+      expect(screen.queryByText(en.task.noChecksAsked)).toBeNull()
+      expect(screen.getByText(en.task.noChecks)).toBeDefined()
+    })
+  })
+
   it('puts the question before the conversation', async () => {
     serve({
       'GET /api/panel/tasks/5': detail({
