@@ -19,6 +19,7 @@ import { CODE_EVENT_KINDS, CODE_MODES, CODE_STATES, type CodeDiff } from '../../
 import type { DoctorReport, ProvenCheck, ProviderProofs, StoredProof } from '../../shared/panel'
 import { FINDING_STATES, JOURNEY_STATES, ROUND_STATES, SEVERITIES } from '../release-check/decide'
 import { ATTEMPT_OUTCOMES } from '../self-deploy/decide'
+import { OUTCOME_LABELS } from '../trace/outcome'
 
 /** Raw bytes: a file a check wrote. */
 const bytea = customType<{ data: Buffer }>({
@@ -339,6 +340,11 @@ export type AnswerReply = {
   source: 'comment' | 'automated' | 'board'
   /** Ask for changes on this question, recorded with the owner's decision. */
   requestChanges?: true
+  /**
+   * The deleted test files the owner withdrew the guard's finding for, chosen on the board (#1642): never read from
+   * text. Only a board reply of the verified owner carries them (`guardWaivers`).
+   */
+  waives?: string[]
   commentId?: string
   authorId?: number
   association?: string
@@ -588,6 +594,44 @@ export const watch = pgTable('watch', {
   /** When a person said they dealt with a red main, so it leaves the inbox. */
   acknowledgedAt: timestamp('acknowledged_at', { withTimezone: true }),
 })
+
+/**
+ * The factory's indicators watched after it integrated a change to its own agent configuration by itself
+ * (#1657). One per merge commit: an indicator that leaves its band opens one revert, which a person merges or
+ * closes.
+ */
+export const configurationWatch = pgTable(
+  'configuration_watch',
+  {
+    id: serial('id').primaryKey(),
+    taskId: integer('task_id')
+      .notNull()
+      .references(() => task.id),
+    repository: text('repository').notNull(),
+    issueNumber: integer('issue_number').notNull(),
+    /** The merge commit on the integration branch. */
+    sha: text('sha').notNull(),
+    /** The pull request that was merged, which is what a revert undoes. */
+    pullRequestNumber: integer('pull_request_number').notNull(),
+    /** When the integration was recorded: the indicators before it are the baseline. */
+    integratedAt: timestamp('integrated_at', { withTimezone: true }).notNull(),
+    status: text('status', {
+      // `reverting` is taken before the revert is opened, so two passes never open two.
+      enum: ['watching', 'reverting', 'reverted', 'clear'],
+    })
+      .notNull()
+      .default('watching'),
+    /** The indicators that left their band, the first one heading the revert. */
+    indicator: text('indicator'),
+    /** The revert pull request, once the factory opened one. */
+    revertUrl: text('revert_url'),
+    /** What the watch ended with: the bands and deliveries, or why no revert was opened. */
+    detail: text('detail'),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
+    endedAt: timestamp('ended_at', { withTimezone: true }),
+  },
+  (t) => [unique('configuration_watch_commit').on(t.repository, t.sha)],
+)
 
 /**
  * One execution of an agent: a build pass, a rework, a pass that continued after an answer, or a
@@ -2025,4 +2069,23 @@ export const configurationRevision = pgTable(
       .on(t.repositoryId, t.section)
       .where(sql`${t.state} = 'active'`),
   ],
+)
+
+/**
+ * An outcome of a task sent to Looptrace on one of its passes (#1663): the row is the claim that sends it once per
+ * pass and outcome, whatever number of sweeps see it. Written only when the trace endpoint is set.
+ */
+export const traceOutcome = pgTable(
+  'trace_outcome',
+  {
+    runId: integer('run_id')
+      .notNull()
+      .references(() => agentRun.id, { onDelete: 'cascade' }),
+    outcome: text('outcome', { enum: OUTCOME_LABELS }).notNull(),
+    score: integer('score').notNull(),
+    reason: text('reason').notNull(),
+    /** When the outcome settled: the time of the span. */
+    at: timestamp('at', { withTimezone: true }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.runId, t.outcome] })],
 )

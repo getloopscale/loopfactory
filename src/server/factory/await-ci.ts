@@ -22,6 +22,7 @@ import {
   decideWaitingIntegration,
   evidenceOfNote,
   fixedBaseNote,
+  pushesToBranch,
   type WaitingIntegration,
   type WaitingStep,
 } from './ci-wait'
@@ -33,6 +34,7 @@ import {
   describeDelivery,
   describeIntegration,
   releaseByMode,
+  taskMerge,
   type Handed,
 } from './integration'
 import { fixGoesFirst, lineHolds } from '../line/incident'
@@ -45,7 +47,7 @@ import { raiseFinding, type Found } from './findings'
 import { appBotUserId } from './issue-trust'
 import { itemRef } from './item-ref'
 import { itemIdentifier, squashTitle } from './run-support'
-import { mergeQueueRefusal } from './merge-queue'
+import { mergeQueueHold, mergeQueueRefusal } from './merge-queue'
 import { selfCiRefusal } from './self-ci'
 
 export type AwaitCiDeps = {
@@ -96,6 +98,11 @@ export type AwaitCiResult = {
   errors: string[]
   /** Failed checks whose evidence GitHub would not give: the work went back with their links only. */
   unreadEvidence: string[]
+  /**
+   * Tasks left waiting, with the reason, because their pull request is in the merge queue: the run their step
+   * would queue pushes to its branch, which takes it out of the queue (#1625).
+   */
+  inMergeQueue: { taskId: number; reason: string }[]
 }
 
 type Waiting = {
@@ -439,10 +446,17 @@ async function integrateHeld(
       .where(and(eq(task.id, row.id), eq(task.awaitingCiSha, verifiedSha)))
     return false
   }
-  const merged = await deps.api.mergePullRequest(row.repository, token, number, verifiedSha, {
-    method: 'squash',
-    title: squashTitle(row.issueTitle, row.issueNumber, itemIdentifier(row)),
-  })
+  // A repository that keeps the merge is never squashed by the factory (#1611).
+  const merged = await deps.api.mergePullRequest(
+    row.repository,
+    token,
+    number,
+    verifiedSha,
+    taskMerge(
+      w.pullRequestOnly ? 'pull_request' : undefined,
+      squashTitle(row.issueTitle, row.issueNumber, itemIdentifier(row)),
+    ),
+  )
   return finish(deps, w, merged.sha)
 }
 
@@ -717,6 +731,21 @@ async function take(
 ) {
   const { row } = w
   const { result } = at
+  // Nothing the factory starts pushes to a pull request in the merge queue: the push would take it out (#1625).
+  if (pushesToBranch(step)) {
+    const queued = await mergeQueueHold(
+      deps.api,
+      row.repository,
+      w.token,
+      w.number,
+      row.pullRequestUrl ?? `#${w.number}`,
+    )
+    if (queued) {
+      result.waiting += 1
+      result.inMergeQueue.push({ taskId: row.id, reason: queued })
+      return
+    }
+  }
   switch (step.kind) {
     case 'wait':
       result.waiting += 1
@@ -791,6 +820,7 @@ export async function pollAwaitingIntegrations(deps: AwaitCiDeps): Promise<Await
     resumed: [],
     errors: [],
     unreadEvidence: [],
+    inMergeQueue: [],
   }
   // First: an integration claimed and left incomplete is finished before anything new is claimed.
   await resumeCompletions(deps, result)

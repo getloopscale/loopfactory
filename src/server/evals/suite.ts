@@ -5,8 +5,10 @@ import { SECURITY_EFFORT_CEILING } from '../../shared/panel'
 import { agentConfigurationChanged } from './cases'
 import { completePass, RECEIPT_VERSION, type Pass } from './check-receipt'
 import {
+  compareHeldOut,
   compareWithBaseline,
   failedForEnvironment,
+  type HeldOutComparison,
   type AgentSetup,
   type Baseline,
   type CaseResult,
@@ -92,7 +94,7 @@ export async function checkFromTestStart(
   testStartedAt: number,
   input: Omit<Parameters<typeof checkBeforeDeploy>[0], 'setup' | 'runQuick'> & {
     readSetup: () => Promise<AgentSetup>
-    runQuick: (testStartedAt: number) => Promise<{ results: CaseResult[]; skipped: string[] }>
+    runQuick: (testStartedAt: number) => Promise<QuickRun>
     now?: () => number
   },
 ): Promise<DeployCheck> {
@@ -374,7 +376,15 @@ export type DeployCheck = {
   changed: string[]
   /** What the cost did against the baseline (`Comparison.costNotes`). It is printed and never decides `ok`. */
   costNotes: string[]
+  /** The held-out cases, apart from the quick ones, when the run drew any (#1658). */
+  heldOut?: HeldOutComparison
 }
+
+/** The held-out cases a run drew and what they came to; never part of the quick set's results. */
+export type HeldOutRun = { seed: string; ids: string[]; results: CaseResult[] }
+
+/** What the quick set came to, with the held-out cases drawn beside it. */
+export type QuickRun = { results: CaseResult[]; skipped: string[]; heldOut?: HeldOutRun }
 
 /**
  * The gate before a deploy: when a file that steers the agents changed since the baseline's commit, or the
@@ -386,7 +396,7 @@ export async function checkBeforeDeploy(input: {
   baseline: Baseline
   changedPaths: string[]
   setup: AgentSetup
-  runQuick: () => Promise<CaseResult[] | { results: CaseResult[]; skipped: string[] }>
+  runQuick: () => Promise<CaseResult[] | QuickRun>
   /** The quick set's ids. Given, each must have passed in the baseline, and one that fails now fails the gate. */
   quickIds: string[]
 }): Promise<DeployCheck> {
@@ -397,11 +407,13 @@ export async function checkBeforeDeploy(input: {
   ]
   if (changed.length === 0) return { ran: false, ok: true, reasons: [], changed, costNotes: [] }
   const ran = await input.runQuick()
-  const { results, skipped } = Array.isArray(ran) ? { results: ran, skipped: [] } : ran
+  const { results, skipped, heldOut }: QuickRun = Array.isArray(ran) ? { results: ran, skipped: [] } : ran
   const missing = input.candidate
     ? input.quickIds.filter((id) => !results.some((result) => result.id === id))
     : []
-  const compared = compareWithBaseline(results, input.baseline)
+  const fixed = compareWithBaseline(results, input.baseline)
+  // The held-out cases are compared apart: a change that passes the quick set and falls on them is refused (#1658).
+  const compared = heldOut ? compareHeldOut(fixed, heldOut) : fixed
   // A quick case the run left is not measured, so the gate cannot say it did not regress.
   const unmeasured = `the run left ${skipped.length} quick case(s) unmeasured: ${skipped.join(', ')}`
   // A case the environment failed ("[unavailable]", a killed sandbox) says nothing about the agents, and the
@@ -430,7 +442,14 @@ export async function checkBeforeDeploy(input: {
       : []),
     ...compared.reasons,
   ]
-  return { ran: true, ok: reasons.length === 0, reasons, changed, costNotes: compared.costNotes }
+  return {
+    ran: true,
+    ok: reasons.length === 0,
+    reasons,
+    changed,
+    costNotes: compared.costNotes,
+    ...(compared.heldOut ? { heldOut: compared.heldOut } : {}),
+  }
 }
 
 export type RunOutcome = {
@@ -504,6 +523,7 @@ export async function checkWithRecord(
     return { ran: false, ok: true, reasons: [], changed: [], costNotes: [], accepted: found.fingerprint }
   let skipped = 0
   let results: CaseResult[] = []
+  let heldOut: HeldOutRun | undefined
   const checked = await checkFromTestStart(testStartedAt, {
     ...input,
     readSetup: async () => setup,
@@ -511,6 +531,7 @@ export async function checkWithRecord(
       const ran = await input.runQuick(at)
       skipped = ran.skipped.length
       results = ran.results
+      heldOut = ran.heldOut
       return ran
     },
   })
@@ -549,6 +570,7 @@ export async function checkWithRecord(
           caseJudge ? [{ id, verdict: caseJudge.verdict }] : [],
         ),
       },
+      ...(heldOut ? { heldOut: { seed: heldOut.seed, ids: heldOut.ids } } : {}),
     })
   } catch (error) {
     return { ...checked, recorded: false, notRecorded: `the record could not be written: ${String(error)}` }

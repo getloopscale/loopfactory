@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useSearchParams } from 'react-router'
 
 import type { PendingScorers as Pending, SelfImprovementBoard } from '../../shared/panel'
 import {
@@ -51,8 +52,23 @@ export default function SelfImprovementPage() {
   // Read on GitHub, apart from the board, so a GitHub that does not answer leaves the rest of the page.
   const pending = useResource<Pending>('/api/panel/self-improvement/scorers', { stream: false })
   const [picked, setPicked] = useState<string>()
-  const [tab, setTab] = useState<Tab>('verdicts')
-  const [filter, setFilter] = useState<VerdictFilter>('all')
+  const [params, setParams] = useSearchParams()
+  const tab = TABS.find((name) => name === params.get('tab')) ?? TABS[0]
+  const filter: VerdictFilter =
+    VERDICT_FILTERS.find((name) => name === params.get('filter')) ?? 'all'
+  /** Keeps a choice in the address, where a reload or a shared link finds it. The first one is left out. */
+  const choose = (key: 'tab' | 'filter', value: string, first: string) =>
+    setParams(
+      (current) => {
+        const next = new URLSearchParams(current)
+        if (value === first) next.delete(key)
+        else next.set(key, value)
+        return next
+      },
+      { replace: true },
+    )
+  const setTab = (value: Tab) => choose('tab', value, TABS[0])
+  const setFilter = (value: VerdictFilter) => choose('filter', value, 'all')
   const data = board.data
 
   if (!data) {
@@ -174,8 +190,11 @@ export default function SelfImprovementPage() {
             passing={data.limits.passingScore}
           />
         ))}
-        <PendingScorers pending={pending.data?.scorers ?? []} />
-        {pending.error ? <p className="mt-2 text-xs text-destructive">{pending.error}</p> : null}
+        <PendingScorers
+          pending={pending.data?.scorers ?? []}
+          error={pending.error}
+          onRetry={pending.reload}
+        />
       </Pane>
       <Pane>
         <Surface padded={false}>

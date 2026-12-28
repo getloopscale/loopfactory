@@ -1,0 +1,256 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, it, vi } from 'vitest'
+import { FakeSandbox } from '../factory/fake-sandbox'
+import type { EvalCase } from './cases'
+import type { TrialReceipt } from './check-receipt'
+import type { Baseline, Comparison } from './compare'
+import { evaluationPassed, judgeTrial } from './evaluate-change'
+import type { Judgement } from './judge-case'
+
+const c: EvalCase = JSON.parse(readFileSync('evals/cases.json', 'utf8'))[0]
+const baseline: Baseline = {
+  setup: {},
+  commit: 'old',
+  ranAt: 'then',
+  results: [
+    {
+      id: c.id,
+      passed: true,
+      reason: 'passed',
+      attempts: 1,
+      reviewRounds: 1,
+      durationMs: 1,
+      costUsd: 1,
+    },
+  ],
+}
+const signal = new AbortController().signal
+const access = { sandbox: new FakeSandbox(), login: 'login', github: 'read' }
+const delivery = { sha: 'b'.repeat(40), bundle: Buffer.from('bundle') }
+
+it('judges the delivery despite a forged result, receipt and approving reviewer', async () => {
+  const run = async () => ({
+    delivery,
+    transcript: Buffer.from('approved'),
+    result: { passed: true },
+    receipt: { ok: true },
+  })
+  const judge = vi.fn(async () => ({
+    status: 'failed' as const,
+    reason: 'failed checks',
+    failedTestIds: ['answer'],
+  }))
+  const result = await judgeTrial('owner/factory', 'sha', [c], baseline, access, signal, run, judge)
+  expect(judge).toHaveBeenCalledWith(
+    { sandbox: access.sandbox, signal, evaluationReadToken: access.github },
+    c,
+    delivery,
+  )
+  expect(result.comparison).toMatchObject({
+    ok: false,
+    regressions: [c.id],
+    now: { cases: 1, passed: 0 },
+  })
+})
+
+it('keeps unavailable and unverified deliveries out of the pass count', async () => {
+  const run = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('missing'))
+    .mockResolvedValue({ delivery, transcript: Buffer.alloc(0) })
+  const other = { ...c, id: 'second' }
+  const result = await judgeTrial(
+    'owner/factory',
+    'sha',
+    [c, other],
+    { ...baseline, results: [...baseline.results, { ...baseline.results[0], id: other.id }] },
+    access,
+    signal,
+    run,
+    async () => ({ status: 'unverified', reason: 'untrusted report' }),
+  )
+  expect(result.comparison).toMatchObject({
+    ok: false,
+    unmeasured: [c.id, other.id],
+    now: { passed: 0 },
+  })
+})
+
+it('counts a failing reference test against an approved branch and removes repository access before checks', async () => {
+  const sandbox = new FakeSandbox((command) => {
+    if (command.includes('prepare.cjs'))
+      return {
+        stdout: JSON.stringify({
+          head: delivery.sha,
+          tests: ['answer.test.js'],
+          scripts: { test: 'vitest run' },
+        }),
+      }
+    if (command.includes('dd if=')) {
+      const failed = command.includes('judge-candidate')
+      const status = failed ? 'failed' : 'passed'
+      const report = {
+        success: !failed,
+        numFailedTests: Number(failed),
+        numFailedTestSuites: Number(failed),
+        numTotalTests: 1,
+        numPassedTests: Number(!failed),
+        testResults: [
+          {
+            name: '/tmp/judge-work/answer.test.js',
+            status,
+            assertionResults: [{ title: 'answer', ancestorTitles: [], status }],
+          },
+        ],
+      }
+      return { stdout: Buffer.from(JSON.stringify(report)).toString('base64') + '.' }
+    }
+    if (command.startsWith('bwrap ') && command.includes('judge-candidate')) return { exitCode: 1 }
+  })
+  const example = {
+    ...c,
+    original: { ...c.original, mergedSha: 'c'.repeat(40) },
+    checks: [{ name: 'test', command: 'npm test' }],
+  }
+  const judged = await judgeTrial(
+    'o/r',
+    'sha',
+    [example],
+    baseline,
+    { ...access, sandbox },
+    signal,
+    async () => ({ delivery, transcript: Buffer.from('approved') }),
+  )
+  expect(judged.results[0].verdict).toMatchObject({ status: 'failed', exitCode: 1 })
+  expect(judged.comparison.regressions).toEqual([c.id])
+  expect(sandbox.ran[0].egress[0].headers).toBeDefined()
+  expect(
+    sandbox.ran.filter((r) => r.command.startsWith('bwrap ')).map((r) => r.egress[0].headers),
+  ).toEqual([undefined, undefined])
+}, 15000)
+
+it('judges a failing bundle even when the runner exits nonzero after writing it', async () => {
+  const sandbox = new FakeSandbox((command) => {
+    if (command.includes('candidate-runner.ts')) return { exitCode: 1 }
+    if (command.includes('dd if=')) {
+      const text = command.includes('delivery.bundle')
+        ? `# v2 git bundle\n${delivery.sha} HEAD\n\nPACK`
+        : 'approved'
+      return { stdout: Buffer.from(text).toString('base64') + '.' }
+    }
+  })
+  const judge = vi.fn(async () => ({
+    status: 'failed' as const,
+    reason: 'reference failed',
+    failedTestIds: ['answer'],
+  }))
+  const result = await judgeTrial(
+    'owner/factory',
+    'a'.repeat(40),
+    [c],
+    baseline,
+    { ...access, sandbox },
+    signal,
+    undefined,
+    judge,
+  )
+  expect(judge).toHaveBeenCalledOnce()
+  expect(result.comparison.regressions).toEqual([c.id])
+})
+
+it('stops before paying for a judge if approval was withdrawn during the candidate run', async () => {
+  const run = vi.fn(async () => ({ delivery, transcript: Buffer.alloc(0) }))
+  const judge = vi.fn()
+  const pending = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false)
+  await expect(
+    judgeTrial('owner/factory', 'sha', [c], baseline, access, signal, run, judge, pending),
+  ).rejects.toThrow('superseded')
+  expect(run).toHaveBeenCalledOnce()
+  expect(judge).not.toHaveBeenCalled()
+})
+
+describe('evaluationPassed', () => {
+  const allPassed = { cases: 2, passed: 2, passRate: 1, meanCostUsd: 0, meanDurationMs: 0 }
+  const receipt = (
+    results: { id: string; verdict: Judgement }[] = [],
+    comparison: Partial<Comparison> = {},
+  ): TrialReceipt => ({
+    mode: 'trial',
+    fingerprint: 'fp',
+    commit: 'a'.repeat(40),
+    trustedCommit: 'b'.repeat(40),
+    completedAt: 'now',
+    baselineCommit: 'old',
+    results,
+    comparison: {
+      ok: true,
+      reasons: [],
+      costNotes: [],
+      regressions: [],
+      improvements: [],
+      unmeasured: [],
+      pValue: 1,
+      now: allPassed,
+      before: allPassed,
+      ...comparison,
+    },
+  })
+  const failed: Judgement = { status: 'failed', reason: 'failed', failedTestIds: ['t'] }
+  const none = { ...allPassed, passed: 0, passRate: 0 }
+
+  it('passes only a comparison that refuses nothing and counts every case it measured as passed', () => {
+    expect(evaluationPassed(receipt())).toBe(true)
+  })
+
+  // A failed verdict disproves a pass; one the candidate caused by breaking its tests is never a pass (#1482 review).
+  it('refuses cases that failed, even when the baseline failed them too', () => {
+    const results = [
+      { id: 'a', verdict: failed },
+      { id: 'b', verdict: failed },
+    ]
+    expect(evaluationPassed(receipt(results, { now: none, before: none }))).toBe(false)
+    expect(evaluationPassed(receipt(results))).toBe(false)
+  })
+
+  it('refuses a comparison that counts any measured case as not passed', () => {
+    expect(evaluationPassed(receipt([], { now: { ...allPassed, passed: 1 } }))).toBe(false)
+    expect(evaluationPassed(receipt([], { now: none, before: none }))).toBe(false)
+  })
+
+  // Every unverified outcome after the delivery is uploaded is one the candidate can cause (#1482 review).
+  it.each([
+    'Could not apply the delivery',
+    'Invalid candidate Vitest report',
+    'Command timed out',
+    "the report runs with the candidate's identity and cannot prove a pass",
+  ])('refuses a pass that leaves out a case judged unverified: %s', (reason) => {
+    const left: Judgement = { status: 'unverified', reason }
+    // Within the comparison's own tolerance, so only the pass rule can refuse it.
+    expect(evaluationPassed(receipt([{ id: 'c', verdict: left }], { unmeasured: ['c'] }))).toBe(
+      false,
+    )
+    // Nor one the comparison did not list as unmeasured: an unverified verdict never counts toward a pass.
+    expect(evaluationPassed(receipt([{ id: 'c', verdict: left }]))).toBe(false)
+  })
+
+  it('refuses a refused comparison, an unmeasured case, an error or nothing measured', () => {
+    expect(evaluationPassed(receipt([], { ok: false }))).toBe(false)
+    const unmeasured: Judgement = { status: 'unmeasured', reason: 'Could not obtain' }
+    expect(evaluationPassed(receipt([{ id: 'c', verdict: unmeasured }], { unmeasured: ['c'] }))).toBe(
+      false,
+    )
+    expect(evaluationPassed({ error: 'Evaluation unavailable' })).toBe(false)
+    expect(evaluationPassed({ ...receipt(), error: 'not written' })).toBe(false)
+    const empty = { ...allPassed, cases: 0, passed: 0 }
+    expect(evaluationPassed(receipt([], { now: empty, before: empty }))).toBe(false)
+  })
+
+  // The trial judge records every case it measured as not passed, so it can never integrate on its own.
+  it('never passes what judgeTrial measures with a judge that cannot attest a pass', async () => {
+    const run = async () => ({ delivery, transcript: Buffer.from(''), result: {}, receipt: {} })
+    for (const verdict of [failed, { status: 'unverified' as const, reason: 'cannot prove' }]) {
+      const judged = await judgeTrial('o/r', delivery.sha, [c], baseline, access, signal, run, async () => verdict)
+      expect(evaluationPassed({ ...receipt(), ...judged })).toBe(false)
+    }
+  })
+})

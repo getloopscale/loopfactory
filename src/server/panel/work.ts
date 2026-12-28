@@ -32,6 +32,7 @@ import type {
 import { leadTimeLimitsProblem } from '../../shared/lead-time'
 import { MAX_RUN_MINUTES, MIN_RUN_MINUTES } from '../../shared/panel'
 import { ActionRefused } from './actions'
+import { MAX_COMMAND } from './repository-schema'
 
 /** The label that asks the factory to take an issue. */
 export const FACTORY_LABEL = 'factory'
@@ -114,10 +115,10 @@ const MAX_CHECKS = 8
 const MAX_DOMAINS = 20
 const MAX_ARTIFACT_PATHS = 10
 
-/** A command the sandbox runs as the owner typed it: one line, not empty, at most 500 characters. */
+/** A command the sandbox runs as the owner typed it: one line, not empty, at most `MAX_COMMAND` characters. */
 function oneLineCommand(command: string): boolean {
   const trimmed = command.trim()
-  return trimmed !== '' && trimmed.length <= 500 && !trimmed.includes('\n')
+  return trimmed !== '' && trimmed.length <= MAX_COMMAND && !trimmed.includes('\n')
 }
 
 function checksProblem(checks: NonNullable<RepositoryPatch['checks']>): string | undefined {
@@ -130,7 +131,7 @@ function checksProblem(checks: NonNullable<RepositoryPatch['checks']>): string |
     if (names.has(check.name)) return `two checks are named "${check.name}"`
     names.add(check.name)
     if (!oneLineCommand(check.command)) {
-      return `the command of "${check.name}" must be one line of at most 500 characters`
+      return `the command of "${check.name}" must be one line of at most ${MAX_COMMAND} characters`
     }
     const declared = check.artifacts ?? []
     if (declared.length > MAX_ARTIFACT_PATHS || !declared.every(safeArtifactPath)) {
@@ -143,7 +144,8 @@ function checksProblem(checks: NonNullable<RepositoryPatch['checks']>): string |
 /** Fixes take the limits of checks: as many, and each command as long. */
 function fixesProblem(fixes: string[]): string | undefined {
   if (fixes.length > MAX_CHECKS) return `at most ${MAX_CHECKS} fixes`
-  if (!fixes.every(oneLineCommand)) return 'each fix must be one line of at most 500 characters'
+  if (!fixes.every(oneLineCommand))
+    return `each fix must be one line of at most ${MAX_COMMAND} characters`
   return undefined
 }
 

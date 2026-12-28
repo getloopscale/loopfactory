@@ -9,7 +9,8 @@ import { openFollowUpIssue, requestChanges } from '../panel/actions'
 import { githubAppFromEnv } from '../factory/deps'
 import { fetchIssue } from '../github/issues'
 import { createIssuesApi } from '../github/issues-api'
-import { createGithubApi } from '../github/pulls'
+import type { GithubApp } from '../github/app'
+import { createGithubApi, type GithubApi } from '../github/pulls'
 
 import { currentIssueOf, type IssueReader } from './current-issue'
 
@@ -25,6 +26,12 @@ export async function recordAndQueue(
   queue: QueueClient,
   followUp: Reactions['followUp'] = fileFollowUp,
   readIssue: IssueReader = readGithubIssue,
+  // What a send-back asks GitHub: auto-merge to turn off (#1073), whether the pull request is in the merge queue
+  // (#1625). The App is read only when a send-back asks it.
+  pullRequests: { app: () => GithubApp; api: GithubApi } = {
+    app: () => githubAppFromEnv(),
+    api: createGithubApi(),
+  },
 ) {
   const client = await getPool().connect()
   try {
@@ -47,11 +54,12 @@ export async function recordAndQueue(
               {
                 db: inner,
                 inTransaction: (work) => work(inner, (input, key) => enqueue(input, key)),
-                // A task waiting for its checks has its auto-merge turned off first (#1073); only it reads the App.
+                // A task waiting for its checks has its auto-merge turned off first (#1073), and an open pull
+                // request is asked whether it is in the merge queue (#1625); only they read the App.
                 get github() {
-                  return githubAppFromEnv()
+                  return pullRequests.app()
                 },
-                api: createGithubApi(),
+                api: pullRequests.api,
               },
               taskId,
               note,

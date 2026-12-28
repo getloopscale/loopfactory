@@ -2,7 +2,8 @@ import { itemRef } from './item-ref'
 import { and, desc, eq, isNull } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 
-import { getPool } from '../db'
+import type { PoolClient } from 'pg'
+import { getPool, type Database } from '../db'
 import * as schema from '../db/schema'
 import { stageEvent, task } from '../db/schema'
 import { createGithubApi, type GithubApi } from '../github/pulls'
@@ -52,6 +53,8 @@ export type MergeDetail = {
   change?: ChangeFacts
   /** The risk of the change at the reviewed commit (#470). */
   risk?: RiskAssessment | undefined
+  /** The evaluation that passed for held agent configuration in `auto` (#1482). */
+  evaluation?: unknown
 }
 
 /** The change facts of the delivery, in the `done` event the indicators read. */
@@ -92,17 +95,7 @@ export async function enterMergeFrom(
   try {
     return await drizzle(client, { schema }).transaction(async (tx) => {
       if (!(await claim(tx as never))) return false
-      const [event] = await tx
-        .insert(stageEvent)
-        .values({ taskId, stage: 'merge', detail })
-        .returning({ id: stageEvent.id })
-      await tx.update(task).set({ stage: 'merge' }).where(eq(task.id, taskId))
-      await jobBackend().enqueueInTransaction(client, {
-        name: 'merge-task',
-        input: { taskId, sha: detail.sha },
-        idempotencyKey: `merge-${event.id}`,
-        ...AHEAD_OF_RUNS,
-      })
+      await recordMerge(tx as never, client, taskId, detail)
       return true
     })
   } finally {
@@ -157,6 +150,29 @@ export function mergeDetailFromHandoff(input: {
     ...(handoff.change ? { change: handoff.change as ChangeFacts } : {}),
     ...(handoff.risk ? { risk: handoff.risk as RiskAssessment } : {}),
   }
+}
+
+/**
+ * The writes of `enterMerge` inside a transaction the caller holds on `client`, with whatever check it made: the
+ * `merge` event, the stage and the `merge-task` job keyed by the event.
+ */
+export async function recordMerge(
+  tx: Database,
+  client: PoolClient,
+  taskId: number,
+  detail: MergeDetail,
+): Promise<void> {
+  const [event] = await tx
+    .insert(stageEvent)
+    .values({ taskId, stage: 'merge', detail })
+    .returning({ id: stageEvent.id })
+  await tx.update(task).set({ stage: 'merge' }).where(eq(task.id, taskId))
+  await jobBackend().enqueueInTransaction(client, {
+    name: 'merge-task',
+    input: { taskId, sha: detail.sha },
+    idempotencyKey: `merge-${event.id}`,
+    ...AHEAD_OF_RUNS,
+  })
 }
 
 /** What the last `merge` stage of the task recorded, or nothing when it never entered one. */
@@ -298,6 +314,7 @@ async function openAndIntegrate(
     branch: detail.branch,
     integration: integrationBranch(repo),
     title: detail.title,
+    ...(repo.delivery ? { delivery: repo.delivery } : {}),
   }
   // The claim: a task cancelled since the `merge_due` check is not in `merge` any more, and is left as it is.
   const claimed = await enterStageFrom(deps.db, row.id, ['merge'], 'pr', {

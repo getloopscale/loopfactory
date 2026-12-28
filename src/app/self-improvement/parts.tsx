@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { Fragment, useState } from 'react'
 import { Link } from 'react-router'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import type {
   ScorerDay,
@@ -121,7 +122,7 @@ function RoleLine({ rate, due, passing }: { rate: ScorerRateView; due: number; p
           <div className="flex items-baseline justify-between gap-2 text-xs">
             <span className="font-medium text-foreground">{c.roles[rate.role] ?? rate.role}</span>
             <span className="font-mono tabular-nums text-muted-foreground">
-              {share ? `${share} · ${c.judgedCount(rate.judged)}` : c.noneJudged}
+              {share ? <MetaLine items={[share, c.judgedCount(rate.judged)]} /> : c.noneJudged}
             </span>
           </div>
           <div className="mt-1.5">
@@ -338,7 +339,7 @@ export function Verdicts({
                   </td>
                   <td className={TABLE.td}>
                     <span className="block whitespace-nowrap font-medium text-foreground">
-                      #{v.issueNumber} · {c.roles[v.role] ?? v.role}
+                      <MetaLine items={[`#${v.issueNumber}`, c.roles[v.role] ?? v.role]} />
                     </span>
                     <span className="block font-mono text-[11px] text-muted-foreground">
                       {c.scorers[v.scorer] ?? v.title}

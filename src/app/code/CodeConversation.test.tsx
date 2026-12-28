@@ -201,7 +201,7 @@ describe('the conversation', () => {
 
   it('names the agent and the model of the session under the box', () => {
     render(<CodeConversation session={{ ...session('idle'), model: 'm-1' }} events={[]} />)
-    expect(screen.getByLabelText(`${c.by}: codex · m-1`)).toBeDefined()
+    expect(screen.getByLabelText(`${c.by}: codex, m-1`)).toBeDefined()
   })
 
   it('says a turn waits for a workspace until its turn starts', () => {

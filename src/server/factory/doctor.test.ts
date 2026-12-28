@@ -1070,12 +1070,18 @@ describe('providerChecksItem', () => {
     expect(item.cause).toContain('Docker')
     expect(item.cause).toContain('test')
     expect(item.cause).toContain('E2B')
+    expect(item.link).toBe('/repositories#prove-checks')
   })
 
   it('is unknown, not fine, for a provider the checks never ran on', () => {
     const item = providerChecksItem(providerHistory({ e2b: proof(['test']) }))
     expect(item.status).toBe('unknown')
     expect(item.cause).toContain('Docker')
+  })
+
+  it('links to the proof of the checks on the repositories page when they were never proven', () => {
+    const item = providerChecksItem(providerHistory({}), 'e2b')
+    expect(item.link).toBe('/repositories#prove-checks')
   })
 
   it('accepts install and test on the configured provider alone', () => {

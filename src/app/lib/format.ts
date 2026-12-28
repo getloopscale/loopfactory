@@ -72,7 +72,7 @@ export function stepLine(
   step: Extract<AgentStep, { agent: string }>,
   board: Copy['board'],
 ): string {
-  return [board.steps[step.step], stepCount(step, board)].filter((part) => part).join(' · ')
+  return [board.steps[step.step], stepCount(step, board)].filter((part) => part).join(', ')
 }
 
 /** One line for what works on a running task: the agent, its model and its step, or the checks. */
@@ -81,7 +81,7 @@ export function workingLine(step: AgentStep, board: Copy['board']): string {
     step.step === 'checks'
       ? [board.steps.checks, step.checks.join(', ')]
       : [...who(step), stepLine(step, board)]
-  return parts.filter((part) => part).join(' · ')
+  return parts.filter((part) => part).join(', ')
 }
 
 /** Who worked on a task last, and with which model when it was recorded. */
@@ -89,7 +89,7 @@ export const lastAgentLine = (seen: AgentSeen, board: Copy['board']) =>
   board.lastAgent(
     who(seen)
       .filter((part) => part)
-      .join(' · '),
+      .join(', '),
   )
 
 export const shortSha = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) : '')

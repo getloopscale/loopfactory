@@ -392,6 +392,51 @@ describe('markReadyForReview', () => {
   })
 })
 
+describe('pullRequestInMergeQueue', () => {
+  it('asks GraphQL whether the pull request is in the merge queue', async () => {
+    const { fetch, calls } = fakeFetch({
+      'GET /pulls/12': { status: 200, body: { node_id: 'PR_12' } },
+      'POST https://api.github.com/graphql': {
+        status: 200,
+        body: { data: { node: { isInMergeQueue: true } } },
+      },
+    })
+
+    expect(await createGithubApi(fetch).pullRequestInMergeQueue('o/r', 'tok', 12)).toBe(true)
+
+    const graphql = calls.find((c) => c.url.includes('graphql'))!
+    expect(graphql.auth).toBe('Bearer tok')
+    expect((graphql.body as { variables: object }).variables).toEqual({ id: 'PR_12' })
+    expect((graphql.body as { query: string }).query).toContain('isInMergeQueue')
+  })
+
+  it('answers false for a pull request out of the queue', async () => {
+    const { fetch } = fakeFetch({
+      'GET /pulls/12': { status: 200, body: { node_id: 'PR_12' } },
+      'POST https://api.github.com/graphql': {
+        status: 200,
+        body: { data: { node: { isInMergeQueue: false } } },
+      },
+    })
+
+    expect(await createGithubApi(fetch).pullRequestInMergeQueue('o/r', 'tok', 12)).toBe(false)
+  })
+
+  it('throws when GitHub does not say', async () => {
+    const { fetch } = fakeFetch({
+      'GET /pulls/12': { status: 200, body: { node_id: 'PR_12' } },
+      'POST https://api.github.com/graphql': {
+        status: 200,
+        body: { errors: [{ message: 'Resource not accessible by integration' }] },
+      },
+    })
+
+    await expect(createGithubApi(fetch).pullRequestInMergeQueue('o/r', 't', 12)).rejects.toThrow(
+      /o\/r#12 is in the merge queue: Resource not accessible by integration/,
+    )
+  })
+})
+
 describe('reopenPullRequest', () => {
   it('sets the pull request open and throws when GitHub refuses', async () => {
     const ok = fakeFetch({ 'PATCH /pulls/12': { status: 200 } })
@@ -865,6 +910,16 @@ describe('pull request state and merge', () => {
     await createGithubApi(fetch).mergePullRequest('o/r', 't', 9, 'abc', { method: 'merge' })
 
     expect(calls[0].body).toEqual({ sha: 'abc', merge_method: 'merge' })
+  })
+
+  it('rebases when asked, so each commit keeps its author (#1611)', async () => {
+    const { fetch, calls } = fakeFetch({
+      'PUT /pulls/9/merge': { status: 200, body: { sha: 'merge1' } },
+    })
+
+    await createGithubApi(fetch).mergePullRequest('o/r', 't', 9, 'abc', { method: 'rebase' })
+
+    expect(calls[0].body).toEqual({ sha: 'abc', merge_method: 'rebase' })
   })
 
   it('throws when GitHub refuses the merge, as it does when the head moved', async () => {

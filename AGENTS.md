@@ -58,7 +58,7 @@ src/server/         backend — never leaves the machine
                     `merge-task` opens and integrates the pull request of approved work, `conversation` delivers the
                     owner's messages to a stopped task's agent, `plan-run` splits a goal into issues,
                     `review-pull-request` reviews a pull request the factory did not open, `prove-checks` proves
-                    proposed checks, `release-check-round` runs a release check round on staging
+                    proposed checks, `evaluate-change` judges held configuration, `release-check-round` runs a release check round on staging
   line/             a stopped line: the decision over a red promotion and the `line_incident` reads and writes
   work-source/      what the factory asks of a tracker that is not GitHub (`contract.ts`), and which one a task uses
   linear/           Linear as a work source: signed webhook, GraphQL client, a rate-limit gate of its own
@@ -90,7 +90,11 @@ reads that file, not a convention.
   never written to a command, a file or an env var inside the sandbox. The GitHub credential is on the firewall
   only for the factory's own clone, fetch and push (`GithubGate` and `dropGithubCredential` in
   `factory/credential-renewal.ts`), never during an agent pass or a round of checks, and a token carries
-  `workflows` only for a push whose commits touch `.github/workflows`. Text that came from an issue
+  `workflows` only for a push whose commits touch `.github/workflows`. A Go repository's private modules
+  (`github.com/<owner>/*`) are downloaded during the clone, with a `contents: read` token for their repositories on
+  the firewall, and `GOPRIVATE` is written to the sandbox's go env, so a check or an agent builds from the module
+  cache with no credential (`factory/go-modules.ts`). The repositories that token may read come from the go.mod files
+  of the integration branch's commit, never from a branch an agent wrote. Text that came from an issue
   reaches git by file, never through a shell.
 - **A run waits in the queue for the sandbox provider, never fails for it.** Before its first stage a run waits
   while the account has `maxSandboxes` up (`untilSlotFree` in `factory/sandbox-slot.ts`). A refusal for credit or
@@ -544,7 +548,13 @@ reads that file, not a convention.
   (`guide-code`) reads sessions and events and writes nothing.
 - **The factory opens a revert and never merges it.** `watch-main` may open a pull request that
   reverts a release when its merge commit goes red. Nothing in `factory/watch.ts` calls a merge, and a
-  test fails if it does.
+  test fails if it does. The same holds after the factory integrates held agent configuration by itself (#1657):
+  the `measure` cron starts a `configuration_watch` for a `done` run of the factory's own repository with a merge
+  commit, a change that `heldForEvaluation` holds and no `handoff`, and reads every indicator of `metrics/config.ts`
+  after it against the days before it (`configurationRegression` in `metrics/config-watch.ts`, `CONFIGURATION_WATCH`).
+  One out of its band takes the watch before anything opens, so an integration gets one revert, labels the issue
+  `config-regression` and comments with the indicator, the band and the deliveries counted (`factory/config-watch.ts`,
+  whose GitHub calls hold no merge).
 - **A test checks behaviour, never the text of a document.** A test asserts what the system does or what an
   executable configuration says. No test reads or asserts the content of documentation (`README.md`,
   `CHANGELOG.md`, `docs/`, comments), so a fix to a document adds no test and a change of wording never
@@ -607,9 +617,20 @@ reads that file, not a convention.
   repository (`FACTORY_REPOSITORY` in `evals/cases.ts`, `ownRepository` for a fork) touches a file in
   `AGENT_CONFIGURATION` or under `src/server/agents/` (`heldForEvaluation`), or a quality gate or the test guard in
   `QUALITY_GATES` (`heldForReview`), approved work is handed over (`cause: agent_configuration`) as a draft pull
-  request, and nothing is merged: the owner runs `pnpm evals:check` against the recorded baseline for the first,
-  reads the second, and merges it. The coordinator escalates that handoff unless the pull request conflicts with
-  the integration branch. A conflict is a `pull_conflict` in the checks family. Each allowed attempt merges the
+  request. A gate or any `CHECK_IMPLEMENTATION` file always goes straight to a person. For configuration alone,
+  `FACTORY_EVALUATION_MODE=trial` (default) queues one `evaluate-change` at a time before handover. The host judges
+  the bundles and records the comparison in the handover. Trial receipts never count as deploy passes.
+  With `FACTORY_EVALUATION_MODE=auto`, the draft also keeps the `merge` detail the work would have been approved with
+  (none when the issue asks for approval). An evaluation that passes (`evaluationPassed`) enters `merge` through
+  `recordMerge`, pinned to the evaluated head, once the issue still has no `needs-approval` label, and its comparison
+  and cost notes go on the pull request. To pass, the comparison must refuse nothing, leave nothing unmeasured and
+  count every case as passed; no verdict of the judge (`failed`, `unverified`, `unmeasured`) attests a pass, so it is
+  reported and never counts, and `judgeTrial` records no case as passed: with today's judge nothing is integrated. One whose integration head moved since it started is queued again,
+  and anything else is handed over as in trial.
+  Use a spending-limited `FACTORY_EVALUATION_E2B_API_KEY`, a dedicated `FACTORY_EVALUATION_CLAUDE_TOKEN` and
+  `FACTORY_EVALUATION_GITHUB_TOKEN` with read access only to the factory and case repositories.
+  In `off` the owner runs `pnpm evals:check` manually. Only the owner merges. The coordinator escalates that
+  handoff unless the pull request conflicts with the integration branch. A conflict is a `pull_conflict` in the checks family. Each allowed attempt merges the
   base into the work branch (`merge_base`) and leaves the protected work on hold (#1345). The unblocker cannot
   override an evaluation hold or a pull request targeting another branch. A retargeted checks handoff keeps its
   checks family and a separate decision key so the coordinator can reconsider it when its base is corrected.
@@ -630,6 +651,10 @@ reads that file, not a convention.
   (`trace/record.ts`) stores the `agent_run` row and, only when `FACTORY_TRACE_ENDPOINT` is set, queues the job under
   `trace-<run id>`; `trace/spans.ts` turns the stored, redacted steps into OTLP JSON with ids derived from the run and
   `seq`, and only the job calls `trace/export.ts` (`factory/` never imports it). Looptrace is never reachable through the tunnel: the spans hold private code.
+  Looptrace never replaces a span it has seen, so a task's outcome reaches it as one new span per pass on the pass's
+  trace (`trace/outcome.ts`, `eval.outcome.label/score/explanation`): the `self-improve` cron reads the outcomes
+  that settled (`settleOutcomes` in `trace/outcome-store.ts`) and claims each pass and outcome in `trace_outcome`,
+  which is what sends it once, queuing `export-trace` with `outcome` in the same transaction.
 - **A push is sent once per item and device.** `push-attention` reads the inbox and sends each new item
   (`<task id>:<kind>`) to every subscription in `push_subscription`, recording it in `push_sent` until the item leaves
   the inbox (its time moves with every event of its task, so it never makes an item new; one that leaves and comes

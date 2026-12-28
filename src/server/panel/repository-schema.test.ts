@@ -24,7 +24,18 @@ describe('fixes', () => {
       true,
     )
     expect(repositoryPatchSchema.safeParse({ fixes: Array(21).fill('x') }).success).toBe(false)
-    expect(repositoryPatchSchema.safeParse({ fixes: ['x'.repeat(601)] }).success).toBe(false)
+    expect(repositoryPatchSchema.safeParse({ fixes: ['x'.repeat(2000)] }).success).toBe(true)
+    expect(repositoryPatchSchema.safeParse({ fixes: ['x'.repeat(2001)] }).success).toBe(false)
+  })
+})
+
+describe('check commands (#1646)', () => {
+  const checks = (command: string) =>
+    repositoryPatchSchema.safeParse({ checks: [{ name: 'a', command }] })
+
+  it('takes a command as long as patchProblem allows, and no longer', () => {
+    expect(checks('x'.repeat(2000)).success).toBe(true)
+    expect(checks('x'.repeat(2001)).success).toBe(false)
   })
 })
 

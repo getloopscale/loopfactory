@@ -1,5 +1,8 @@
+import { createHash, randomBytes } from 'node:crypto'
+
 import { skillRoots } from '../../shared/skills'
 import type { CheckSpec } from '../factory/evidence'
+import { repoItemRef } from '../factory/item-ref'
 import type { ScriptChange } from '../factory/guards'
 
 /** A task the factory delivered, as the database recorded its last run. */
@@ -94,10 +97,39 @@ export function selectCandidates(
   pool: Candidate[],
   options: { count: number; maxDurationMs: number },
 ): Candidate[] {
-  const usable = pool
-    .filter((c) => c.durationMs <= options.maxDurationMs && c.checks.length > 0 && c.costUsd > 0)
-    .sort((a, b) => b.taskId - a.taskId)
+  const usable = usableCandidates(pool, options.maxDurationMs).sort((a, b) => b.taskId - a.taskId)
   return inTurn(byRepository(usable), options.count)
+}
+
+const usableCandidates = (pool: Candidate[], maxDurationMs: number) =>
+  pool.filter((c) => c.durationMs <= maxDurationMs && c.checks.length > 0 && c.costUsd > 0)
+
+/** The id a candidate's case gets: `owner/repo#issue`, as `toCase` writes it. */
+export const candidateId = (c: Pick<Candidate, 'repository' | 'issueNumber'>): string =>
+  repoItemRef(c.repository, c.issueNumber)
+
+/** A fresh seed for `drawHeldOut`, recorded on the receipt so the draw can be repeated. */
+export const newSeed = (): string => randomBytes(8).toString('hex')
+
+/**
+ * The held-out cases of one evaluation (#1658): delivered tasks the fixed set (`fixedIds`) does not contain, drawn
+ * by `seed`, so a change tuned to the fixed cases cannot fit them too. The same seed and pool draw the same
+ * candidates; the usable ones are those `selectCandidates` keeps. Every candidate is ranked, so a caller that
+ * cannot turn one into a case can take the next.
+ */
+export function drawHeldOut(
+  pool: Candidate[],
+  options: { fixedIds: string[]; count: number; seed: string; maxDurationMs: number },
+): Candidate[] {
+  const fixed = new Set(options.fixedIds)
+  const rank = (c: Candidate) =>
+    createHash('sha256').update(`${options.seed}:${c.taskId}`).digest('hex')
+  return usableCandidates(pool, options.maxDurationMs)
+    .filter((c) => !fixed.has(candidateId(c)))
+    .map((c) => ({ c, key: rank(c) }))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.c.taskId - b.c.taskId))
+    .slice(0, Math.max(0, options.count))
+    .map(({ c }) => c)
 }
 
 /**
@@ -175,12 +207,35 @@ const AGENTS_FOLDER = 'src/server/agents/'
 
 const isTest = (path: string) => /\.test\.[cm]?[jt]sx?$/.test(path)
 
+/** The files whose change changes what the check measures or how it decides, besides the agent configuration. */
+export const CHECK_IMPLEMENTATION = [
+  'src/server/evals/candidate-runner.ts',
+  'src/server/evals/candidate-sandbox.ts',
+  'src/server/evals/evaluate-change.ts',
+  'src/server/jobs/evaluate-change.ts',
+  'src/server/evals/cases.ts',
+  'src/server/evals/configuration-check.ts',
+  'src/server/evals/compare.ts',
+  'src/server/evals/suite.ts',
+  'src/server/evals/run-case.ts',
+  'src/server/evals/judge-case.ts',
+  'src/server/evals/check-receipt.ts',
+  'src/server/evals/check-database.ts',
+  'src/server/evals/suite.evals.test.ts',
+  'src/server/scheduler/judge.ts',
+  'src/server/scheduler/readiness.ts',
+  'src/server/agents/prompts/readiness.ts',
+]
+
 /**
  * The quality gates and the guard against weakened tests: what decides whether work is good enough. A change
  * to one is never integrated by the factory on its own, since no evaluation measures it: the owner reads it.
  * A path that ends in `/` names a folder.
  */
 export const QUALITY_GATES = [
+  ...CHECK_IMPLEMENTATION,
+  // skillRoots determines which checkout files trigger the configuration hold.
+  'src/shared/skills.ts',
   '.github/workflows/',
   'src/server/factory/test-weakening.ts',
   // What applies the hold and the guards, and the words the builder is given (#867).
@@ -190,17 +245,8 @@ export const QUALITY_GATES = [
   'src/server/factory/test-proof.ts',
   'src/server/factory/merge-base.ts',
   'src/server/factory/base-checks.ts',
-  'src/server/evals/cases.ts',
-  'src/server/evals/run-case.ts',
-  'src/server/evals/judge-case.ts',
-  'src/server/evals/check-receipt.ts',
-  'src/server/evals/configuration-check.ts',
   'src/server/jobs/evaluate-configuration.ts',
   'src/server/panel/repository-configuration.ts',
-  'src/server/evals/suite.ts',
-  'src/server/evals/compare.ts',
-  'src/server/evals/check-database.ts',
-  'src/server/evals/suite.evals.test.ts',
   'evals/baseline.json',
   'evals/cases.json',
   // The setup files `vitest.config.ts` names: they run before every test of their project (#1046).
@@ -292,7 +338,7 @@ export function isFactoryRepository(repository: string, own?: string): boolean {
 
 /**
  * The agent configuration a change of `repository` touches. The factory never integrates such a change on
- * its own: it waits for `pnpm evals:check` and the owner. Another repository's files of the same name are
+ * its own: it waits for evaluation and the owner. Another repository's files of the same name are
  * its own code, so nothing there is held. `own` is the factory's repository, another name for a fork.
  */
 export function heldForEvaluation(

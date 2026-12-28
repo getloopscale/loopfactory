@@ -155,6 +155,10 @@ export const en = {
     closeJourneys: 'Hide what was checked',
     question: 'The question',
     answerLabel: 'Your answer',
+    waiveDeletedTest: (path: string) =>
+      `The deletion of ${path} is wanted: withdraw the review's finding for it`,
+    changesAcceptance:
+      'This answer changes what the work must do: the review holds the work against it',
     send: 'Send answer',
     answered: 'Answer sent. The work goes on.',
     priority: 'Priority',
@@ -492,7 +496,7 @@ export const en = {
       review: 'Returned: changes requested',
       other: 'Returned from Delivered',
     },
-    returnedWhen: (label: string, when: string) => `${label} · ${when}`,
+    returnedWhen: (label: string, when: string) => `${label}, ${when}`,
     merge: {
       merging: (n: number) => `${n} merging`,
       opening_pr: (n: number) => `${n} opening the pull request`,
@@ -510,7 +514,7 @@ export const en = {
     orderLabel: 'Order',
     order: { newest: 'Newest', oldest: 'Oldest', cost: 'Highest cost' },
     summary: (active: number, needYou: number) =>
-      `${active} active ${active === 1 ? 'task' : 'tasks'} · ${needYou} ${needYou === 1 ? 'needs' : 'need'} you`,
+      `${active} active ${active === 1 ? 'task' : 'tasks'}, ${needYou} ${needYou === 1 ? 'needs' : 'need'} you`,
     noMatch: 'No task matches the filters.',
     origin: {
       person: 'opened by a person',
@@ -538,8 +542,8 @@ export const en = {
       on_track: 'On track',
       at_risk: 'At risk',
       overdue: 'Overdue',
-      running: (time: string, status: string) => `Lead time ${time} · ${status}`,
-      delivered: (time: string, status: string) => `Delivered in ${time} · ${status}`,
+      running: (time: string, status: string) => `Lead time ${time}, ${status}`,
+      delivered: (time: string, status: string) => `Delivered in ${time}, ${status}`,
     },
     steps: {
       planning: 'planning',
@@ -657,6 +661,11 @@ export const en = {
       reviews: 'Reviews',
     },
     loading: 'Loading…',
+    notFound: {
+      title: (id: number) => `Task #${id} not found`,
+      body: 'It may have been removed, or the link is old or mistyped.',
+      back: 'Back to the inbox',
+    },
     attempts: (n: number) => `${n} of 3 attempts`,
     preRelease: (tag: string) => `Pre-release ${tag}`,
     release: (tag: string) => `Release ${tag}`,
@@ -672,7 +681,7 @@ export const en = {
     issueClosedAtRelease: 'Issue closed at release',
     issueUpdateFailed: 'Issue update failed',
     issueCommentPosted: 'Comment posted on the issue',
-    deliveryMeta: (sha: string, actor: string, when: string) => `on ${sha} by ${actor} · ${when}`,
+    deliveryMeta: (sha: string, actor: string, when: string) => `on ${sha} by ${actor}, ${when}`,
     timeline: 'Timeline',
     timelineView: {
       where: 'Where the time went',
@@ -705,8 +714,7 @@ export const en = {
     artifactOmitted: (reason: string) => `Not kept: ${reason}`,
     evidence: 'Evidence',
     noChecks: 'No checks have run yet.',
-    evidenceMeta: (sha: string, exit: number, secs: string) =>
-      `on ${sha} · exit ${exit} · ${secs} s`,
+    evidenceMeta: (sha: string, exit: number, secs: string) => `on ${sha}, exit ${exit}, ${secs} s`,
     testProof: 'Test proof',
     testProofOutcome: {
       proven: 'Proven: the tests fail on the base',
@@ -714,7 +722,7 @@ export const en = {
       no_tests: 'No test file changed',
       not_run: 'Not run',
     },
-    testProofMeta: (sha: string, files: number) => `on ${sha} · ${files} test files`,
+    testProofMeta: (sha: string, files: number) => `on ${sha}, ${files} test files`,
     output: 'Output',
     reviews: 'Reviews',
     securityReviews: 'Security review',
@@ -724,6 +732,16 @@ export const en = {
     notReviewed: 'Not reviewed yet.',
     reviewLine: (round: number, verdict: string) => `Attempt ${round}: ${verdict}`,
     reviewedOn: (reviewer: string, sha: string) => `${reviewer} on ${sha}`,
+    failedChecks: 'Checks that failed',
+    failedCheckMeta: (exit: number) => `exit ${exit}`,
+    failedCheckTimedOut: 'stopped at its time limit',
+    failedCheckNext: {
+      waiting:
+        'Next: answer the question below. The checks run again on what the agent does after it.',
+      handoff: 'Next: the factory stopped with this check red. Decide with the actions above.',
+      failed: 'Next: the run ended with this check red. Retry it, or change the issue.',
+    },
+    openEvidence: 'See every check in Evidence',
   },
   conversation: {
     goesTo: (role: string) => `your messages go to the ${role}, not to this agent`,
@@ -789,8 +807,8 @@ export const en = {
     failedSteps: (n: number) => `${n} failed`,
     worked: (time: string) => `worked for ${time}`,
     pass: (who: string, engine: string | null) =>
-      engine ? `${who} started · ${engine}` : `${who} started`,
-    doing: (what: string, time: string) => `${what} · ${time}`,
+      engine ? `${who} started with ${engine}` : `${who} started`,
+    doing: (what: string, time: string) => `${what}, ${time}`,
     working: 'working',
     running: (tool: string, target: string) =>
       target ? `running ${tool} ${target}` : `running ${tool}`,
@@ -1340,6 +1358,12 @@ export const en = {
     setupUnknown: 'Setup has not said yet whether the factory is ready to take work.',
     since: (when: string) => `since ${when}`,
     task: (id: number) => `Task ${id}`,
+    snapshot: (id: string) => `Snapshot ${id}`,
+    confirmSnapshot: (id: string) => `Delete snapshot ${id}? It cannot be recovered.`,
+    /** What kind of problem a finding is, instead of the raw `stalled` or `orphaned`. */
+    findingKind: { stalled: 'stalled', orphaned: 'orphaned' },
+    /** A finding's detail as the supervisor wrote it, which is already English. */
+    findingDetail: (detail: string) => detail,
     kind: {
       run: 'A run stopped moving',
       queued_run: 'A task is queued and nothing will run it',
@@ -1616,8 +1640,8 @@ export const en = {
     modelOf: (role: string) => `Model of the ${role}`,
     agentDefault: "Agent's default",
     automatic: 'Automatic',
-    runsWith: (engine: string, model: string) => `Runs with ${engine} · ${model}`,
-    lastModel: (model?: string) => `Last reported model · ${model ?? 'unknown'}`,
+    runsWith: (engine: string, model: string) => `Runs with ${engine}, ${model}`,
+    lastModel: (model?: string) => `Last reported model: ${model ?? 'unknown'}`,
     automaticEngine: (engine: string) => `Automatic (${engine})`,
     automaticModel: (model: string) => `Automatic (${model})`,
     modelUnavailable: (engine: string, model: string) =>
@@ -1980,7 +2004,7 @@ export const en = {
     title: 'Plan',
     none: 'No plan was written for this task.',
     by: (harness: string, sha: string) => `by ${harness} on ${sha}`,
-    latestOf: (n: number) => ` · the latest of ${n}`,
+    latestOf: (n: number) => `, the latest of ${n}`,
     acceptance: 'Acceptance',
     files: 'Files',
     noFile: 'No file: the builder expected the code to already do what the issue asks.',
@@ -2304,7 +2328,7 @@ export const en = {
     evidenceCount: (pieces: number, shots: number) =>
       pieces === 0
         ? 'no evidence'
-        : `${pieces} ${pieces === 1 ? 'piece' : 'pieces'} of evidence · ${shots} ${shots === 1 ? 'screenshot' : 'screenshots'}`,
+        : `${pieces} ${pieces === 1 ? 'piece' : 'pieces'} of evidence, ${shots} ${shots === 1 ? 'screenshot' : 'screenshots'}`,
     noEvidence: 'No evidence was kept for this item.',
     notRunYet: 'This journey has not run yet, so there is nothing to show.',
     did: 'Did',
@@ -2326,7 +2350,7 @@ export const en = {
       journeys: number
       findings: number
     }) =>
-      `${r.tag} · ${r.mode} · ${r.state} · started ${r.started} · ${r.ended} of ${r.journeys} journeys ended · ${r.findings} ${r.findings === 1 ? 'finding' : 'findings'}`,
+      `${r.tag}, ${r.mode}, ${r.state}, started ${r.started}, ${r.ended} of ${r.journeys} journeys ended, ${r.findings} ${r.findings === 1 ? 'finding' : 'findings'}`,
     lanes: {
       planned: 'Planned',
       running: 'Running',
@@ -2517,7 +2541,7 @@ export const en = {
     noProposals:
       'Nothing was proposed yet. A proposal opens when ten verdicts of one scorer and agent fail, or three have waited a week.',
     proposalLine: (o: { scorer: string; role: string; verdicts: number; when: string }) =>
-      `${o.scorer} · ${o.role} · ${o.verdicts} ${o.verdicts === 1 ? 'verdict' : 'verdicts'} · ${o.when}`,
+      `${o.scorer}, ${o.role}, ${o.verdicts} ${o.verdicts === 1 ? 'verdict' : 'verdicts'}, ${o.when}`,
     outcomes: {
       proposed: 'Proposed',
       skipped: 'Skipped',
@@ -2557,6 +2581,13 @@ export const en = {
       existing: (n: number) => `A scorer of this name already waits in #${n}.`,
       pullRequest: (n: number) => `Pull request #${n}`,
       pendingTitle: 'Waiting for your review',
+      pendingFailed: {
+        title: 'Could not load the scorers waiting for your review',
+        body: 'GitHub did not answer. The evaluators above are not affected. Try again in a moment.',
+        detail: (error: string) => `Error: ${error}`,
+        retry: 'Try again',
+        retrying: 'Trying again',
+      },
       refusals: {
         empty: () => 'Fill in the field marked.',
         invalid: () => 'The name needs at least two letters or digits.',
@@ -2609,7 +2640,7 @@ export const en = {
         out_of_time: 'ran out of time',
       } satisfies Record<CalibrationSignal, string>,
       passLine: (o: { role: string; repository: string; issue: number; attempt: number }) =>
-        `${o.role} · ${o.repository}#${o.issue} · attempt ${o.attempt}`,
+        `${o.role}, ${o.repository}#${o.issue}, attempt ${o.attempt}`,
       labelOf: (scorer: string, run: number) => `Your label of pass ${run} for ${scorer}`,
       unlabelled: 'Not labelled',
       labelledBy: (by: string, when: string) => `labelled by ${by} ${when}`,
@@ -2660,7 +2691,7 @@ export const en = {
       running: 'Running',
       done: (when: string) => `Done ${when}`,
       requestLine: (o: { scorer: string; from: string; to: string; sample: number }) =>
-        `${o.scorer} · ${o.from} to ${o.to} · ${o.sample}%`,
+        `${o.scorer}, ${o.from} to ${o.to}, ${o.sample}%`,
     },
     rules: {
       pick: 'Pick a scorer on the left to read how it judges.',
@@ -2700,8 +2731,7 @@ export const en = {
     anyRole: 'Any role',
     from: 'From',
     to: 'To',
-    off: (variable: string) =>
-      `History search is off. Set ${variable} to the address of Looptrace to turn it on.`,
+    off: 'History search is not set up. Ask your administrator to turn it on.',
     unavailable: 'Looptrace did not answer, so the search could not run.',
     empty: 'Nothing found.',
     attempt: (n: number) => `attempt ${n}`,
@@ -2729,6 +2759,7 @@ export const en = {
       `${provider} refuses the key of the assistants that run on it, so they fail until it is replaced.`,
     queueIdle: 'No worker takes the queued runs',
     queueIdleAction: 'Check that the workers are running. Health has the details.',
+    checkFailed: 'failed',
   },
   code: {
     heading: 'Code Mode',

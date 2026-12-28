@@ -524,7 +524,7 @@ export type TaskCard = {
   pullRequestUrl: string | null
   headSha: string | null
   costUsd: number
-  /** How many times the checks ran, which is how many attempts the task has used. */
+  /** The attempt of the current run the checks last ran in, as the timeline labels it: how many attempts the task has used. */
   attempts: number
   createdAt: string
   /** The last time anything happened to the task. */
@@ -849,6 +849,17 @@ export type InboxItem = {
   /** Why the coordinator escalated the task, when it did. */
   coordinatorReason?: string | null
   at: string
+  /** The checks that failed in the task's latest verification (#1593). Missing from an older server. */
+  failedChecks?: FailedCheckView[]
+}
+
+/** A check that failed, as the inbox says it: what ran, how it ended and the lines that say why. */
+export type FailedCheckView = {
+  name: string
+  command: string
+  exitCode: number
+  timedOut: boolean
+  excerpt: string
 }
 
 /** One step of an agent at work: what it said, a tool it called, what came back. */

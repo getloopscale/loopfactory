@@ -2,6 +2,7 @@ import { Tooltip } from '@getloopscale/ui'
 import { Bot, FlaskConical as FlaskIcon, ListTodo, User } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import {
   mergeBreakdown,
@@ -59,7 +60,7 @@ export function queueWords(
         ? board.blocked(queue.readiness.missing)
         : board.needsRefinement(queue.readiness.missing)
     : null
-  return { place: [place, ...why].join(' · '), verdict }
+  return { place: [place, ...why].join(', '), verdict }
 }
 
 function QueueLines({ queue }: { queue: QueueView }) {
@@ -140,7 +141,7 @@ function AgentPanel({ task }: { task: TaskCard }) {
       lead={<AgentIcon agent={seen.agent} size="sm" live={step !== null} />}
     >
       {step ? <span className="font-medium text-foreground">{stepLine(step, t.board)}</span> : null}
-      {step && seen.model ? ' · ' : null}
+      {step && seen.model ? ' ' : null}
       {seen.model ? (
         <span className="font-mono text-[11px] text-muted-foreground">{seen.model}</span>
       ) : null}
@@ -337,8 +338,12 @@ export function Card({ task, need }: { task: TaskCard; need?: Need }) {
             {task.repository.split('/').pop()}
           </span>
           <span className="shrink-0 tabular-nums">
-            {task.costUsd >= 0.005 ? `${money(task.costUsd)} · ` : ''}
-            {ago(task.updatedAt, Date.now(), t.time)}
+            <MetaLine
+              items={[
+                task.costUsd >= 0.005 && money(task.costUsd),
+                ago(task.updatedAt, Date.now(), t.time),
+              ]}
+            />
           </span>
         </div>
         <div
@@ -431,7 +436,7 @@ function MergeCounts({ tasks }: { tasks: TaskCard[] }) {
   const counts = mergeBreakdown(tasks)
   const line = MERGE_STATES.filter((state) => counts[state] > 0)
     .map((state) => t.board.merge[state](counts[state]))
-    .join(' · ')
+    .join(', ')
   if (line === '') return null
   return (
     <span

@@ -165,7 +165,7 @@ describe('the catalog of agents', () => {
   it('does not call the security effort the highest of the model, since a ceiling holds it', () => {
     const value = agent('security').engine.value
     expect(value).toBe(
-      'claude-code · sonnet · esforço fixo (o mesmo agente do construtor, numa sessão nova)',
+      'claude-code, sonnet, esforço fixo (o mesmo agente do construtor, numa sessão nova)',
     )
     expect(value).not.toContain('máximo')
     expect(
@@ -174,7 +174,7 @@ describe('the catalog of agents', () => {
         FACTORY_MODEL_SECURITY: 'claude-code:sonnet',
         FACTORY_MODEL_REVIEWER: 'codex:gpt-6.1-sol',
       }).engine.value,
-    ).toContain('codex · gpt-6.1-sol')
+    ).toContain('codex, gpt-6.1-sol')
   })
 
   it.each(['merger', 'planner', 'reviewer', 'lens'])(
@@ -189,35 +189,33 @@ describe('the catalog of agents', () => {
         FACTORY_MODEL_REVIEWER: 'claude-code:opus',
         FACTORY_EFFORT_REVIEWER: 'claude-code:high',
       }
-      expect(agent(role, env).engine.value).toContain('claude-code · sonnet · esforço medium')
+      expect(agent(role, env).engine.value).toContain('claude-code, sonnet, esforço medium')
       expect(
         agent('lens', { ...env, FACTORY_EFFORT_LENS: 'claude-code:low' }).engine.value,
-      ).toContain('claude-code · opus · esforço low')
+      ).toContain('claude-code, opus, esforço low')
     },
   )
 
   it('reports the model and the coding agent as they are configured now', () => {
-    expect(agent('builder').engine.value).toBe('claude-code · modelo padrão')
-    expect(agent('builder', { FACTORY_HARNESS: 'codex' }).engine.value).toBe(
-      'codex · modelo padrão',
-    )
+    expect(agent('builder').engine.value).toBe('claude-code, modelo padrão')
+    expect(agent('builder', { FACTORY_HARNESS: 'codex' }).engine.value).toBe('codex, modelo padrão')
     expect(
       agent('builder', {
         FACTORY_HARNESS: 'codex',
         FACTORY_MODEL_BUILDER: 'codex:gpt-6.1-sol',
         FACTORY_EFFORT_BUILDER: 'codex:high',
       }).engine.value,
-    ).toBe('codex · gpt-6.1-sol · esforço high')
+    ).toBe('codex, gpt-6.1-sol, esforço high')
     // A model chosen for the other agent is not the one this agent is told to use.
     expect(agent('builder', { FACTORY_MODEL_BUILDER: 'codex:gpt-6.1-sol' }).engine.value).toBe(
-      'claude-code · modelo padrão',
+      'claude-code, modelo padrão',
     )
     expect(agent('planner', { FACTORY_HARNESS: 'codex' }).engine.value).toBe(
-      'codex · modelo padrão (o mesmo agente do construtor)',
+      'codex, modelo padrão (o mesmo agente do construtor)',
     )
     expect(
       agent('planner', { FACTORY_HARNESS: 'codex', FACTORY_PLANNER: 'claude-code' }).engine.value,
-    ).toBe('claude-code · modelo padrão')
+    ).toBe('claude-code, modelo padrão')
     expect(
       agent('planner', { FACTORY_HARNESS: 'codex', FACTORY_MODEL_BUILDER: 'codex:gpt-6.1-sol' })
         .engine.value,
@@ -231,7 +229,7 @@ describe('the catalog of agents', () => {
       /\((o padrão: outro agente que o construtor|o mesmo agente do construtor, numa sessão nova)/,
     )
     expect(agent('reviewer', { FACTORY_REVIEWER: 'codex' }).engine.value).toBe(
-      'codex · modelo padrão',
+      'codex, modelo padrão',
     )
     expect(agent('chat').engine.value).toContain('openrouter/anthropic/claude-haiku-5.5')
     expect(agent('chat', { FACTORY_CHAT_MODEL: 'openrouter/x/y' }).engine.value).toContain(
@@ -249,7 +247,7 @@ describe('the catalog of agents', () => {
 
   it("names the lens's own agent, and says it follows the reviewer when it has none (#701)", () => {
     expect(agent('lens', { FACTORY_REVIEWER: 'codex' }).engine.value).toBe(
-      'codex · modelo padrão (o mesmo agente do revisor, numa sessão nova)',
+      'codex, modelo padrão (o mesmo agente do revisor, numa sessão nova)',
     )
     expect(
       agent('lens', {
@@ -257,11 +255,11 @@ describe('the catalog of agents', () => {
         FACTORY_MODEL_REVIEWER: 'codex:gpt-6-luna',
         FACTORY_EFFORT_REVIEWER: 'codex:low',
       }).engine.value,
-    ).toBe('codex · gpt-6-luna · esforço low (o mesmo agente do revisor, numa sessão nova)')
+    ).toBe('codex, gpt-6-luna, esforço low (o mesmo agente do revisor, numa sessão nova)')
     expect(
       agent('lens', { FACTORY_LENS: 'claude-code', FACTORY_MODEL_LENS: 'claude-code:sonnet' })
         .engine.value,
-    ).toBe('claude-code · sonnet')
+    ).toBe('claude-code, sonnet')
     expect(agent('lens').engine.change).toContain('FACTORY_LENS')
     expect(agent('lens').prompts.map((p) => p.id)).toEqual(['lens-docs'])
     expect(agent('reviewer').prompts.map((p) => p.id)).toEqual(['review'])

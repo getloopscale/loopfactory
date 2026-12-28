@@ -1,6 +1,7 @@
 import { Badge, Progress } from '@getloopscale/ui'
 import { Bot, Coins, FolderGit2 } from 'lucide-react'
 import { useMemo } from 'react'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import type {
   HealthReport,
@@ -232,9 +233,14 @@ export default function FloorProjectsPage() {
                 lead={<RowIcon icon={ROLE_ICON[name as keyof typeof ROLE_ICON] ?? Bot} />}
                 trail={
                   <span className="font-mono text-[11px] tabular-nums">
-                    {money(role.costUsd)} · {t.cockpit.projects.runs(role.runs)} ·{' '}
-                    {passTime(role.runs ? role.ms / role.runs : 0)}
-                    {role.unpriced > 0 ? ` · ${t.cockpit.projects.unpriced(role.unpriced)}` : ''}
+                    <MetaLine
+                      items={[
+                        money(role.costUsd),
+                        t.cockpit.projects.runs(role.runs),
+                        passTime(role.runs ? role.ms / role.runs : 0),
+                        role.unpriced > 0 && t.cockpit.projects.unpriced(role.unpriced),
+                      ]}
+                    />
                   </span>
                 }
               >

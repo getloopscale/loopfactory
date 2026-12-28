@@ -55,7 +55,7 @@ describe('the lead time on a card', () => {
   it('leaves the border alone while the task is on track', () => {
     const { container } = show(task({ minutes: 45, status: 'on_track', running: true }))
 
-    expect(screen.getByText('Lead time 45m · On track')).toBeTruthy()
+    expect(screen.getByText('Lead time 45m, On track')).toBeTruthy()
     expect(border(container)).toBe('on_track')
     expect(container.innerHTML).not.toMatch(/border-warning|border-destructive/)
   })
@@ -63,14 +63,14 @@ describe('the lead time on a card', () => {
   it('turns the border amber while the task is at risk', () => {
     const { container } = show(task({ minutes: 190, status: 'at_risk', running: true }))
 
-    expect(screen.getByText('Lead time 3h 10m · At risk')).toBeTruthy()
+    expect(screen.getByText('Lead time 3h 10m, At risk')).toBeTruthy()
     expect(container.innerHTML).toMatch(/border-warning/)
   })
 
   it('turns the border red while the task is overdue', () => {
     const { container } = show(task({ minutes: 600, status: 'overdue', running: true }))
 
-    expect(screen.getByText('Lead time 10h · Overdue')).toBeTruthy()
+    expect(screen.getByText('Lead time 10h, Overdue')).toBeTruthy()
     expect(container.innerHTML).toMatch(/border-destructive/)
   })
 
@@ -82,7 +82,7 @@ describe('the lead time on a card', () => {
       ),
     )
 
-    expect(screen.getByText('Delivered in 10h · Overdue')).toBeTruthy()
+    expect(screen.getByText('Delivered in 10h, Overdue')).toBeTruthy()
     expect(border(container)).toBeNull()
     expect(container.innerHTML).not.toMatch(/border-destructive|border-warning/)
   })

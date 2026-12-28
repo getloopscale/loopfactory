@@ -357,11 +357,10 @@ function SessionList({
                 />
                 <span className="min-w-0 flex-1">
                   <span className="line-clamp-2 text-[13px] font-medium leading-5">{s.title}</span>
-                  <span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                  <span className="mt-0.5 flex items-center gap-3 text-[11px] text-muted-foreground">
                     <span className="min-w-0 truncate font-mono">
                       {s.repository.slice(s.repository.indexOf('/') + 1)}
                     </span>
-                    <span aria-hidden>·</span>
                     <span className="shrink-0">{ago(s.updatedAt, Date.now(), t.time)}</span>
                   </span>
                 </span>
@@ -1295,7 +1294,7 @@ function IdeSession({ id, sessions }: { id: string; sessions: SessionView[] }) {
             <span className="font-sans">{t.code.modes[session.mode]}</span>
             <span className="flex items-center gap-1">
               <Bot aria-hidden className="size-3 shrink-0" />
-              {[session.harness, session.model].filter(Boolean).join(' · ')}
+              {[session.harness, session.model].filter(Boolean).join(', ')}
             </span>
           </>
         ) : null
