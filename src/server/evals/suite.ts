@@ -14,7 +14,7 @@ import {
   type CaseResult,
   type MeasuredCase,
 } from './compare'
-import { pairedRefusal, type LooptraceRecord } from './looptrace-experiment'
+import { pairedRefusal, pairedUnmeasured, underpowered, type LooptraceRecord } from './looptrace-experiment'
 
 /**
  * What a second of an E2B sandbox of the factory's size costs: 4 vCPUs at US$ 0.000014 and 8 GiB at
@@ -381,6 +381,8 @@ export type DeployCheck = {
   heldOut?: HeldOutComparison
   /** The check's paired experiment in LoopTrace, or why LoopTrace was not reached (#1668). */
   looptrace?: LooptraceRecord
+  /** Set when that comparison cannot show the drop its margin guards against (#1704). It never decides `ok`. */
+  underpowered?: string
 }
 
 /** The held-out cases a run drew and what they came to; never part of the quick set's results. */
@@ -454,6 +456,7 @@ export async function checkBeforeDeploy(input: {
   const looptrace = input.paired ? await pairedOrUnreached(input.paired, quick) : undefined
   const inferior = pairedRefusal(looptrace)
   if (inferior) reasons.push(inferior)
+  const power = underpowered(looptrace)
   return {
     ran: true,
     ok: reasons.length === 0,
@@ -462,6 +465,7 @@ export async function checkBeforeDeploy(input: {
     costNotes: compared.costNotes,
     ...(compared.heldOut ? { heldOut: compared.heldOut } : {}),
     ...(looptrace ? { looptrace } : {}),
+    ...(power ? { underpowered: power } : {}),
   }
 }
 
@@ -526,6 +530,8 @@ export type RecordedCheck = DeployCheck & {
  * accepts it and runs nothing. Otherwise the check and the readiness judge run, and a pass is recorded only
  * when both completed whole and the fingerprint, taken again, is still the one the run started with.
  * `runJudge` answers the failures of the judge's cases; this is the only place that writes a record.
+ * With `requirePairedPower`, a check whose LoopTrace comparison is inconclusive and underpowered is not measured
+ * and records no pass, while it still passes (#1704); LoopTrace not reached changes nothing.
  */
 export async function checkWithRecord(
   testStartedAt: number,
@@ -538,6 +544,8 @@ export async function checkWithRecord(
     find: (fingerprint: string) => Pass | undefined
     record: (pass: Pass) => void
     commit: () => string
+    /** Set in `FACTORY_EVALUATION_MODE=auto`, where a recorded pass lets a configuration go live with no person. */
+    requirePairedPower?: boolean
   },
 ): Promise<RecordedCheck> {
   const now = input.now ?? Date.now
@@ -578,6 +586,8 @@ export async function checkWithRecord(
     judgePassed: input.judgeCases,
   })
   if (!complete) return { ...checked, recorded: false, notRecorded: 'the check was not complete' }
+  const unmeasured = input.requirePairedPower ? pairedUnmeasured(checked.looptrace) : undefined
+  if (unmeasured) return { ...checked, recorded: false, notRecorded: unmeasured }
   const latest = await readSetupInTime(testStartedAt, input.readSetup, now)
   if (input.fingerprint(latest) !== start)
     return { ...checked, recorded: false, notRecorded: 'the inputs changed during the run' }

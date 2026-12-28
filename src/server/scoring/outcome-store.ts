@@ -1,6 +1,8 @@
 import { and, asc, desc, eq, gte, inArray, isNotNull, lte, notInArray, notLike } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
 
-import type { Database } from '../db'
+import { getPool, type Database } from '../db'
+import * as schema from '../db/schema'
 import {
   agentRun,
   delivery,
@@ -12,16 +14,20 @@ import {
   task,
   watch,
 } from '../db/schema'
+import { traceBase, type TraceEnv } from '../trace/contract'
+import { UNSETTLED_LABEL } from '../trace/truth'
+import { queueTruth, type EnqueueTruth } from '../trace/truth-store'
 
 import { CANDIDATE_DAYS } from './calibration-store'
 import { SETTLE_MS } from './decide'
 import { OUTCOME_SCORERS, outcomeLabels, type OutcomePass, type OutcomeTask } from './outcome'
-import { scorerOf } from './scorers'
+import { scorerOf, type ScorerKey } from './scorers'
 
 /**
  * The reads and writes of the outcome labels (#1659); what an outcome means is decided in `outcome.ts`. The labels
  * are rows of `scorer_calibration_label` with `source = 'outcome'`, and a person's label of the same pass and scorer
- * is never overwritten.
+ * is never overwritten. With tracing on, every write also queues the scorer's truth for LoopTrace in its own
+ * transaction (#1706, `trace/truth.ts`), so LoopTrace calibrates each judge against the label the factory holds.
  */
 
 /** The most passes of the period one pass of the cron reads, the newest first. */
@@ -37,6 +43,31 @@ const ROLES = [
   ...new Set(OUTCOME_SCORERS.flatMap((key) => [...(scorerOf(key)?.roles ?? [])])),
 ] as string[]
 
+type Client = Parameters<EnqueueTruth>[0]
+
+/**
+ * Runs one write of an outcome label and, when a trace base is set and the write changed a row, queues the truth it
+ * leaves (the label, or `UNSETTLED_LABEL` for one removed) in the same transaction. Returns whether it changed a row.
+ */
+async function writeLabel(
+  db: Database,
+  trace: { env: TraceEnv; enqueue: EnqueueTruth },
+  truth: { runId: number; scorer: ScorerKey; label: string; at: Date },
+  write: (db: Database) => Promise<boolean>,
+): Promise<boolean> {
+  if (!traceBase(trace.env)) return write(db)
+  const client = await getPool().connect()
+  try {
+    return await drizzle(client, { schema }).transaction(async (tx) => {
+      if (!(await write(tx as unknown as Database))) return false
+      await trace.enqueue(client as Client, truth.runId, truth)
+      return true
+    })
+  } finally {
+    client.release()
+  }
+}
+
 /**
  * Reads what became of the settled passes of the last `CANDIDATE_DAYS` and keeps their outcome labels in step: a new
  * or changed outcome is written, and an outcome no longer settled or now mixed is removed. A person's label of the
@@ -45,8 +76,10 @@ const ROLES = [
 export async function recordOutcomeLabels(
   db: Database,
   now: Date,
-  read = OUTCOME_READ,
+  options: { read?: number; env?: TraceEnv; enqueue?: EnqueueTruth } = {},
 ): Promise<number> {
+  const read = options.read ?? OUTCOME_READ
+  const trace = { env: options.env ?? process.env, enqueue: options.enqueue ?? queueTruth }
   const rows = await db
     .select({
       runId: agentRun.id,
@@ -154,36 +187,50 @@ export async function recordOutcomeLabels(
   for (const label of derived) {
     const before = had.get(key(label.runId, label.scorer))
     if (before && (before.source === 'person' || before.label === label.label)) continue
-    await db
-      .insert(scorerCalibrationLabel)
-      .values({
-        runId: label.runId,
-        scorer: label.scorer,
-        label: label.label,
-        labelledBy: OUTCOME_BY,
-        labelledAt: now,
-        source: 'outcome',
-      })
-      .onConflictDoUpdate({
-        target: [scorerCalibrationLabel.runId, scorerCalibrationLabel.scorer],
-        set: { label: label.label, labelledAt: now },
-        // A person's label, even one saved since the read, wins.
-        setWhere: eq(scorerCalibrationLabel.source, 'outcome'),
-      })
-    changed++
+    const wrote = await writeLabel(db, trace, { ...label, at: now }, async (tx) => {
+      const rows = await tx
+        .insert(scorerCalibrationLabel)
+        .values({
+          runId: label.runId,
+          scorer: label.scorer,
+          label: label.label,
+          labelledBy: OUTCOME_BY,
+          labelledAt: now,
+          source: 'outcome',
+        })
+        .onConflictDoUpdate({
+          target: [scorerCalibrationLabel.runId, scorerCalibrationLabel.scorer],
+          set: { label: label.label, labelledAt: now },
+          // A person's label, even one saved since the read, wins.
+          setWhere: eq(scorerCalibrationLabel.source, 'outcome'),
+        })
+        .returning({ runId: scorerCalibrationLabel.runId })
+      return rows.length > 0
+    })
+    if (wrote) changed++
   }
   for (const gone of existing) {
     if (gone.source !== 'outcome' || wanted.has(key(gone.runId, gone.scorer))) continue
-    await db
-      .delete(scorerCalibrationLabel)
-      .where(
-        and(
-          eq(scorerCalibrationLabel.runId, gone.runId),
-          eq(scorerCalibrationLabel.scorer, gone.scorer),
-          eq(scorerCalibrationLabel.source, 'outcome'),
-        ),
-      )
-    changed++
+    const truth = {
+      runId: gone.runId,
+      scorer: gone.scorer as ScorerKey,
+      label: UNSETTLED_LABEL,
+      at: now,
+    }
+    const removed = await writeLabel(db, trace, truth, async (tx) => {
+      const rows = await tx
+        .delete(scorerCalibrationLabel)
+        .where(
+          and(
+            eq(scorerCalibrationLabel.runId, gone.runId),
+            eq(scorerCalibrationLabel.scorer, gone.scorer),
+            eq(scorerCalibrationLabel.source, 'outcome'),
+          ),
+        )
+        .returning({ runId: scorerCalibrationLabel.runId })
+      return rows.length > 0
+    })
+    if (removed) changed++
   }
   return changed
 }

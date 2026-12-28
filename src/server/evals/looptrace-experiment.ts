@@ -5,7 +5,9 @@
  * and its own as two external runs over the same dataset version, and reads LoopTrace's paired comparison of them.
  *
  * Only an `inferior` verdict on the pass rate refuses a candidate (`pairedRefusal`); the factory's own thresholds
- * stay as they are until the verdict was compared with them over ten runs. Anything that keeps LoopTrace from
+ * stay as they are until the verdict was compared with them over ten runs. A comparison whose minimum detectable
+ * effect is above its margin cannot show the drop the margin guards against (`underpowered`), and an inconclusive
+ * one of those is no measured pass where the mode asks for one (`pairedUnmeasured`, #1704). Anything that keeps LoopTrace from
  * answering (tracing off, a network error, a refusal, an answer outside the recorded shape) is recorded as
  * `unreached` with the reason and changes nothing in the gate.
  *
@@ -360,4 +362,33 @@ export function pairedRefusal(record: LooptraceRecord | undefined): string | und
     `95% interval ${interval}, against a margin of ${points(p.margin)} points ` +
     `(minimum detectable effect ${points(p.minimumDetectableEffect)} points, ${p.n} paired cases)`
   )
+}
+
+/**
+ * Why the comparison cannot show a drop as large as its margin: its minimum detectable effect is above the margin,
+ * or, for a verdict that is not `non_inferior`, unknown (#1704). Nothing when LoopTrace was not reached, and nothing
+ * for an `inferior` verdict, whose refusal names the minimum detectable effect already.
+ */
+export function underpowered(record: LooptraceRecord | undefined): string | undefined {
+  if (record?.status !== 'reached') return undefined
+  const p = record.passRate
+  if (p.verdict === 'inferior') return undefined
+  const effect = p.minimumDetectableEffect
+  const known = effect !== null && p.margin !== null
+  if (known ? effect <= p.margin! : p.verdict === 'non_inferior') return undefined
+  const size = effect === null ? 'unknown' : `${points(effect)} points`
+  const above = known ? `above the margin of ${points(p.margin)} points` : `against a margin of ${points(p.margin)} points`
+  return (
+    `LoopTrace's paired comparison is underpowered: its minimum detectable effect is ${size}, ${above}, ` +
+    `so ${p.n} paired cases cannot show a drop the margin guards against (verdict ${p.verdict ?? 'none'})`
+  )
+}
+
+/**
+ * The reason a comparison leaves the candidate unmeasured: no verdict of non-inferiority, and no power to find it
+ * inferior (#1704). Such a check is no pass for an automatic integration; LoopTrace not reached is no such reason.
+ */
+export function pairedUnmeasured(record: LooptraceRecord | undefined): string | undefined {
+  if (record?.status !== 'reached' || record.passRate.verdict === 'non_inferior') return undefined
+  return underpowered(record)
 }
