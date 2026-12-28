@@ -1,9 +1,11 @@
 import { readFileSync } from 'node:fs'
-import { expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { FakeSandbox } from '../factory/fake-sandbox'
 import type { EvalCase } from './cases'
-import type { Baseline } from './compare'
-import { judgeTrial } from './evaluate-change'
+import type { TrialReceipt } from './check-receipt'
+import type { Baseline, Comparison } from './compare'
+import { evaluationPassed, judgeTrial } from './evaluate-change'
+import type { Judgement } from './judge-case'
 
 const c: EvalCase = JSON.parse(readFileSync('evals/cases.json', 'utf8'))[0]
 const baseline: Baseline = {
@@ -165,4 +167,90 @@ it('stops before paying for a judge if approval was withdrawn during the candida
   ).rejects.toThrow('superseded')
   expect(run).toHaveBeenCalledOnce()
   expect(judge).not.toHaveBeenCalled()
+})
+
+describe('evaluationPassed', () => {
+  const allPassed = { cases: 2, passed: 2, passRate: 1, meanCostUsd: 0, meanDurationMs: 0 }
+  const receipt = (
+    results: { id: string; verdict: Judgement }[] = [],
+    comparison: Partial<Comparison> = {},
+  ): TrialReceipt => ({
+    mode: 'trial',
+    fingerprint: 'fp',
+    commit: 'a'.repeat(40),
+    trustedCommit: 'b'.repeat(40),
+    completedAt: 'now',
+    baselineCommit: 'old',
+    results,
+    comparison: {
+      ok: true,
+      reasons: [],
+      costNotes: [],
+      regressions: [],
+      improvements: [],
+      unmeasured: [],
+      pValue: 1,
+      now: allPassed,
+      before: allPassed,
+      ...comparison,
+    },
+  })
+  const failed: Judgement = { status: 'failed', reason: 'failed', failedTestIds: ['t'] }
+  const none = { ...allPassed, passed: 0, passRate: 0 }
+
+  it('passes only a comparison that refuses nothing and counts every case it measured as passed', () => {
+    expect(evaluationPassed(receipt())).toBe(true)
+  })
+
+  // A failed verdict disproves a pass; one the candidate caused by breaking its tests is never a pass (#1482 review).
+  it('refuses cases that failed, even when the baseline failed them too', () => {
+    const results = [
+      { id: 'a', verdict: failed },
+      { id: 'b', verdict: failed },
+    ]
+    expect(evaluationPassed(receipt(results, { now: none, before: none }))).toBe(false)
+    expect(evaluationPassed(receipt(results))).toBe(false)
+  })
+
+  it('refuses a comparison that counts any measured case as not passed', () => {
+    expect(evaluationPassed(receipt([], { now: { ...allPassed, passed: 1 } }))).toBe(false)
+    expect(evaluationPassed(receipt([], { now: none, before: none }))).toBe(false)
+  })
+
+  // Every unverified outcome after the delivery is uploaded is one the candidate can cause (#1482 review).
+  it.each([
+    'Could not apply the delivery',
+    'Invalid candidate Vitest report',
+    'Command timed out',
+    "the report runs with the candidate's identity and cannot prove a pass",
+  ])('refuses a pass that leaves out a case judged unverified: %s', (reason) => {
+    const left: Judgement = { status: 'unverified', reason }
+    // Within the comparison's own tolerance, so only the pass rule can refuse it.
+    expect(evaluationPassed(receipt([{ id: 'c', verdict: left }], { unmeasured: ['c'] }))).toBe(
+      false,
+    )
+    // Nor one the comparison did not list as unmeasured: an unverified verdict never counts toward a pass.
+    expect(evaluationPassed(receipt([{ id: 'c', verdict: left }]))).toBe(false)
+  })
+
+  it('refuses a refused comparison, an unmeasured case, an error or nothing measured', () => {
+    expect(evaluationPassed(receipt([], { ok: false }))).toBe(false)
+    const unmeasured: Judgement = { status: 'unmeasured', reason: 'Could not obtain' }
+    expect(evaluationPassed(receipt([{ id: 'c', verdict: unmeasured }], { unmeasured: ['c'] }))).toBe(
+      false,
+    )
+    expect(evaluationPassed({ error: 'Evaluation unavailable' })).toBe(false)
+    expect(evaluationPassed({ ...receipt(), error: 'not written' })).toBe(false)
+    const empty = { ...allPassed, cases: 0, passed: 0 }
+    expect(evaluationPassed(receipt([], { now: empty, before: empty }))).toBe(false)
+  })
+
+  // The trial judge records every case it measured as not passed, so it can never integrate on its own.
+  it('never passes what judgeTrial measures with a judge that cannot attest a pass', async () => {
+    const run = async () => ({ delivery, transcript: Buffer.from(''), result: {}, receipt: {} })
+    for (const verdict of [failed, { status: 'unverified' as const, reason: 'cannot prove' }]) {
+      const judged = await judgeTrial('o/r', delivery.sha, [c], baseline, access, signal, run, async () => verdict)
+      expect(evaluationPassed({ ...receipt(), ...judged })).toBe(false)
+    }
+  })
 })
