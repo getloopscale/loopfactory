@@ -6,7 +6,7 @@ import { agentRun } from '../db/schema'
 import type { TraceEnv } from './export'
 import { loadPass } from './record'
 import { fetchTrace } from './search'
-import { traceIdOf } from './spans'
+import { INPUT_ATTRIBUTE, OUTPUT_ATTRIBUTE, traceIdOf } from './spans'
 
 /** Characters of transcript a read returns; the note about a cut is outside it. */
 export const READ_CAP = 20_000
@@ -53,7 +53,11 @@ function stepsOfTrace(trace: unknown): { label: string; content: string }[] {
     .sort((a, b) => Number(attrOf(a, 'factory.event.seq')) - Number(attrOf(b, 'factory.event.seq')))
     .map((s) => ({
       label: `#${attrOf(s, 'factory.event.seq')} ${s.name ?? ''}`,
-      content: [attrOf(s, 'factory.input'), attrOf(s, 'factory.output')]
+      // `factory.input`/`factory.output` are what a pass exported before `input.value`/`output.value` holds.
+      content: [
+        attrOf(s, INPUT_ATTRIBUTE) ?? attrOf(s, 'factory.input'),
+        attrOf(s, OUTPUT_ATTRIBUTE) ?? attrOf(s, 'factory.output'),
+      ]
         .filter((x) => x !== undefined)
         .join('\n'),
     }))
