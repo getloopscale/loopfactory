@@ -15,7 +15,7 @@ afterEach(() => {
 })
 
 describe('the single staging service', () => {
-  const unit = readFileSync('ops/systemd/aifactory-staging.service', 'utf8')
+  const unit = readFileSync('ops/systemd/loopfactory-staging.service', 'utf8')
 
   const defaults = parseEnv(
     Array.from(unit.matchAll(/^Environment=(.+)$/gm), (match) => match[1]).join('\n'),
@@ -73,7 +73,7 @@ describe('the single staging service', () => {
 })
 
 describe('a staging worker instance', () => {
-  const unit = readFileSync('ops/systemd/aifactory-staging-worker@.service', 'utf8')
+  const unit = readFileSync('ops/systemd/loopfactory-staging-worker@.service', 'utf8')
   const defaults = parseEnv(
     Array.from(unit.matchAll(/^Environment=(.+)$/gm), (match) => match[1]).join('\n'),
   )
@@ -139,8 +139,8 @@ describe('a restart of a process that runs tasks', () => {
 })
 
 it('defaults production to auto and overrides inherited self-deployment on staging', () => {
-  const production = readFileSync('ops/systemd/aifactory.service', 'utf8')
-  const staging = readFileSync('ops/systemd/aifactory-staging.service', 'utf8')
+  const production = readFileSync('ops/systemd/loopfactory.service', 'utf8')
+  const staging = readFileSync('ops/systemd/loopfactory-staging.service', 'utf8')
   expect(production).toMatch(/^Environment=FACTORY_SELF_DEPLOY_MODE=auto$/m)
   expect(staging).toMatch(/^ExecStart=\/usr\/bin\/env .*FACTORY_SELF_DEPLOY_MODE=off /m)
 })

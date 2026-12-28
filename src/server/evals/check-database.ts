@@ -223,7 +223,21 @@ function localPostgres(tools: Tools, dir: string, socket: string) {
   }
 }
 
-function transfer(tool: 'pg_dump' | 'pg_restore', db: Connection, file: string, tools?: Tools) {
+/**
+ * How long pg_dump or pg_restore may take over a source of this size: five minutes, or the time at 2 MB/s when that
+ * is longer. A fixed five minutes timed out on every evals:check once production's database reached 2.2 GB.
+ */
+export function transferTimeoutMs(sourceBytes: number): number {
+  return Math.max(5 * 60_000, Math.ceil(sourceBytes / 2_000_000) * 1000)
+}
+
+function transfer(
+  tool: 'pg_dump' | 'pg_restore',
+  db: Connection,
+  file: string,
+  tools?: Tools,
+  timeoutMs = transferTimeoutMs(0),
+) {
   const dumping = tool === 'pg_dump'
   const args = dumping ? ['-Fc'] : ['--no-owner', '--no-acl', '--exit-on-error', '-d', db.database]
   const connection = {
@@ -239,7 +253,7 @@ function transfer(tool: 'pg_dump' | 'pg_restore', db: Connection, file: string, 
       spawnSync(command, argv, {
         env: { ...process.env, PGHOSTADDR: undefined, PGSERVICE: undefined, ...connection },
         stdio: dumping ? ['ignore', fd, 'pipe'] : [fd, 'ignore', 'pipe'],
-        timeout: 5 * 60_000,
+        timeout: timeoutMs,
         killSignal: 'SIGKILL',
       })
     let result = run(tools?.[tool] ?? tool, args)
@@ -301,6 +315,11 @@ export const postgres = {
     connected(db, async (client) => {
       const { rows } = await client.query('show server_version_num')
       return Math.floor(Number(rows[0].server_version_num) / 10000)
+    }),
+  sourceBytes: (db: Connection) =>
+    connected(db, async (client) => {
+      const { rows } = await client.query('select pg_database_size(current_database()) as bytes')
+      return Number(rows[0].bytes)
     }),
   start: isolatedPostgres,
   sql: (db: Connection, statement: string) =>
@@ -395,8 +414,10 @@ export async function checkDatabase(
     signal.throwIfAborted()
     const file = join(dir, 'source.dump')
     try {
-      io.transfer('pg_dump', origin, file, tools)
-      io.transfer('pg_restore', scratch, file, tools)
+      const timeoutMs = transferTimeoutMs(await io.sourceBytes(origin))
+      signal.throwIfAborted()
+      io.transfer('pg_dump', origin, file, tools, timeoutMs)
+      io.transfer('pg_restore', scratch, file, tools, timeoutMs)
     } finally {
       rmSync(file, { force: true })
     }

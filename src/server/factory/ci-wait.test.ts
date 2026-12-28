@@ -10,6 +10,7 @@ import {
   decideWaitingIntegration,
   fixedBaseNote,
   isFixedBaseNote,
+  pushesToBranch,
   readRequired,
   requiredState,
 } from './ci-wait'
@@ -605,5 +606,20 @@ describe('a pull request the repository merges itself (#1550)', () => {
   it('is never integrated by the factory, even after a hold', () => {
     expect(own({ held: 'released' })).toEqual({ kind: 'wait' })
     expect(own({ held: 'holding' })).toEqual({ kind: 'wait' })
+  })
+})
+
+describe('pushesToBranch', () => {
+  it('is true for the steps that queue a run pushing to the pull request (#1625)', () => {
+    expect(pushesToBranch({ kind: 'send_back', failed: ['CI'], reports: [] })).toBe(true)
+    expect(pushesToBranch({ kind: 'merge_base', checks: ['CI'] })).toBe(true)
+    expect(pushesToBranch({ kind: 'send_back_conflict', reason: 'conflicts' })).toBe(true)
+  })
+
+  it('is false for the steps that push nothing to an open pull request', () => {
+    expect(pushesToBranch({ kind: 'wait' })).toBe(false)
+    expect(pushesToBranch({ kind: 'finish', mergedSha: 'm' })).toBe(false)
+    expect(pushesToBranch({ kind: 'start_over', reason: 'closed' })).toBe(false)
+    expect(pushesToBranch({ kind: 'needs_base' })).toBe(false)
   })
 })

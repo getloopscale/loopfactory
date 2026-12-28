@@ -222,6 +222,38 @@ describe('a repository that keeps the merge (#1550)', () => {
     nothingMerged()
   })
 
+  it('a required check failed while its pull request is in the merge queue: nothing is sent back and the task waits with the reason (#1625)', async () => {
+    const { taskId, url } = await waiting()
+    repo().mergeQueues.set('develop', 'SQUASH')
+    repo().mergeQueued.add(12)
+    repo().clearChecks(VERIFIED)
+    repo().report(VERIFIED, { name: 'CI gate', state: 'failure', detail: 'boom' })
+
+    const result = await pollAwaitingIntegrations(ciDeps())
+
+    expect(result).toMatchObject({ waiting: 1, sentBack: [], toPerson: [], errors: [] })
+    expect(result.inMergeQueue).toEqual([
+      { taskId, reason: expect.stringContaining(`${url} is in the merge queue`) },
+    ])
+    expect(sentBack).toEqual([])
+    expect(await taskRow(taskId)).toMatchObject({ stage: 'done', awaitingCiSha: VERIFIED })
+    nothingMerged()
+  })
+
+  it('once the pull request is out of the merge queue, the failed check sends the work back as before (#1625)', async () => {
+    const { taskId } = await waiting()
+    repo().mergeQueues.set('develop', 'SQUASH')
+    repo().clearChecks(VERIFIED)
+    repo().report(VERIFIED, { name: 'CI gate', state: 'failure', detail: 'boom' })
+
+    const result = await pollAwaitingIntegrations(ciDeps())
+
+    expect(result).toMatchObject({ sentBack: [taskId], inMergeQueue: [] })
+    expect(sentBack.map((s) => s.taskId)).toEqual([taskId])
+    expect(api.callsTo('pullRequestInMergeQueue')).toEqual([[12]])
+    nothingMerged()
+  })
+
   it('a merge by someone else integrates the task and closes its issue, with no promotion or tag', async () => {
     const { taskId } = await waiting()
     repo().pullRequest({

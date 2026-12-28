@@ -15,6 +15,7 @@ import {
   attachesGithubCredential,
   CREDENTIAL_RENEWAL_MS,
   githubEgress,
+  githubGate,
   withoutGithubCredential,
 } from './credential-renewal'
 import { FakeBackend, FakeSandbox } from './fake-sandbox'
@@ -22,7 +23,7 @@ import { codexHarness } from './harness-codex'
 import { LocalBackend } from '../../test/local-backend'
 import { CONFLICT_NOTE_OPENING } from './merge-base'
 import { NO_CHANGE } from './failure-reasons'
-import { budgetsOf, heldFor, Run } from './run'
+import { budgetsOf, finishedDelivery, heldFor, Run } from './run'
 import { Asked, MAX_CHECK_REWORKS, StageFailure } from './run-support'
 import { Preparation } from './sandbox-prepared'
 import type { EgressRule } from './sandbox'
@@ -35,11 +36,18 @@ vi.mock('./merge-task', async (original) => ({
   enterMerge,
 }))
 
-const stages = vi.hoisted(() => ({ entered: [] as { stage: string; detail?: object }[] }))
+const stages = vi.hoisted(() => ({
+  entered: [] as { stage: string; detail?: object; patch?: object }[],
+}))
 vi.mock('./stages', async (original) => ({
   ...(await original<typeof import('./stages')>()),
-  enterRunStage: async (_db: unknown, _task: number, stage: string, detail?: object) =>
-    void stages.entered.push({ stage, detail }),
+  enterRunStage: async (
+    _db: unknown,
+    _task: number,
+    stage: string,
+    detail?: object,
+    patch?: object,
+  ) => void stages.entered.push({ stage, detail, ...(patch ? { patch } : {}) }),
 }))
 
 const NOW = 1_800_000_000_000
@@ -1404,6 +1412,105 @@ describe('approved work with nothing beyond the integration branch (#1230)', () 
   })
 })
 
+describe('an unchanged send-back of finished pull request work (#1627)', () => {
+  const X = 'f'.repeat(40)
+  const PR = 'https://github.com/o/r/pull/941'
+  const FINISHED = { branch: 'factory/853', sha: X, pullRequestUrl: PR, delivery: 'pull_request' }
+
+  /** A Run sent back with a request on the head X of an open pull request, whose agent changed nothing. */
+  function sentBack(lastDone: unknown) {
+    stages.entered = []
+    const comments: string[] = []
+    const run = Object.create(Run.prototype) as Record<string, unknown>
+    run.c = {
+      deps: {},
+      taskId: 3102,
+      row: {
+        repository: 'o/r',
+        issueNumber: 853,
+        pullRequestUrl: PR,
+        headSha: X,
+        mergedSha: null,
+        resolvedSha: null,
+        awaitingCiSha: null,
+      },
+      branch: 'factory/853',
+      token: 't',
+      continuation: { feedback: 'Address the review comment.' },
+      api: {
+        commentOnIssue: async (_r: string, _t: string, _n: number, body: string) =>
+          void comments.push(body),
+      },
+    }
+    run.cost = 0
+    run.hasNothingToCommit = async () => true
+    run.lastDone = async () => lastDone
+    run.previousHandoff = async () => ({})
+    // The draft and the auto-merge hold of a handoff (#1073) are this call.
+    let held = 0
+    run.holdForPerson = async () => void held++
+    const answer = () =>
+      (
+        run as unknown as { answeredWithNoChange: (f: unknown) => Promise<unknown> }
+      ).answeredWithNoChange({ ok: true, summary: 'The change is already on the branch.' })
+    return { answer, comments, held: () => held }
+  }
+
+  it('returns to done waiting on X, with its delivery, when the head is the commit it last finished on', async () => {
+    const { answer, comments, held } = sentBack({ ...FINISHED, change: { files: 2 } })
+    expect(await answer()).toMatchObject({ status: 'done', sha: X, pullRequestUrl: PR })
+    expect(held()).toBe(0)
+    expect(comments).toHaveLength(1)
+    expect(comments[0]).toContain('The change is already on the branch.')
+    expect(stages.entered).toEqual([
+      {
+        stage: 'done',
+        detail: expect.objectContaining({
+          sha: X,
+          pullRequestUrl: PR,
+          delivery: 'pull_request',
+          change: { files: 2 },
+          unchanged: true,
+        }),
+        patch: { awaitingCiSha: X },
+      },
+    ])
+  })
+
+  it.each([
+    ['no done event', undefined],
+    ['a done event on another commit', { ...FINISHED, sha: 'e'.repeat(40) }],
+  ])('keeps the handoff and the draft when the head was never finished (%s)', async (_, done) => {
+    const { answer, comments, held } = sentBack(done)
+    expect(await answer()).toMatchObject({ status: 'handoff', sha: X, pullRequestUrl: PR })
+    expect(held()).toBe(1)
+    expect(comments).toHaveLength(1)
+    expect(stages.entered).toEqual([
+      {
+        stage: 'handoff',
+        detail: expect.objectContaining({
+          unchanged: true,
+          reason: expect.stringMatching(/rework changed nothing/),
+        }),
+      },
+    ])
+  })
+
+  it('gives back only a pull request delivery that finished the head and waited', () => {
+    expect(finishedDelivery(FINISHED, X)).toEqual({ delivery: 'pull_request' })
+    expect(finishedDelivery({ ...FINISHED, risk: { level: 'low' } }, X)).toEqual({
+      delivery: 'pull_request',
+      risk: { level: 'low' },
+    })
+    expect(finishedDelivery(FINISHED, 'e'.repeat(40))).toBeUndefined()
+    expect(finishedDelivery({ ...FINISHED, delivery: 'integrate' }, X)).toBeUndefined()
+    expect(finishedDelivery({ sha: X, awaitingChecks: ['CI'] }, X)).toBeUndefined()
+    expect(finishedDelivery({ ...FINISHED, integrationError: 'another base' }, X)).toBeUndefined()
+    expect(finishedDelivery(null, X)).toBeUndefined()
+    expect(finishedDelivery(undefined, X)).toBeUndefined()
+  })
+})
+
 describe('a conflict whose merge agent starts in a renewed session (#1213)', () => {
   const WORK = 'a'.repeat(40)
   const HEAD = 'c'.repeat(40)
@@ -1790,5 +1897,110 @@ describe('the rework budgets of a run resumed after a question (#874)', () => {
         budgets: { checkReworks: 2, securityReworks: 1, securitySeen: ['k', 3], lensReworks: 1 },
       }),
     ).toEqual({ checkReworks: 2, securityReworks: 1, securitySeen: ['k'], lensReworks: 1 })
+  })
+})
+
+describe('the private Go modules of a checkout (#1605)', () => {
+  const BASE = 'module x\nrequire github.com/o/contracts v1.0.0\n'
+
+  /** `Run.checkout` on a sandbox whose firewall goes through a real gate; `branch` is the go.mod on disk. */
+  async function checkout(branch: string, continuation?: object) {
+    const egress: EgressRule[] = [githubEgress('github-1'), { domain: 'proxy.golang.org' }]
+    const updates: EgressRule[][] = []
+    const gate = githubGate(egress, async (rules) => void updates.push(rules()))
+    const ran: { command: string; firewall?: EgressRule[] }[] = []
+    const backend = new FakeBackend((command) => {
+      ran.push({ command, firewall: updates.at(-1) })
+      if (command.includes('--show-toplevel')) return { stdout: '/work/work\n' }
+      if (/rev-parse HEAD$/.test(command)) return { stdout: 'b'.repeat(40) + '\n' }
+      if (command.includes(` show '${'b'.repeat(40)}:go.mod'`)) return { stdout: BASE }
+      if (/^cat '[^']*\/go\.mod'/.test(command)) return { stdout: branch }
+      return undefined
+    })
+    const asked: unknown[] = []
+    const c = {
+      deps: {
+        github: {
+          installationToken: async (_repo: string, options?: unknown) => {
+            asked.push(options)
+            return { token: 'read-token' }
+          },
+        },
+      },
+      row: { repository: 'o/r' },
+      repo: {},
+      branch: 'factory/7',
+      continuation,
+    }
+    const statics = Run as unknown as {
+      checkout: (c: unknown, b: unknown, online: unknown, withToken: unknown) => Promise<unknown>
+    }
+    const done = statics
+      .checkout(
+        c,
+        backend,
+        <T>(step: () => Promise<T>) => gate.during(step),
+        <T>(step: () => Promise<T>, token: string) => gate.during(step, token),
+      )
+      .catch((error: unknown) => error)
+    return { done: await done, ran, updates, gate, asked }
+  }
+
+  it('downloads private Go modules during the clone, with the credential off before the agent', async () => {
+    const { done, ran, updates, gate, asked } = await checkout(BASE)
+
+    expect(done).not.toBeInstanceOf(Error)
+    expect(asked).toEqual([{ read: ['contracts'] }])
+    const clone = ran.find((r) => / clone /.test(r.command))
+    const download = ran.find((r) => r.command.includes('go mod download'))
+    expect(clone?.firewall?.[0]).toEqual(githubEgress('github-1'))
+    expect(download?.firewall?.[0]).toEqual(githubEgress('read-token'))
+    expect(ran.indexOf(download!)).toBeGreaterThan(ran.indexOf(clone!))
+    // Nothing of GitHub's is left on the firewall when the checkout hands the sandbox to the agents.
+    expect(attachesGithubCredential(updates.at(-1)!)).toBe(false)
+    expect(gate.inForce()).toEqual([{ domain: 'github.com' }, { domain: 'proxy.golang.org' }])
+  })
+
+  it('reads no repository a continued branch added to go.mod, and fails before any agent naming it', async () => {
+    const { done, ran, asked } = await checkout(`${BASE}require github.com/o/secrets v0.1.0\n`, {
+      feedback: 'fix it',
+    })
+
+    expect(done).toBeInstanceOf(Error)
+    expect((done as Error).message).toContain(
+      'the private Go module github.com/o/secrets is not required on the integration branch',
+    )
+    expect(asked).toEqual([])
+    expect(ran.some((r) => r.command.includes('go mod download'))).toBe(false)
+  })
+})
+
+describe('a push to an open pull request of a repository that keeps its merge', () => {
+  /** A Run on task work whose pull request is open, in a repository of the given delivery. */
+  function pushing(delivery: 'pull_request' | 'integrate', pullRequestUrl: string | null) {
+    const run = Object.create(Run.prototype) as Record<string, unknown>
+    run.c = { repo: { delivery }, row: { pullRequestUrl } }
+    let held = 0
+    run.holdForPerson = async () => void held++
+    const draft = () =>
+      (run as unknown as { draftBeforePush: () => Promise<void> }).draftBeforePush()
+    return { draft, held: () => held }
+  }
+
+  it('makes the pull request a draft before the first push of the run, and only once', async () => {
+    // The repository's CI runs once, on the head the factory marks ready at the end (Paulo, 2026-12-27).
+    const { draft, held } = pushing('pull_request', 'https://github.com/o/r/pull/1771')
+    await draft()
+    await draft()
+    expect(held()).toBe(1)
+  })
+
+  it.each([
+    ['a repository the factory integrates', 'integrate', 'https://github.com/o/r/pull/9'],
+    ['work with no pull request yet', 'pull_request', null],
+  ] as const)('leaves %s alone', async (_, delivery, url) => {
+    const { draft, held } = pushing(delivery, url)
+    await draft()
+    expect(held()).toBe(0)
   })
 })

@@ -1,3 +1,5 @@
+import { Checkbox } from 'loopzero-ui/checkbox'
+import { NativeSelect } from 'loopzero-ui/native-select'
 import { Hand } from 'lucide-react'
 import { useState } from 'react'
 
@@ -75,6 +77,7 @@ function ActionForms({ detail, onDone }: { detail: TaskDetail; onDone: () => voi
   const { task } = detail
   const { t } = useCopy()
   const [note, setNote] = useState('')
+  const [waive, setWaive] = useState<string[]>([])
   const [resolution, setResolution] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string>()
@@ -101,6 +104,7 @@ function ActionForms({ detail, onDone }: { detail: TaskDetail; onDone: () => voi
       const answer = await post(`/api/panel/tasks/${task.id}/${path}`, body)
       setMessage(typeof done === 'function' ? done(answer) : done)
       setNote('')
+      setWaive([])
       setResolution('')
       setForm(undefined)
       onDone()
@@ -115,8 +119,19 @@ function ActionForms({ detail, onDone }: { detail: TaskDetail; onDone: () => voi
   const canSendBack =
     canSendNotes ||
     (task.stage === 'waiting' && !task.integrated && detail.sendBackQuestionId !== undefined)
+  // The owner may accept the work without an acceptance entry of the latest plan; an answer to a question may not (#1684).
+  const waivable =
+    detail.sendBackQuestionId === undefined ? (detail.plans.at(-1)?.acceptance ?? []) : []
   const sendChanges = () =>
-    run('changes', { note, questionId: detail.sendBackQuestionId }, t.taskActions.sentBack)
+    run(
+      'changes',
+      {
+        note,
+        questionId: detail.sendBackQuestionId,
+        ...(waive.length > 0 ? { waive } : {}),
+      },
+      t.taskActions.sentBack,
+    )
 
   if (
     !hasPullRequest &&
@@ -181,23 +196,25 @@ function ActionForms({ detail, onDone }: { detail: TaskDetail; onDone: () => voi
           <Button
             size="sm"
             disabled={busy || task.approved}
-            onClick={() => void run('approve', undefined, t.taskActions.approvedMessage)}
+            onClick={() =>
+              void run('approve', { sha: task.headSha ?? undefined }, t.taskActions.approvedMessage)
+            }
           >
             {task.approved ? t.taskActions.approved : t.taskActions.approve}
           </Button>
         ) : null}
         {canRelease ? (
           <span className="flex items-center gap-1">
-            <select
+            <NativeSelect
               aria-label={t.taskActions.versionBump}
               value={bump}
               onChange={(e) => setBump(e.target.value as typeof bump)}
-              className="h-8 rounded-lg border border-border bg-card px-2 text-sm text-foreground"
+              className="w-auto"
             >
               <option value="patch">{t.taskActions.patch}</option>
               <option value="minor">{t.taskActions.minor}</option>
               <option value="major">{t.taskActions.major}</option>
-            </select>
+            </NativeSelect>
             <Button
               size="sm"
               variant="accent"
@@ -285,6 +302,19 @@ function ActionForms({ detail, onDone }: { detail: TaskDetail; onDone: () => voi
             context={t.taskActions.changesContext(task.title, task.issueNumber, task.repository)}
             onUse={(p) => setNote(p.text)}
           />
+          {waivable.map((a) => (
+            <label key={a.id} className="mt-2 flex items-center gap-2 text-sm">
+              <Checkbox
+                checked={waive.includes(a.id)}
+                onCheckedChange={(on) =>
+                  setWaive((now) =>
+                    on === true ? [...now, a.id] : now.filter((id) => id !== a.id),
+                  )
+                }
+              />
+              {t.taskActions.waiveAcceptance(a.id, a.statement)}
+            </label>
+          ))}
           <Button
             size="sm"
             className="mt-2"

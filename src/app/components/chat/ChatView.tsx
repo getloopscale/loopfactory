@@ -1,3 +1,4 @@
+import { Button } from '@getloopscale/ui'
 import { MessageSquare } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
@@ -270,14 +271,15 @@ export function ChatView({ chatId }: { chatId?: string }) {
         <ul className="mt-6 w-full max-w-[770px] space-y-1">
           {t.chat.suggestions.map((text) => (
             <li key={text}>
-              <button
+              <Button
+                variant="ghost"
                 type="button"
                 onClick={() => send(text)}
-                className="flex w-full items-center gap-3 rounded-xl px-4 py-2 text-left text-[15px] text-foreground/55 transition-colors hover:bg-muted/60 hover:text-foreground"
+                className="h-auto w-full justify-start gap-3 px-4 py-2 text-left text-[15px] whitespace-normal text-muted-foreground hover:text-foreground"
               >
                 <MessageSquare className="size-[18px] shrink-0" />
                 {text}
-              </button>
+              </Button>
             </li>
           ))}
         </ul>

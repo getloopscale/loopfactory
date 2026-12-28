@@ -462,14 +462,16 @@ function Patch({
               {at === undefined ? (
                 <span />
               ) : (
-                <button
+                <Button
+                  variant="ghost"
+                  size="icon"
                   type="button"
                   aria-label={t.changes.addNote(at)}
                   onClick={() => onStart(at)}
-                  className="flex h-5 items-center justify-center text-muted-foreground/50 hover:text-foreground focus-visible:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  className="h-5 w-full rounded-none text-muted-foreground/50 hover:text-foreground focus-visible:text-foreground"
                 >
                   <MessageSquarePlus aria-hidden className="size-3.5" />
-                </button>
+                </Button>
               )}
               <span className="min-w-0 whitespace-pre-wrap break-all pr-3">
                 {line.kind === 'add'

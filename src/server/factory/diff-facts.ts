@@ -13,6 +13,7 @@ import {
   testScriptOf,
   type ScriptChange,
 } from './guards'
+import type { GuardWaiver } from './guard-waivers'
 import type { Finding } from './review'
 import {
   repairedChecks,
@@ -64,6 +65,8 @@ export async function diffFacts(
     plan: ChangePlan | undefined
     issue: { labels: string[]; title: string; body: string }
     checkRuns?: CheckRun[]
+    /** The deleted test files the owner waived on this task (#1642). */
+    waivers?: GuardWaiver[]
   },
 ): Promise<DiffFacts> {
   const git = `git -C ${repoDir}`
@@ -82,6 +85,7 @@ export async function diffFacts(
     baseTestScript: testScriptOf(baseManifest),
     headTestScript: testScriptOf(headManifest),
     tests: { patch: tests.stdout, issue: input.issue },
+    waivers: input.waivers,
   })
   // The deterministic floor of the security review: a secret the change adds blocks it, whatever the reviewer says.
   guards.push(

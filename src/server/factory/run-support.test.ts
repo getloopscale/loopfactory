@@ -717,11 +717,11 @@ describe('how a review is named and recorded', () => {
 })
 
 describe('gitConfig (#1551)', () => {
-  const bot = { name: 'aifactory[bot]', email: '1+aifactory[bot]@users.noreply.github.com' }
+  const bot = { name: 'loopfactory[bot]', email: '1+loopfactory[bot]@users.noreply.github.com' }
 
   it('is the App alone, as before, without a commit author', () => {
     expect(gitConfig(bot)).toBe(
-      '[user]\n\tname = aifactory[bot]\n\temail = 1+aifactory[bot]@users.noreply.github.com\n',
+      '[user]\n\tname = loopfactory[bot]\n\temail = 1+loopfactory[bot]@users.noreply.github.com\n',
     )
   })
 

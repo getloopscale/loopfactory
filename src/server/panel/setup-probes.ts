@@ -37,7 +37,7 @@ const dockerRunning = () =>
   new Promise<{ running: number } | { down: string }>((resolve) => {
     execFile(
       'docker',
-      ['ps', '--filter', 'label=aifactory.sandbox', '--format', '{{.Names}}'],
+      ['ps', '--filter', 'label=loopfactory.sandbox', '--format', '{{.Names}}'],
       { timeout: ASK_MS },
       (error, stdout, stderr) => resolve(dockerAnswer(error, stdout, stderr)),
     )

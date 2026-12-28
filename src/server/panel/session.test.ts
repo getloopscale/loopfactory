@@ -36,7 +36,7 @@ describe('login', () => {
     expect(outcome.ok).toBe(true)
     if (!outcome.ok) return
     const cookie = cookieOf(outcome.headers)
-    expect(cookie).toMatch(/^aifactory_panel=/)
+    expect(cookie).toMatch(/^loopfactory_panel=/)
     expect(outcome.headers.get('set-cookie')).toMatch(/HttpOnly/i)
     expect(await ownerFromNodeRequest(nodeRequest(cookie), env)).toBe(true)
   })
@@ -135,7 +135,7 @@ describe('loginConfigured', () => {
 describe('the owner session', () => {
   it('is not valid without a cookie, with a forged one, or with another secret', async () => {
     expect(await ownerFromNodeRequest(nodeRequest(''), env)).toBe(false)
-    expect(await ownerFromNodeRequest(nodeRequest('aifactory_panel=forged'), env)).toBe(false)
+    expect(await ownerFromNodeRequest(nodeRequest('loopfactory_panel=forged'), env)).toBe(false)
 
     const outcome = await login(TOKEN, 'client-secret', env)
     if (!outcome.ok) throw new Error('login failed')
@@ -150,7 +150,7 @@ describe('the owner session', () => {
   })
 
   it('is cleared by logging out', () => {
-    expect(logoutHeaders(env).get('set-cookie')).toMatch(/aifactory_panel=;|Max-Age=0|Expires=/i)
+    expect(logoutHeaders(env).get('set-cookie')).toMatch(/loopfactory_panel=;|Max-Age=0|Expires=/i)
   })
 })
 

@@ -201,7 +201,7 @@ describe('the conversation', () => {
 
   it('names the agent and the model of the session under the box', () => {
     render(<CodeConversation session={{ ...session('idle'), model: 'm-1' }} events={[]} />)
-    expect(screen.getByLabelText(`${c.by}: codex · m-1`)).toBeDefined()
+    expect(screen.getByLabelText(`${c.by}: codex, m-1`)).toBeDefined()
   })
 
   it('says a turn waits for a workspace until its turn starts', () => {
@@ -482,7 +482,7 @@ describe('a plan', () => {
     })
 
     it('says it in Portuguese on a page in Portuguese', () => {
-      window.localStorage.setItem('aifactory.language', 'pt-BR')
+      window.localStorage.setItem('loopfactory.language', 'pt-BR')
       try {
         render(
           <CopyProvider>
@@ -849,7 +849,7 @@ describe('the assist of a session', () => {
   })
 
   it('says the plan revision in Portuguese on a page in Portuguese', () => {
-    window.localStorage.setItem('aifactory.language', 'pt-BR')
+    window.localStorage.setItem('loopfactory.language', 'pt-BR')
     try {
       render(
         <CopyProvider>
@@ -888,7 +888,7 @@ describe('the assist of a session', () => {
   })
 
   it('says it in Portuguese on a page in Portuguese', () => {
-    window.localStorage.setItem('aifactory.language', 'pt-BR')
+    window.localStorage.setItem('loopfactory.language', 'pt-BR')
     try {
       render(
         <CopyProvider>

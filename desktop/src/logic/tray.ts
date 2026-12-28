@@ -14,7 +14,7 @@ export type MenuEntry =
 export const taskPath = (item: InboxItem): string => `/tasks/${item.task.id}`
 
 export const trayTitle = (count: number): string =>
-  count === 0 ? 'aifactory: nothing waits' : `aifactory: ${count} waiting`
+  count === 0 ? 'loopfactory: nothing waits' : `loopfactory: ${count} waiting`
 
 /** The tray's menu for an inbox: the first five items by summary and a count of the rest. */
 export function trayMenu(items: readonly InboxItem[]): MenuEntry[] {

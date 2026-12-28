@@ -1,5 +1,6 @@
 import { ToolCallCard } from 'loopzero-ui'
 import { useEffect, useState } from 'react'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import type { TranscriptEvent, TranscriptPage } from '../../shared/panel'
 import { PERSONAS } from '../../shared/personas'
@@ -100,7 +101,7 @@ export function StepRow({ row }: { row: TranscriptRow }) {
   ) : row.type === 'say' ? (
     <p className="whitespace-pre-wrap">
       <span className="mr-2 text-xs font-medium text-muted-foreground">
-        {t.transcript[row.role]} · {PERSONAS[row.role].name}
+        <MetaLine items={[t.transcript[row.role], PERSONAS[row.role].name]} />
       </span>
       {row.text}
     </p>

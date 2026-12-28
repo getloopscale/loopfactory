@@ -2,13 +2,14 @@ import { Sheet } from '@getloopscale/ui'
 import { ListOrdered, type LucideIcon, PackageCheck, Timer, Zap } from 'lucide-react'
 import { useCallback, useMemo } from 'react'
 import { Link, useSearchParams } from 'react-router'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import type { CoordinatorActionView, InboxItem, PulseReport, TaskCard } from '../../shared/panel'
 import { Crew } from '../components/cockpit/Crew'
 import { waitLine } from '../components/cockpit/CockpitCard'
 import { CockpitHeading } from '../components/cockpit/CockpitNav'
 import { actionIcon } from '../components/cockpit/icons'
-import { LineHeader, LineRow, LineSection } from '../components/cockpit/LineTable'
+import { LINE_MIN_WIDTH, LineHeader, LineRow, LineSection } from '../components/cockpit/LineTable'
 import { TaskDock } from '../components/TaskDock'
 import { TaskDetailView } from '../components/TaskDetail'
 import { useCopy } from '../lib/copy'
@@ -137,7 +138,7 @@ export default function FloorPage() {
           <div
             className={`overflow-auto rounded-xl border border-border bg-card ${docked ? 'min-h-0 flex-1' : 'xl:min-h-0'}`}
           >
-            <div className="min-w-[1040px]">
+            <div className={LINE_MIN_WIDTH}>
               <div className="sticky top-0 z-10 bg-card">
                 <LineHeader />
               </div>
@@ -229,7 +230,7 @@ export default function FloorPage() {
                         <span className="min-w-0 flex-1">
                           <span className="flex items-baseline justify-between gap-2 font-mono text-[11px]">
                             <span>
-                              {row.action} · {t.coordinator.outcomes[row.outcome]}
+                              <MetaLine items={[row.action, t.coordinator.outcomes[row.outcome]]} />
                             </span>
                             <span className="shrink-0 text-muted-foreground">
                               {ago(row.at, Date.now(), t.time)}

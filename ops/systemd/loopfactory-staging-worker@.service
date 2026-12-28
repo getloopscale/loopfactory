@@ -1,5 +1,5 @@
 [Unit]
-Description=aifactory staging worker %i (runs staging jobs only, beside aifactory-staging.service)
+Description=loopfactory staging worker %i (runs staging jobs only, beside loopfactory-staging.service)
 # Without it, staging takes one job at a time and one long run, or one waiting for a sandbox slot, leaves every
 # other queued task waiting behind it (#1359). Each instance takes one more job from staging's own queue.
 

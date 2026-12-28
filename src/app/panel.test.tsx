@@ -291,7 +291,7 @@ describe('task page', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Add truncate' })).toBeDefined())
     expect(screen.getByText('claude-code, attempt 1')).toBeDefined()
     expect(screen.getByText('npm test')).toBeDefined()
-    expect(screen.getByText('passed')).toBeDefined()
+    expect(screen.getByText('Passed')).toBeDefined()
     expect(screen.getByText('# pass 6')).toBeDefined()
     expect(screen.getByText('Attempt 1: changes')).toBeDefined()
     expect(screen.getByText(/reject max below 1/)).toBeDefined()
@@ -322,6 +322,80 @@ describe('task page', () => {
     const disclosure = summary.closest('details')
     expect(disclosure?.open).toBe(true)
     expect(disclosure?.querySelector('pre')?.textContent).toBe(output)
+  })
+
+  describe('a check that failed (#1593)', () => {
+    const failing = (stage: TaskCard['stage']) => {
+      const ok = detail().evidence[0]
+      return detail({
+        task: { ...base, stage },
+        evidence: [
+          { ...ok, id: 1, name: 'install', command: 'npm ci', sha: 'c5357c3aa', output: '' },
+          {
+            ...ok,
+            id: 2,
+            sha: 'c5357c3aa',
+            passed: false,
+            exitCode: 1,
+            output: 'ok 71 - fine\nnot ok 72 - always red\n# fail 1',
+            artifacts: [],
+          },
+        ],
+        questions: [
+          {
+            id: 1,
+            body: 'Should I preserve the required failing test?',
+            askedAt: '2026-11-04T10:04:00Z',
+            answer: null,
+            answeredBy: null,
+            answeredAt: null,
+          },
+        ],
+      })
+    }
+
+    it('is said on the conversation tab with its output and the next step', async () => {
+      serve({ 'GET /api/panel/tasks/5': failing('waiting') })
+      render(
+        <MemoryRouter>
+          <TaskDetailView id={5} tabbed />
+        </MemoryRouter>,
+      )
+      const block = await screen.findByRole('region', { name: en.task.failedChecks })
+      expect(
+        screen.getByRole('tab', { name: en.task.tabs.conversation }).getAttribute('aria-selected'),
+      ).toBe('true')
+      expect(block.closest('.hidden')).toBeNull()
+      const inside = within(block)
+      expect(inside.getByText('npm test')).toBeDefined()
+      expect(inside.queryByText('npm ci')).toBeNull()
+      expect(inside.getByText(/exit 1/)).toBeDefined()
+      expect(inside.getByText('not ok 72 - always red')).toBeDefined()
+      expect(block.querySelector('pre')?.textContent).toContain('# fail 1')
+      expect(inside.getByText(en.task.failedCheckNext.waiting)).toBeDefined()
+      expect(screen.getByText('Should I preserve the required failing test?')).toBeDefined()
+
+      fireEvent.click(inside.getByRole('button', { name: en.task.openEvidence }))
+      expect(
+        screen
+          .getByRole('tab', { name: new RegExp(en.task.tabs.evidence) })
+          .getAttribute('aria-selected'),
+      ).toBe('true')
+    })
+
+    it('is not said once the task is done', async () => {
+      serve({ 'GET /api/panel/tasks/5': failing('done') })
+      renderTask()
+      await screen.findByRole('heading', { name: 'Add truncate' })
+      expect(screen.queryByRole('region', { name: en.task.failedChecks })).toBeNull()
+    })
+
+    it('is not said when the latest checks passed', async () => {
+      serve({ 'GET /api/panel/tasks/5': detail({ task: { ...base, stage: 'waiting' } }) })
+      renderTask()
+      await screen.findByRole('heading', { name: 'Add truncate' })
+      expect(screen.queryByRole('region', { name: en.task.failedChecks })).toBeNull()
+    })
   })
 
   it('shows the outcome of the test proof beside the checks', async () => {
@@ -387,6 +461,71 @@ describe('task page', () => {
     expect(screen.getByText('paulo answered: Yes')).toBeDefined()
   })
 
+  describe('an open question with no checks run (#1693)', () => {
+    const asking = () =>
+      detail({
+        task: { ...base, stage: 'waiting', column: 'waiting', headSha: null },
+        evidence: [],
+        questions: [
+          {
+            id: 1,
+            body: 'Earlier?',
+            askedAt: '2026-11-04T10:00:00Z',
+            answer: 'Yes',
+            answeredBy: 'paulo',
+            answeredAt: '2026-11-04T10:01:00Z',
+          },
+          {
+            id: 7,
+            body: 'Proceed with docs/status.md?',
+            askedAt: '2026-11-04T10:10:00Z',
+            answer: null,
+            answeredBy: null,
+            answeredAt: null,
+          },
+        ],
+      })
+
+    it('answers the waiting question from the task page', async () => {
+      const calls = serve({
+        'GET /api/panel/tasks/5': asking(),
+        'POST /api/requests/5/answer': { taskId: 5, questionId: 7, commentId: '1' },
+      })
+      renderTask()
+      await screen.findByText('Proceed with docs/status.md?')
+      // One box, for the open question only.
+      const boxes = screen.getAllByRole('textbox', { name: en.requests.answerLabel })
+      expect(boxes).toHaveLength(1)
+      fireEvent.change(boxes[0]!, { target: { value: 'Keep it unchanged' } })
+      fireEvent.click(screen.getByRole('button', { name: en.requests.send }))
+      expect(await screen.findByText(en.requests.answered)).toBeDefined()
+      const sent = calls.find((c) => c.method === 'POST')
+      expect(sent?.url).toBe('/api/requests/5/answer')
+      expect(sent?.body).toEqual({ questionId: 7, text: 'Keep it unchanged' })
+    })
+
+    it('says no check ran because the agent asked, on the question and in Evidence', async () => {
+      serve({ 'GET /api/panel/tasks/5': asking() })
+      renderTask()
+      const questions = await screen.findByRole('region', { name: en.task.questions })
+      expect(within(questions).getByText(en.task.noChecksAsked)).toBeDefined()
+      const evidence = screen.getByRole('region', { name: en.task.evidence })
+      expect(within(evidence).getByText(en.task.noChecksAsked)).toBeDefined()
+      expect(within(evidence).queryByText(en.task.noChecks)).toBeNull()
+    })
+
+    it('offers no answer box once the task is not waiting', async () => {
+      serve({
+        'GET /api/panel/tasks/5': { ...asking(), task: { ...base, stage: 'failed' } },
+      })
+      renderTask()
+      await screen.findByText('Proceed with docs/status.md?')
+      expect(screen.queryByRole('textbox', { name: en.requests.answerLabel })).toBeNull()
+      expect(screen.queryByText(en.task.noChecksAsked)).toBeNull()
+      expect(screen.getByText(en.task.noChecks)).toBeDefined()
+    })
+  })
+
   it('puts the question before the conversation', async () => {
     serve({
       'GET /api/panel/tasks/5': detail({
@@ -414,7 +553,13 @@ describe('task page', () => {
   it('says it could not load a task that is not there', async () => {
     serve({})
     renderTask(99)
-    await waitFor(() => expect(screen.getByText('no route')).toBeDefined())
+    // It names the task that is missing and leads back, instead of the bare status (#1603).
+    expect(await screen.findByText(en.task.notFound.title(99))).toBeDefined()
+    expect(screen.getByText(en.task.notFound.body)).toBeDefined()
+    expect(screen.getByRole('link', { name: en.task.notFound.back }).getAttribute('href')).toBe(
+      '/inbox',
+    )
+    expect(screen.queryByText('no route')).toBeNull()
   })
 })
 
@@ -431,7 +576,15 @@ describe('task actions', () => {
     await waitFor(() =>
       expect(screen.getByRole('status').textContent).toBe('Approved at this commit.'),
     )
-    expect(calls).toEqual([{ url: '/api/panel/tasks/5/approve', method: 'POST', csrf: '1' }])
+    // The commit the person saw goes with the approval, so a head that moved since is refused (#1685).
+    expect(calls).toEqual([
+      {
+        url: '/api/panel/tasks/5/approve',
+        method: 'POST',
+        csrf: '1',
+        body: { sha: 'abcdef123456' },
+      },
+    ])
     expect(onDone).toHaveBeenCalled()
   })
 
@@ -526,6 +679,36 @@ describe('task actions', () => {
       url: '/api/panel/tasks/5/changes',
       body: { note: 'Rename the helper.' },
     })
+  })
+
+  it('waives an acceptance id of the latest plan with the send-back (#1684)', async () => {
+    const calls = serve({ 'POST /api/panel/tasks/5/changes': { decisionId: 1 } })
+    const plan = {
+      id: 1,
+      baseSha: 'abc',
+      harness: 'claude-code',
+      acceptance: [
+        { id: 'A1', statement: 'it truncates', evidence: 'x' },
+        { id: 'A17', statement: 'the CI workflow runs the tests', evidence: 'ci.yml' },
+      ],
+      files: [],
+      order: [],
+      risks: [],
+      proof: [],
+      outOfScope: [],
+      at: '2026-11-04T10:01:00Z',
+    }
+    render(<TaskActions detail={detail({ plans: [plan] })} onDone={noop} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for changes' }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Deliver without CI.' } })
+    fireEvent.click(
+      screen.getByRole('checkbox', {
+        name: 'Accept the work without A17: the CI workflow runs the tests',
+      }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Send back' }))
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0].body).toEqual({ note: 'Deliver without CI.', waive: ['A17'] })
   })
 
   it('shows the reason when the server refuses', async () => {
@@ -1544,6 +1727,47 @@ describe('health', () => {
     expect(calls.filter((c) => c.method === 'POST')).toEqual([])
   })
 
+  it('names the snapshot of each snapshot finding, in Portuguese, and in its confirmation (#1604)', async () => {
+    const snapshotFinding = (id: number, ref: string) =>
+      found({
+        id,
+        kind: 'orphaned',
+        subject: 'snapshot',
+        taskId: null,
+        taskTitle: null,
+        ref,
+        detail: 'a snapshot that no waiting question needs',
+      })
+    serve({
+      'GET /api/panel/health': report({
+        findings: [snapshotFinding(2, 'snap-a'), snapshotFinding(3, 'snap-b')],
+      }),
+    })
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
+    try {
+      render(
+        <MemoryRouter>
+          <CopyProvider>
+            <HealthPage />
+          </CopyProvider>
+        </MemoryRouter>,
+      )
+      await waitFor(() => expect(screen.getByText(ptBR.health.snapshot('snap-a'))).toBeDefined())
+      expect(screen.getByText(ptBR.health.snapshot('snap-b'))).toBeDefined()
+      expect(
+        screen.getAllByText('um instantâneo de que nenhuma pergunta em espera precisa'),
+      ).toHaveLength(2)
+      expect(screen.queryByText(/orphaned|no waiting question/)).toBeNull()
+      expect(screen.getAllByText(new RegExp(ptBR.health.findingKind.orphaned))).toHaveLength(2)
+      const buttons = screen.getAllByRole('button', { name: ptBR.health.actions.snapshot.label })
+      fireEvent.click(buttons[1])
+      expect(confirm).toHaveBeenCalledWith(ptBR.health.confirmSnapshot('snap-b'))
+    } finally {
+      window.localStorage.clear()
+    }
+  })
+
   it('offers each kind of finding its own action, and shows a refusal', async () => {
     serve({
       'GET /api/panel/health': report({
@@ -1622,8 +1846,8 @@ describe('health', () => {
     const d = en.health.selfDeploy
     await waitFor(() => expect(screen.getByText(d.title)).toBeDefined())
     expect(screen.getByText(d.serving('cccccccccccc'))).toBeDefined()
-    expect(screen.getByText(`v0.31.0 · ${d.outcome.rolled_back}`)).toBeDefined()
-    expect(screen.getByText(`v0.30.0 · ${d.outcome.blocked}`)).toBeDefined()
+    expect(screen.getByText(`v0.31.0: ${d.outcome.rolled_back}`)).toBeDefined()
+    expect(screen.getByText(`v0.30.0: ${d.outcome.blocked}`)).toBeDefined()
     expect(screen.getByText(/production is back at aaaaaaaaaaaa/)).toBeDefined()
     expect(
       screen.getByText('the release check round of v0.30.0 ended found, not passed'),
@@ -1855,7 +2079,7 @@ describe('health', () => {
     })
     renderTask()
     await waitFor(() => expect(screen.getByRole('region', { name: 'Executions' })).toBeDefined())
-    expect(screen.getByText('abc123').parentElement?.textContent).toContain('migrate · team/guide')
+    expect(screen.getByText('abc123').closest('td')?.textContent).toContain('migrate team/guide')
     expect(screen.getByText('No skill history')).toBeDefined()
     expect(screen.getByText('$0.12')).toBeDefined()
     expect(screen.getByText('31.5 s')).toBeDefined()
@@ -1895,7 +2119,7 @@ describe('health', () => {
     renderTask()
     const runs = await screen.findByRole('region', { name: 'Executions' })
     const rows = within(runs).getAllByRole('row')
-    expect(rows[1].textContent).toContain('migrate · team/guide · abc123')
+    expect(rows[1].textContent).toContain('migrate team/guide abc123')
     expect(rows[1].textContent).toContain('failed')
     expect(within(rows[2]).getByText('None')).toBeDefined()
     expect(rows[2].textContent).not.toContain('migrate')
@@ -1952,13 +2176,13 @@ describe('health', () => {
     const runs = await screen.findByRole('region', { name: 'Executions' })
     const rows = within(runs).getAllByRole('row')
     expect(rows[1].textContent).toContain('claude-code')
-    expect(rows[1].textContent).toContain('opus · high')
+    expect(rows[1].textContent).toContain('opus, high')
     expect(rows[1].textContent).toContain('1200 / 300')
     expect(rows[2].textContent).toContain('codex')
-    expect(rows[2].textContent).toContain('gpt-6.1-sol · medium')
+    expect(rows[2].textContent).toContain('gpt-6.1-sol, medium')
     const reviews = screen.getByRole('region', { name: 'Reviews' })
     expect(reviews.textContent).toContain('codex on abcdef1')
-    expect(reviews.textContent).toContain('gpt-6.1-sol · medium')
+    expect(reviews.textContent).toContain('gpt-6.1-sol, medium')
   })
 
   it('says a pass whose model was not recorded is unknown', async () => {
@@ -1986,7 +2210,7 @@ describe('health', () => {
     const runs = await screen.findByRole('region', { name: 'Executions' })
     const rows = within(runs).getAllByRole('row')
     expect(rows[1].textContent).toContain('not recorded')
-    expect(rows[2].textContent).toContain('gpt-6.1-sol · high')
+    expect(rows[2].textContent).toContain('gpt-6.1-sol, high')
     expect(rows[2].textContent).not.toContain('not recorded')
   })
 

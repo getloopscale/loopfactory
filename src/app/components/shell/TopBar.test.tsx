@@ -15,7 +15,7 @@ import { inWork, TopBar } from './TopBar'
 let t = ptBR
 beforeEach(() => {
   window.localStorage.clear()
-  window.localStorage.setItem('aifactory.language', 'pt-BR')
+  window.localStorage.setItem('loopfactory.language', 'pt-BR')
   t = ptBR
   // The owner's system asks for dark, which is where every test of the theme starts.
   vi.stubGlobal(
@@ -79,11 +79,11 @@ describe('the language switch', () => {
     mount('/')
     expect(screen.getByRole('button', { name: ptBR.topBar.lightTheme })).toBeDefined()
     fireEvent.click(screen.getByRole('button', { name: ptBR.topBar.switchLanguage }))
-    expect(window.localStorage.getItem('aifactory.language')).toBe('en')
+    expect(window.localStorage.getItem('loopfactory.language')).toBe('en')
     expect(screen.getByRole('button', { name: en.topBar.lightTheme })).toBeDefined()
     expect(screen.getByRole('button', { name: en.topBar.switchLanguage })).toBeDefined()
     fireEvent.click(screen.getByRole('button', { name: en.topBar.switchLanguage }))
-    expect(window.localStorage.getItem('aifactory.language')).toBe('pt-BR')
+    expect(window.localStorage.getItem('loopfactory.language')).toBe('pt-BR')
   })
 })
 
@@ -100,9 +100,9 @@ describe('the way to the guide', () => {
 
   const withGuide = (path: string, { open = false, seen = true } = {}) => {
     window.localStorage.clear()
-    window.localStorage.setItem('aifactory.language', 'pt-BR')
-    if (open) window.localStorage.setItem('aifactory.guide.open', '1')
-    if (seen) window.localStorage.setItem('aifactory.guide.seen', ALL)
+    window.localStorage.setItem('loopfactory.language', 'pt-BR')
+    if (open) window.localStorage.setItem('loopfactory.guide.open', '1')
+    if (seen) window.localStorage.setItem('loopfactory.guide.seen', ALL)
     render(
       <CopyProvider>
         <GuideProvider>
@@ -120,7 +120,7 @@ describe('the way to the guide', () => {
     withGuide('/health')
     fireEvent.click(screen.getByRole('button', { name: t.topBar.openGuide('Guia da Saúde') }))
     expect(screen.getByRole('button', { name: t.topBar.closeGuide('Guia da Saúde') })).toBeDefined()
-    expect(window.localStorage.getItem('aifactory.guide.open')).toBe('1')
+    expect(window.localStorage.getItem('loopfactory.guide.open')).toBe('1')
   })
 
   it('closes it when it is open', () => {
@@ -133,7 +133,7 @@ describe('the way to the guide', () => {
     expect(
       screen.getByRole('button', { name: t.topBar.openGuide('Guia da Caixa de entrada') }),
     ).toBeDefined()
-    expect(window.localStorage.getItem('aifactory.guide.open')).toBe('0')
+    expect(window.localStorage.getItem('loopfactory.guide.open')).toBe('0')
   })
 
   it('is not there on the chat', () => {

@@ -139,10 +139,18 @@ describe('terminals', () => {
 })
 
 describe('imageEgress', () => {
-  it('lets the go image reach the Go module proxy and checksum database, with no credential', () => {
+  it('lets the go image reach the Go module proxies and checksum database, with no credential', () => {
     const rules = imageEgress('go')
-    expect(rules).toEqual([{ domain: 'proxy.golang.org' }, { domain: 'sum.golang.org' }])
+    expect(rules).toEqual([
+      { domain: 'proxy.golang.org' },
+      { domain: 'goproxy.cn' },
+      { domain: 'sum.golang.org' },
+    ])
     expect(rules.every((rule) => rule.headers === undefined)).toBe(true)
+  })
+
+  it('never lets the go image reach storage.googleapis.com, which is all of Google Cloud Storage', () => {
+    expect(imageEgress('go').map((rule) => rule.domain)).not.toContain('storage.googleapis.com')
   })
 
   it('adds nothing for the other images', () => {
