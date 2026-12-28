@@ -23,6 +23,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The panel uses `loopzero-ui` 0.17 and `@getloopscale/ui` 0.41: panels, fields and buttons share one outline color, one corner per role and one inner spacing, and cards have no shadow. The state of a task, a plan or a repository starts with a capital, such as "In review", in place of all capitals
 - The factory asks LoopTrace for each judge's calibration with `truthResolution: "worst"`, so a pass whose work was sent back and later released counts as bad work instead of being left out of the calibration (#1670)
 - Tables, selects, checkboxes, text boxes and small buttons on every page come from the LoopScale kits (`loopzero-ui` 0.16 and `@getloopscale/ui` 0.40), with one focus ring, one set of colors and a field border you can see in both themes. A wide table fits its card instead of losing its last column.
 - The factory talks to LoopTrace only as the LoopScale Console exposes it. `FACTORY_TRACE_BASE_URL` names one base that ends in `/v1/lens` (`https://app.staging.getloopscale.com/v1/lens`, or a LoopTrace on the host behind the same prefix), and the passes, the History search and the trace reads all go under it with the console key in `FACTORY_TRACE_TOKEN`. Any other base stops the factory at startup. `FACTORY_TRACE_ENDPOINT` is still read when the base is unset, and only as `<origin>/v1/lens/traces`, so a value of the old form such as `http://localhost:4318/v1/traces` now stops the factory too. History reads the time of a trace from `startTimeUnixNano` and the steps of a pass from LoopTrace's span tree, and links a trace to its console page (`<FACTORY_TRACE_UI_URL>/observability/traces?trace=<id>`). Each pass sends its measured cost as `gen_ai.usage.cost` (#1662)
@@ -155,6 +156,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A task waiting on the builder's question can be answered on its own page, as on the business board, instead of only in a comment on the issue. When the agent asked before any check ran, the question and the Evidence tab say that no check ran and that the checks run after the answer, instead of a bare "No checks have run yet." (#1693)
 - The factory's crons no longer lose a tick when its timer fires a millisecond early. The scheduler counted the next tick from that moment and the two attempts lost the lock to each other, which dropped 883 ticks a day in production, the self-deploy passes among them. A patch of `loopzero` 0.8.0 holds the fix until a release has it (getloopscale/loopzero#214).
 - An owner's answer on the board that changes scope or acceptance (the owner ticks "This answer changes what the work must do" on the answer form, or waives a deleted test file) becomes the owner correction of the task: the resumed builder, every review and every rework get it, through later questions too, so the reviewer no longer refuses a change the owner decided as "not in the plan". Other answers stay the builder's alone (#1649)
 - A check or fix command may be up to 2000 characters, up from 500, so a `go test` that names the tests it skips fits in one check (#1646)
