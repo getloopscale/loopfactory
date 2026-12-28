@@ -46,6 +46,7 @@ describe('passToOtlp', () => {
     expect(attr(root!, 'gen_ai.usage.input_tokens')).toEqual({ intValue: '100' })
     expect(attr(root!, 'gen_ai.usage.output_tokens')).toEqual({ intValue: '50' })
     expect(attr(root!, 'factory.cost_usd')).toEqual({ doubleValue: 0.25 })
+    expect(attr(root!, 'gen_ai.usage.cost')).toEqual({ doubleValue: 0.25 })
     expect(attr(root!, 'factory.duration_ms')).toEqual({ intValue: '60000' })
     expect(attr(root!, 'factory.ok')).toEqual({ boolValue: true })
     expect(attr(root!, 'factory.repository')).toEqual({ stringValue: 'o/r' })
@@ -58,6 +59,15 @@ describe('passToOtlp', () => {
     expect(attr(children[1]!, 'factory.input')).toBeUndefined()
     expect(children[2]!.status.code).toBe(2)
     expect(children.every((c) => c.parentSpanId === root!.spanId)).toBe(true)
+  })
+
+  it('sends a whole dollar of cost as a number, and no cost when the pass measured none', () => {
+    const [root] = spans(passToOtlp({ ...run, costUsd: 1 }, task, events))
+    expect(attr(root!, 'gen_ai.usage.cost')).toEqual({ doubleValue: 1 })
+    const [unmeasured] = spans(passToOtlp({ ...run, costUsd: null }, task, events))
+    expect(attr(unmeasured!, 'gen_ai.usage.cost')).toBeUndefined()
+    const [, child] = spans()
+    expect(attr(child!, 'gen_ai.usage.cost')).toBeUndefined()
   })
 
   it('gives the same ids for the same pass, and other ids for another', () => {

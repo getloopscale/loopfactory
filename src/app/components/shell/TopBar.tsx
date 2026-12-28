@@ -1,3 +1,4 @@
+import { Button } from '@getloopscale/ui'
 import { useTheme } from 'loopzero-ui'
 import { ChevronRight, Languages, Menu, Moon, Search, CircleQuestionMark, Sun } from 'lucide-react'
 import { Link, NavLink, useLocation } from 'react-router'
@@ -69,14 +70,15 @@ export function TopBar({
   return (
     <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border bg-card px-4">
       {compact && onMenu ? (
-        <button
+        <Button
+          variant="ghost"
+          size="icon"
           type="button"
           aria-label={t.topBar.openMenu}
           onClick={onMenu}
-          className="rounded-md p-1.5 text-foreground/80 hover:bg-muted/60"
         >
           <Menu className="size-[18px]" />
-        </button>
+        </Button>
       ) : null}
       <div
         role="tablist"

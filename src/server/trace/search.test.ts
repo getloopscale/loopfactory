@@ -16,20 +16,24 @@ import { traceIdOf } from './spans'
 
 let server: Server
 let urls: string[]
+let authorizations: (string | undefined)[]
 let reply: { status: number; body: unknown }
 let env: Record<string, string>
 
 beforeEach(async () => {
   urls = []
+  authorizations = []
   reply = { status: 200, body: { traces: [] } }
   server = createServer((req, res) => {
     urls.push(req.url ?? '')
+    authorizations.push(req.headers.authorization)
     res.statusCode = reply.status
     res.end(JSON.stringify(reply.body))
   })
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
   env = {
-    FACTORY_TRACE_ENDPOINT: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/traces`,
+    FACTORY_TRACE_BASE_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/lens`,
+    FACTORY_TRACE_TOKEN: 'loopscale_live_test',
   }
 })
 afterEach(() => new Promise((ok) => server.close(ok)))
@@ -60,7 +64,7 @@ describe('searchHistory', () => {
   it('is off with no endpoint, and asks nothing', async () => {
     expect(await searchHistory({ q: 'ab', page: 1 }, lookup, {})).toEqual({
       enabled: false,
-      variable: 'FACTORY_TRACE_ENDPOINT',
+      variable: 'FACTORY_TRACE_BASE_URL',
     })
     expect(urls).toEqual([])
   })
@@ -81,6 +85,8 @@ describe('searchHistory', () => {
       attempt: 1,
       traceUrl: null,
     })
+    expect(new URL(urls[0]!, 'http://x').pathname).toBe('/v1/lens/traces')
+    expect(authorizations).toEqual(['Bearer loopscale_live_test'])
     expect([...new URL(urls[0]!, 'http://x').searchParams.keys()].sort()).toEqual([
       'from',
       'limit',
@@ -89,7 +95,7 @@ describe('searchHistory', () => {
     ])
   })
 
-  it('filters by repository and links the trace when the UI address is set', async () => {
+  it('filters by repository and links the console page of the trace when the UI address is set', async () => {
     reply.body = { traces: [trace('task:1', 10), trace('task:2', 20)] }
     const report = await searchHistory({ q: 'ab', page: 1, repository: 'o/b' }, lookup, {
       ...env,
@@ -97,24 +103,29 @@ describe('searchHistory', () => {
     })
     if (!report.enabled) throw new Error('off')
     expect(report.results.map((r) => r.repository)).toEqual(['o/b'])
-    expect(report.results[0]!.traceUrl).toBe(`http://lt/traces/${traceIdOf(20)}`)
+    expect(report.results[0]!.traceUrl).toBe(
+      `http://lt/observability/traces?trace=${traceIdOf(20)}`,
+    )
   })
 
-  it('reads a recorded camelCase answer of GET /v1/traces', async () => {
-    // The shape `trace-list.ts` answers at loop-trace 447dd0e7: camelCase fields, extra ones ignored.
+  it('reads the answer of GET /v1/traces as trace-list.ts gives it at loop-trace f83fa740', async () => {
     reply.body = {
       traces: [
         {
           traceId: traceIdOf(10),
           sessionId: 'task:1',
-          startTime: '2026-12-28T10:00:00.000Z',
+          name: 'builder pass',
+          startTimeUnixNano: '1798452000123000000',
+          endTimeUnixNano: '1798452060123000000',
+          durationMs: 60000,
           costUsd: 0.42,
           inputPreview: 'o/a#101: Task 1',
           outputPreview: 'Done.',
-          spanCount: 4,
         },
       ],
       total: 1,
+      limit: 20,
+      offset: 0,
     }
     const report = await searchHistory({ q: 'ab', page: 1 }, lookup, env)
     if (!report.enabled) throw new Error('off')
@@ -122,12 +133,19 @@ describe('searchHistory', () => {
       expect.objectContaining({
         taskId: 1,
         runId: 10,
-        at: '2026-12-28T10:00:00.000Z',
+        at: '2026-12-28T10:00:00.123Z',
         costUsd: 0.42,
         inputPreview: 'o/a#101: Task 1',
         outputPreview: 'Done.',
       }),
     ])
+  })
+
+  it('falls back to the pass time when the trace has no start time', async () => {
+    reply.body = { traces: [trace('task:1', 10)] }
+    const report = await searchHistory({ q: 'ab', page: 1 }, lookup, env)
+    if (!report.enabled) throw new Error('off')
+    expect(report.results[0]!.at).toBe('2026-01-01T00:00:00Z')
   })
 
   it('rejects the old snake_case answer', async () => {
@@ -158,9 +176,23 @@ describe('searchHistory', () => {
     expect(report.enabled && report.results).toHaveLength(SEARCH_LIMIT)
   })
 
-  it('fetchTrace is undefined on 404 and with no endpoint', async () => {
+  it('fetchTrace is undefined on 404 and with no base', async () => {
     reply = { status: 404, body: {} }
     expect(await fetchTrace('abc', env)).toBeUndefined()
     expect(await fetchTrace('abc', {})).toBeUndefined()
+  })
+
+  it('fetchTrace reads the span tree of GET /v1/lens/traces/:id with the key', async () => {
+    const tree = { spanId: 'r', traceId: 'abc', name: 'builder pass', children: [] }
+    reply = { status: 200, body: tree }
+    // Only the fields the contract declares are kept.
+    expect(await fetchTrace('abc', env)).toEqual({ name: 'builder pass', children: [] })
+    expect(urls).toEqual(['/v1/lens/traces/abc'])
+    expect(authorizations).toEqual(['Bearer loopscale_live_test'])
+  })
+
+  it('fetchTrace refuses an answer that is not a span tree', async () => {
+    reply = { status: 200, body: { resourceSpans: [] } }
+    await expect(fetchTrace('abc', env)).rejects.toBeInstanceOf(TraceUnavailable)
   })
 })

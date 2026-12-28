@@ -529,7 +529,9 @@ describe('the settings of the self-improvement page', () => {
     const field = screen.getByLabelText(s.modelOf(verbosity)) as HTMLInputElement
     expect(field.value).toBe('other/judge')
     const row = within(field.closest('tr') as HTMLElement)
-    expect((screen.getByLabelText(s.enabledOf(verbosity)) as HTMLInputElement).checked).toBe(false)
+    expect(
+      screen.getByRole('checkbox', { name: s.enabledOf(verbosity) }).getAttribute('aria-checked'),
+    ).toBe('false')
 
     fireEvent.click(screen.getByLabelText(s.enabledOf(verbosity)))
     fireEvent.change(field, { target: { value: ' vendor/new ' } })
@@ -753,7 +755,9 @@ describe('a new scorer written on the self-improvement page (#1102)', () => {
     expect(screen.getByLabelText(k.labelNameOf(3))).toBeDefined()
     expect(screen.getByLabelText(k.scoreOf(1))).toBeDefined()
     expect(screen.getByLabelText(k.meaningOf(2))).toBeDefined()
-    expect((screen.getByLabelText(k.cannotTellOf(3)) as HTMLInputElement).checked).toBe(true)
+    expect(
+      screen.getByRole('radio', { name: k.cannotTellOf(3) }).getAttribute('aria-checked'),
+    ).toBe('true')
     const assists = screen.getAllByTestId('assist')
     expect(assists).toHaveLength(
       screen.getAllByRole('textbox', { name: /./ }).filter((b) => b.tagName === 'TEXTAREA').length,
