@@ -32,6 +32,7 @@ import type {
 import { leadTimeLimitsProblem } from '../../shared/lead-time'
 import { MAX_RUN_MINUTES, MIN_RUN_MINUTES } from '../../shared/panel'
 import { ActionRefused } from './actions'
+import { MAX_COMMAND } from './repository-schema'
 
 /** The label that asks the factory to take an issue. */
 export const FACTORY_LABEL = 'factory'
@@ -113,9 +114,6 @@ const CHECK_NAME = /^[a-z0-9][a-z0-9_-]{0,30}$/
 const MAX_CHECKS = 8
 const MAX_DOMAINS = 20
 const MAX_ARTIFACT_PATHS = 10
-
-/** The longest command: a go test that names the tests it skips takes about 1,200 characters (#1646). */
-const MAX_COMMAND = 2000
 
 /** A command the sandbox runs as the owner typed it: one line, not empty, at most `MAX_COMMAND` characters. */
 function oneLineCommand(command: string): boolean {
