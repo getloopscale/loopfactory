@@ -54,6 +54,8 @@ export type MergeDetail = {
   risk?: RiskAssessment | undefined
   /** The evaluation that passed for held agent configuration in `auto` (#1482). */
   evaluation?: unknown
+  /** The owner approved this commit in the panel after it was handed over (#1685), not the reviewer. */
+  approvedBy?: 'owner'
 }
 
 /** The change facts of the delivery, in the `done` event the indicators read. */
@@ -93,17 +95,38 @@ export async function recordMerge(
   taskId: number,
   detail: MergeDetail,
 ): Promise<void> {
+  await writeMerge(tx, (input, key) => enqueueMergeJob(client, input, key), taskId, detail)
+}
+
+/** The job input of `merge-task`: the task and the commit it is pinned to. */
+export type MergeJobInput = { taskId: number; sha: string }
+
+/** Queues `merge-task` in the transaction `client` holds. */
+async function enqueueMergeJob(client: PoolClient, input: MergeJobInput, key: string) {
+  await jobBackend().enqueueInTransaction(client, {
+    name: 'merge-task',
+    input,
+    idempotencyKey: key,
+    ...AHEAD_OF_RUNS,
+  })
+}
+
+/**
+ * The writes of `recordMerge` with the job queued by `enqueue`, which must queue it in the transaction of `tx`
+ * (the panel's approval of a handed-over commit, #1685, queues it through its own transaction).
+ */
+export async function writeMerge(
+  tx: Database,
+  enqueue: (input: MergeJobInput, key: string) => Promise<void>,
+  taskId: number,
+  detail: MergeDetail,
+): Promise<void> {
   const [event] = await tx
     .insert(stageEvent)
     .values({ taskId, stage: 'merge', detail })
     .returning({ id: stageEvent.id })
   await tx.update(task).set({ stage: 'merge' }).where(eq(task.id, taskId))
-  await jobBackend().enqueueInTransaction(client, {
-    name: 'merge-task',
-    input: { taskId, sha: detail.sha },
-    idempotencyKey: `merge-${event.id}`,
-    ...AHEAD_OF_RUNS,
-  })
+  await enqueue({ taskId, sha: detail.sha }, `merge-${event.id}`)
 }
 
 /** What the last `merge` stage of the task recorded, or nothing when it never entered one. */
@@ -498,7 +521,7 @@ async function delivered(
           taskId: row.id,
           sha,
           mode: repo.releaseMode ?? deps.releaseMode,
-          actor: `agent:${detail.reviewer}`,
+          actor: detail.approvedBy === 'owner' ? 'human' : `agent:${detail.reviewer}`,
         },
       )
     : undefined

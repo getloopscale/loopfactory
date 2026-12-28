@@ -1718,6 +1718,43 @@ export type ScorerCalibrationView = {
   /** A run waits for the judge. */
   running: boolean
   last: CalibrationRunView | null
+  /** Its judge's calibration in LoopTrace against the outcome of each pass (#1670); null when never asked. */
+  looptrace: LoopTraceCalibrationView | null
+}
+
+/**
+ * Where a judge stands in LoopTrace (#1670): no answer, an answer the factory does not trust, a calibration of
+ * another judge, too few pairs, too many abstentions, too many false passes, too little agreement, or calibrated.
+ */
+export const LOOPTRACE_STATUSES = [
+  'unreached',
+  'refused',
+  'other_judge',
+  'insufficient',
+  'abstains',
+  'above_threshold',
+  'low_agreement',
+  'calibrated',
+] as const
+export type LoopTraceStatus = (typeof LOOPTRACE_STATUSES)[number]
+
+export type LoopTraceCalibrationView = {
+  status: LoopTraceStatus
+  /** When the request that decides was made. */
+  at: string
+  from: string
+  to: string
+  /** Pairs where the judge and the outcome both said pass or fail, and the verdicts that abstained. */
+  n: number | null
+  abstained: number | null
+  agreement: number | null
+  kappa: number | null
+  kappaStandardError: number | null
+  falsePassRate: number | null
+  abstentionRate: number | null
+  reason: string
+  /** The newest request LoopTrace did not answer, after the answer that still decides. */
+  unreached: { at: string; reason: string } | null
 }
 
 /**
@@ -1789,7 +1826,12 @@ export type SelfImprovementBoard = {
   /** What the owner asked to judge again, newest first. */
   backfills: ScorerBackfillView[]
   /** Each scorer's calibration against a person's labels (#1235), and the threshold it is held to. */
-  calibration: { falsePassMax: number; scorers: ScorerCalibrationView[] }
+  calibration: {
+    falsePassMax: number
+    /** The limits a judge's calibration in LoopTrace is held to besides `falsePassMax` (#1670). */
+    looptrace: { kappaMin: number; abstentionMax: number; minPairs: number }
+    scorers: ScorerCalibrationView[]
+  }
 }
 
 /** Where the value of a setting of an automation comes from (#1099). */

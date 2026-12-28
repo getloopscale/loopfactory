@@ -1,4 +1,8 @@
-import { SANDBOX_TEMPLATE_MISSING, type CalibrationSignal } from '../../../shared/panel'
+import {
+  SANDBOX_TEMPLATE_MISSING,
+  type CalibrationSignal,
+  type LoopTraceStatus,
+} from '../../../shared/panel'
 import {
   openRouterSentences,
   settingsOff,
@@ -2493,7 +2497,7 @@ export const ptBR: Copy = {
     approveTask: {
       title: 'Aprovar o pull request',
       request: (id: string) =>
-        `Aprovar o PR da tarefa ${id}, no commit em que ele está agora. Isso não faz merge nem release.`,
+        `Aprovar o PR da tarefa ${id}, no commit em que ele está agora. Uma tarefa entregue a uma pessoa vai então para o branch de integração; nada é publicado.`,
     },
     updateRepository: {
       title: 'Salvar configurações',
@@ -3263,6 +3267,35 @@ export const ptBR: Copy = {
       runOf: (name: string) => `Rodar a calibração de ${name}`,
       threshold: (max: string) =>
         `Um juiz que aprova mais de ${max} das passagens que você reprovou não está calibrado.`,
+      looptrace: {
+        title: 'Calibração no LoopTrace',
+        about:
+          'Cada veredito também vai para o LoopTrace, que o compara com o que aconteceu com a passagem: liberada conta como trabalho bom; devolvida, revertida, com CI vermelho ou com achado na checagem de release, como ruim. Ninguém rotula nada. Quando o LoopTrace responde, um juiz só abre issue se as duas calibrações passarem; quando ele está fora do ar, a calibração acima decide sozinha.',
+        limits: (kappa: string, abstention: string, pairs: number) =>
+          `Também precisa de kappa de pelo menos ${kappa}, abstenções abaixo de ${abstention} e pelo menos ${pairs} pares.`,
+        scorer: 'Avaliador',
+        status: 'Situação',
+        agreement: 'Concordância',
+        kappaHead: 'Kappa',
+        falsePass: 'Taxa de falsas aprovações',
+        abstention: 'Abstenções',
+        pairs: 'Pares',
+        asked: 'Consultado',
+        kappa: (value: number, error: number | null) =>
+          error === null ? value.toFixed(2) : `${value.toFixed(2)} ± ${error.toFixed(2)}`,
+        unreached: (reason: string) => `Sem resposta desde: ${reason}`,
+        statuses: {
+          never: 'Ainda não consultado',
+          unreached: 'LoopTrace fora do ar: a calibração acima decide',
+          refused: 'Não calibrado: o avaliador no LoopTrace não é o da fábrica',
+          other_judge: 'Não calibrado: o LoopTrace calibrou outro juiz',
+          insufficient: 'Não calibrado: pares insuficientes',
+          abstains: 'Não calibrado: abstém-se demais',
+          above_threshold: 'Não calibrado: falsas aprovações demais',
+          low_agreement: 'Não calibrado: concordância baixa demais',
+          calibrated: 'Calibrado',
+        } satisfies Record<LoopTraceStatus | 'never', string>,
+      },
       candidatesTitle: 'Passagens para rotular',
       candidatesAbout:
         'Passagens concluídas dos últimos 30 dias e todas as que você rotulou. As que deram errado vêm primeiro.',

@@ -233,6 +233,28 @@ describe('the change the factory holds for the owner to review', () => {
     expect(heldForReview(FACTORY_REPOSITORY, CHECK_IMPLEMENTATION)).toEqual(CHECK_IMPLEMENTATION)
   })
 
+  it.each([
+    'src/server/scoring/looptrace-calibration.ts',
+    'src/server/scoring/calibration.ts',
+    'src/server/scoring/outcome.ts',
+    'src/server/scoring/decide.ts',
+    'src/server/agents/prompts/scorers.ts',
+    'src/server/trace/outcome.ts',
+    'src/server/trace/outcome-store.ts',
+    'src/server/trace/monitors.ts',
+    'src/server/trace/monitor-webhook.ts',
+    'src/server/metrics/config-watch.ts',
+    'src/server/metrics/binomial.ts',
+    'src/server/metrics/config.ts',
+    'src/server/factory/config-watch.ts',
+  ])('holds %s, which decides whether a judge is trusted or a change is rolled back', (path) => {
+    expect(heldForReview(FACTORY_REPOSITORY, [path])).toEqual([path])
+  })
+
+  it('leaves the tests of the judges free, like any other test', () => {
+    expect(heldForReview(FACTORY_REPOSITORY, ['src/server/scoring/calibration.test.ts'])).toEqual([])
+  })
+
   it('holds the evaluation lists and the suite, each on its own', () => {
     for (const path of [
       'src/server/evals/cases.ts',
