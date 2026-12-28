@@ -9,7 +9,7 @@ import { stageEvent, task } from '../db/schema'
 import { buildCommit } from '../factory/build-identity'
 import { jobBackend } from '../factory/job-backend'
 import { holdPullRequest, pullRequestNumber, type HoldApi } from '../factory/pull-request-hold'
-import { issueLabels } from '../github/issues'
+import { fetchIssue, issueLabels } from '../github/issues'
 import type { GithubApi } from '../github/pulls'
 import { NEEDS_APPROVAL } from '../factory/run-types'
 import { enterStage, refuseUnlessRunMayRecord } from '../factory/stages'
@@ -146,8 +146,8 @@ export async function judgeTrial(
 
 type Github = {
   api: HoldApi & Pick<GithubApi, 'branchHead' | 'readFile'>
-  /** The task's issue as it is now, whose labels decide an approval in `auto` (#1482). */
-  issue: (repo: string, number: number, token: string) => Promise<{ labels: unknown }>
+  /** The task's issue as it is now, whose labels decide an approval in `auto` (#1482); `fetchIssue` by default. */
+  issue?: (repo: string, number: number, token: string) => Promise<{ labels: unknown }>
   token: (repo: string) => Promise<string>
 }
 
@@ -307,7 +307,8 @@ export async function evaluateChange(
         throw new Error('Incomplete receipt')
       const token = await github.token(repository)
       // Labels can change while the evaluation runs: only the current issue decides (as `Run.approved` does).
-      const issue = await github.issue(repository, held.row.issueNumber, token)
+      const read = github.issue ?? ((repo, number, token) => fetchIssue(repo, number, token))
+      const issue = await read(repository, held.row.issueNumber, token)
       const labels = issueLabels.safeParse(issue.labels)
       if (!labels.success || labels.data.includes(NEEDS_APPROVAL)) {
         evaluation = {
@@ -319,7 +320,8 @@ export async function evaluateChange(
         stale = head !== receipt.trustedCommit
       }
     } catch {
-      evaluation = { ...receipt, error: 'Could not read the integration branch after the evaluation' }
+      evaluation = { ...receipt, error: 'Could not confirm the receipt, the issue and the integration branch after the evaluation',
+      }
     }
     if (number && stale !== undefined) {
       const notes = [
@@ -402,12 +404,15 @@ async function integrateOrRequeue(
   }
 }
 
+const NOT_A_PASS = new Set<Judgement['status']>(['failed', 'unverified', 'unmeasured'])
+
 /**
- * Whether a held change's evaluation lets it be integrated in `auto` (#1482): the comparison refuses nothing, no
- * case is left unmeasured, and every case has a verdict the judge reached from the reference tests. An `unverified`
- * or `unmeasured` case is reported in the handover and never counts toward a pass, and it is not left out either:
- * nearly every such outcome (a delivery that does not apply, a report it broke, a check it made run past its limit)
- * is one the candidate itself can cause. An error, or a receipt that was not written, is never a pass.
+ * Whether a held change's evaluation lets it be integrated in `auto` (#1482): the comparison refuses nothing, leaves
+ * no case unmeasured, and counts every case it measured as passed, with no case the judge saw fail. A pass is only
+ * what the host's comparison counts as one: a `failed` verdict disproves a pass (the candidate can cause it by
+ * breaking its own tests), and an `unverified` or `unmeasured` case is reported, never counts toward a pass and is
+ * never left out, since the candidate can cause most of those too. `judgeTrial` records no case as passed, so with
+ * a judge that cannot attest a pass nothing is integrated. An error, or a receipt not written, is never a pass.
  */
 export function evaluationPassed(evaluation: Evaluation): boolean {
   if ('error' in evaluation || !('comparison' in evaluation)) return false
@@ -415,8 +420,10 @@ export function evaluationPassed(evaluation: Evaluation): boolean {
   return (
     comparison.ok &&
     comparison.now.cases > 0 &&
+    comparison.now.passed === comparison.now.cases &&
+    comparison.regressions.length === 0 &&
     comparison.unmeasured.length === 0 &&
-    results.length > 0 &&
-    results.every((r) => r.verdict.status === 'failed')
+    // None of the judge's verdicts attests a pass: each one refuses it.
+    results.every((r) => !NOT_A_PASS.has(r.verdict.status))
   )
 }

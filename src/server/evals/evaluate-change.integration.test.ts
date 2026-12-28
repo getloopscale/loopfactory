@@ -121,12 +121,11 @@ function comparisonReceipt(status: 'pass' | 'failure' | 'incomplete'): TrialRece
     trustedCommit: trusted,
     completedAt: 'now',
     baselineCommit: 'baseline',
-    results: [
-      {
-        id: quick.id,
-        verdict: { status: 'failed', reason: 'judged', failedTestIds: [] },
-      },
-    ],
+    // A pass is what the host's comparison counts as one; no verdict of today's judge attests it.
+    results:
+      status === 'pass'
+        ? []
+        : [{ id: quick.id, verdict: { status: 'failed', reason: 'judged', failedTestIds: ['t'] } }],
     comparison: {
       ok: status === 'pass',
       now: summary,
@@ -365,6 +364,16 @@ describe('in auto (#1482)', () => {
       cause: 'agent_configuration',
       evaluation: { comparison: { ok: false } },
     })
+    expect(await jobs('merge-task')).toEqual([])
+  })
+
+  it('hands over an evaluation in auto whose every case failed, though the comparison refuses nothing', async () => {
+    const input = await queue(1, { ...draft, merge })
+    const receipt = comparisonReceipt('failure')
+    receipt.comparison.ok = true
+    const notice = await evaluateChange(getDb(), input, signal, false, github, async () => receipt)
+    expect(notice?.comment).toContain('measured 1 cases with 0 passing')
+    expect((await getDb().select().from(task))[0].stage).toBe('handoff')
     expect(await jobs('merge-task')).toEqual([])
   })
 
