@@ -28,6 +28,7 @@ import {
   queueStale,
   type CurrentJudge,
 } from './calibration-store'
+import { recordOutcomeLabels } from './outcome-store'
 import {
   BACKFILL_FIRST,
   PER_PASS,
@@ -358,7 +359,8 @@ const currentJudge =
 /**
  * Judges the entries of the calibration runs that wait (#1235), oldest first, `CALIBRATION_PER_PASS` at most, apart
  * from the verdicts of the sample. A run for a judge that changed since it was queued is closed as it is, which
- * leaves it stale, and a run for the judge as it is now is queued for every scorer with a labelled set.
+ * leaves it stale. The outcome labels are then brought up to date, and a run for the judge as it is now is queued
+ * for every scorer whose labelled set calls for one (`queueStale`).
  */
 async function judgeCalibrations(base: ScoringDeps, now: Date, result: ScoringResult) {
   const deps = { ...base, readIssue: onceRefused(base.readIssue) }
@@ -417,6 +419,8 @@ async function judgeCalibrations(base: ScoringDeps, now: Date, result: ScoringRe
     }
     if (left === 0) await close(run.id)
   }
+  // Outcome labels (#1659) come before the queue, so a scorer with enough of them is calibrated with no person.
+  await recordOutcomeLabels(deps.db, now)
   await queueStale(deps.db, current, now)
 }
 
