@@ -429,16 +429,26 @@ function mustAllow(row: Facts, event: TransitionEvent, only?: Action) {
  * Approves the commit the pull request is at. The approval names that commit: if the branch moves
  * (a rework, a new push), it no longer covers it. Merging is a later step and reads this.
  */
-export async function approve(deps: ActionDeps, taskId: number) {
+export async function approve(deps: ActionDeps, taskId: number, seen?: string) {
   const row = await load(deps.db, taskId)
   mustAllow(row, 'approve')
   // Only a task with a commit is approved.
   const sha = row.headSha!
+  refuseMovedHead(seen, sha)
   const [made] = await deps.db
     .insert(decision)
     .values({ taskId, kind: 'approve', sha, note: '' })
     .returning({ id: decision.id })
   return { decisionId: made.id, sha }
+}
+
+/** Refuses an approval of `seen` when the task's head is `head` now. */
+function refuseMovedHead(seen: string | undefined, head: string) {
+  if (seen !== undefined && seen !== head) {
+    throw new ActionRefused(
+      `the task's head moved from ${seen}, the commit you saw, to ${head}: read it again before approving`,
+    )
+  }
 }
 
 /** Answer the exact question the owner saw, keeping the builder's checkout and remaining rework budget. */

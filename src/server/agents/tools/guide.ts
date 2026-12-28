@@ -85,12 +85,21 @@ export const repositoriesTool = tool('list_repositories')
 
 export const approveTool = tool('approve_task')
   .describe(
-    'Approve the pull request of a task at the commit it is at now. It does not merge or release anything.',
+    'Approve the pull request of a task at the commit it is at now. A task handed over to the owner then goes to the integration branch; the approval releases nothing by itself. Pass `sha`, the commit you showed the owner, so the approval is refused if the head moved since.',
   )
-  .input(z.object({ id: z.number().int().positive() }))
-  .execute(async ({ id }) => {
-    await approve(actionDeps(), id)
-    return `Task ${id} was approved at its current commit.`
+  .input(
+    z.object({
+      id: z.number().int().positive(),
+      sha: z
+        .string()
+        .regex(/^[0-9a-f]{7,40}$/)
+        .optional()
+        .describe('the commit the owner saw'),
+    }),
+  )
+  .execute(async ({ id, sha }) => {
+    const approved = await approve(actionDeps(), id, sha)
+    return `Task ${id} was approved at ${approved.sha}.`
   })
   .build()
 
