@@ -237,6 +237,6 @@ describe('the top of the menu', () => {
   it('names the product LoopFactory', () => {
     mount(false)
     expect(screen.getByText('LoopFactory')).toBeDefined()
-    expect(screen.queryByText('aifactory')).toBeNull()
+    expect(screen.queryByText('loopfactory')).toBeNull()
   })
 })

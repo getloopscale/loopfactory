@@ -203,6 +203,17 @@ export function requiredState(input: Pick<WaitingIntegration, 'required' | 'repo
 }
 
 /**
+ * Whether the step queues a run that pushes to the open pull request's branch: a send-back on a failed check, a
+ * merge of the fixed base, a merge of the base it conflicts with. Such a step waits while the pull request is in
+ * the merge queue (`mergeQueueHold`), since a push takes it out of the queue (#1625).
+ */
+export function pushesToBranch(step: WaitingStep): boolean {
+  return (
+    step.kind === 'send_back' || step.kind === 'merge_base' || step.kind === 'send_back_conflict'
+  )
+}
+
+/**
  * The next step for a pull request that waits for the repository's required checks. The factory only ever
  * lets GitHub merge the commit it verified; anything else (a new push, a closed pull request, auto-merge
  * turned off by somebody) goes to a person. A failed check and a conflict run again on their own, as many

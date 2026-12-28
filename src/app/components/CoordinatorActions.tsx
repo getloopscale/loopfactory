@@ -1,4 +1,5 @@
 import { Link } from 'react-router'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import type { CoordinatorActionView } from '../../shared/panel'
 import { useCopy } from '../lib/copy'
@@ -45,7 +46,7 @@ export function CoordinatorActions({
           meta={
             withTask ? (
               <Link to={`/tasks/${a.taskId}`} className="underline underline-offset-2">
-                <ItemId item={a} /> {a.repository} · {a.title}
+                <MetaLine items={[<ItemId key="id" item={a} />, a.repository, a.title]} />
               </Link>
             ) : undefined
           }
@@ -56,9 +57,7 @@ export function CoordinatorActions({
             </span>
           }
           trail={
-            <>
-              {c.outcomes[a.outcome] ?? a.outcome} · {ago(a.at, Date.now(), t.time)}
-            </>
+            <MetaLine items={[c.outcomes[a.outcome] ?? a.outcome, ago(a.at, Date.now(), t.time)]} />
           }
           below={
             a.draft ? (

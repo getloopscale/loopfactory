@@ -26,6 +26,7 @@ import { type ReleaseMode } from '../factory/deliver'
 import { FakeGithub, githubAnswered } from '../../test/fake-github'
 
 import { coordinate, type CoordinatorDeps } from './coordinate'
+import { releaseTrainSkips } from './release-facts'
 import { PUBLICATION_STALL_MS } from './release-train'
 
 beforeAll(async () => {
@@ -728,5 +729,35 @@ describe('a publication that keeps the release train waiting', () => {
     expect((await actions()).map((r) => [r.exceptionKind, r.outcome])).toEqual([
       ['publication_stalled', 'escalated'],
     ])
+  })
+})
+
+describe('the repositories the release train skips', () => {
+  it('names each enabled repository it reads no release for, with the reason, and leaves the others out', async () => {
+    await getDb()
+      .insert(repository)
+      .values([
+        {
+          fullName: 'acme/keeps-merge',
+          enabled: true,
+          releaseMode: 'auto',
+          delivery: 'pull_request',
+        },
+        { fullName: 'acme/manual', enabled: true, releaseMode: 'manual' },
+        { fullName: 'acme/auto', enabled: true, releaseMode: 'auto' },
+        { fullName: 'acme/off', enabled: false, delivery: 'pull_request' },
+      ])
+    expect(await releaseTrainSkips({ db: getDb(), releaseMode: 'auto' })).toEqual([
+      { repository: 'acme/keeps-merge', reason: 'delivery_pull_request' },
+      { repository: 'acme/manual', reason: 'release_mode_manual' },
+    ])
+  })
+
+  it('reads a repository with no release mode of its own by the default', async () => {
+    await getDb().insert(repository).values({ fullName: 'acme/default', enabled: true })
+    expect(await releaseTrainSkips({ db: getDb(), releaseMode: 'manual' })).toEqual([
+      { repository: 'acme/default', reason: 'release_mode_manual' },
+    ])
+    expect(await releaseTrainSkips({ db: getDb(), releaseMode: 'auto' })).toEqual([])
   })
 })

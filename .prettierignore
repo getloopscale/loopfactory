@@ -23,3 +23,6 @@ templates/knowledge
 # Written by `pnpm evals:cases` and a baseline run; versioned, but generated.
 evals
 .evals
+
+# Answers recorded from other programs, kept byte for byte as they were served.
+src/test/recorded

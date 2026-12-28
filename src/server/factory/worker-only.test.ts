@@ -11,7 +11,7 @@ import {
 } from './worker-only'
 
 it('runs jobs and crons together in the single staging service', async () => {
-  const unit = readFileSync('ops/systemd/aifactory-staging.service', 'utf8')
+  const unit = readFileSync('ops/systemd/loopfactory-staging.service', 'utf8')
   const roles = ['FACTORY_SERVER_ONLY', 'FACTORY_WORKER_ONLY', 'FACTORY_JOBS']
   try {
     vi.stubEnv('DATABASE_URL', 'postgres://factory:factory@localhost:1/staging')
@@ -31,7 +31,7 @@ it('runs jobs and crons together in the single staging service', async () => {
 })
 
 it('takes staging jobs and no cron tick in a staging worker instance, whatever .env.local says', async () => {
-  const unit = readFileSync('ops/systemd/aifactory-staging-worker@.service', 'utf8')
+  const unit = readFileSync('ops/systemd/loopfactory-staging-worker@.service', 'utf8')
   const start = unit.match(
     /^ExecStart=\/usr\/bin\/env (.+) @ROOT@\/node_modules\/\.bin\/loopzero start$/m,
   )

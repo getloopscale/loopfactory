@@ -361,13 +361,13 @@ describe('creating a docker sandbox', () => {
 
     const builds = all().filter((c) => c.startsWith('build '))
     expect(builds).toHaveLength(2)
-    expect(builds[0]).toMatch(/^build -t aifactory-sandbox:5 /)
+    expect(builds[0]).toMatch(/^build -t loopfactory-sandbox:5 /)
     expect(builds[1]).toMatch(
-      /^build -t aifactory-sandbox-go:3 --build-arg BASE=aifactory-sandbox:5 -f \S*ops\/sandbox\/Dockerfile\.go /,
+      /^build -t loopfactory-sandbox-go:7 --build-arg BASE=loopfactory-sandbox:5 -f \S*ops\/sandbox\/Dockerfile\.go /,
     )
     const sandboxRun = all().find((c) => c.includes('-e HTTPS_PROXY'))!
-    expect(sandboxRun).toContain('aifactory-sandbox-go:3')
-    expect(sandboxRun).not.toContain('aifactory-sandbox-browser')
+    expect(sandboxRun).toContain('loopfactory-sandbox-go:7')
+    expect(sandboxRun).not.toContain('loopfactory-sandbox-browser')
   })
 
   it('says so when the proxy can make no certificate', async () => {
@@ -393,7 +393,7 @@ describe('creating a docker sandbox', () => {
     // `kill(pid, 0)` still finds it: a test that checks a subprocess is gone fails for the sandbox's sake.
     const args = sandboxArgs('n', 'net', {})
     expect(args).toContain('--init')
-    expect(args.indexOf('--init')).toBeLessThan(args.indexOf('aifactory-sandbox:5'))
+    expect(args.indexOf('--init')).toBeLessThan(args.indexOf('loopfactory-sandbox:5'))
   })
 
   it('gives the proxy no capabilities and a memory limit, and the sandbox no volume at all', () => {
@@ -417,11 +417,11 @@ describe('creating a docker sandbox', () => {
     const args = sandboxArgs('n', 'net', {}, 'getloopscale/Loopzero-SDK')
     const volume = cacheVolume('getloopscale/Loopzero-SDK')
     expect(args.join(' ')).toContain(`-v ${volume}:/cache`)
-    expect(volume).toMatch(/^aifactory-cache-getloopscale-loopzero-sdk-[0-9a-f]{12}$/)
+    expect(volume).toMatch(/^loopfactory-cache-getloopscale-loopzero-sdk-[0-9a-f]{12}$/)
     expect(cacheVolume('getloopscale/Loopzero-SDK')).toBe(volume)
     expect(cacheVolume('a/b')).not.toBe(cacheVolume('a/c'))
     expect(cacheVolume('org/a-b')).not.toBe(cacheVolume('org-a/b'))
-    expect(cacheVolume('weird name!!')).toMatch(/^aifactory-cache-weird-name--[0-9a-f]{12}$/)
+    expect(cacheVolume('weird name!!')).toMatch(/^loopfactory-cache-weird-name--[0-9a-f]{12}$/)
     expect(cacheVolume('weird name!!')).toMatch(/^[a-zA-Z0-9][a-zA-Z0-9_.-]+$/)
   })
 })

@@ -66,7 +66,7 @@ describe('readReaperFacts', () => {
   const owned = (sessionId: string) => ({
     id: `sbx-${sessionId}`,
     startedAt: new Date(),
-    metadata: { app: 'aifactory', owner: 'code', sessionId },
+    metadata: { app: 'loopfactory', owner: 'code', sessionId },
   })
   const dbWith = (sessions: { id: string; state: string }[]) =>
     ({
@@ -100,7 +100,7 @@ describe('readReaperFacts', () => {
     const terminal = (taskId: number, run: string) => ({
       id: `sbx-${run}`,
       startedAt: new Date(),
-      metadata: { app: 'aifactory', owner: 'task', taskId: String(taskId), run },
+      metadata: { app: 'loopfactory', owner: 'task', taskId: String(taskId), run },
     })
     const facts = await readReaperFacts(db, [
       terminal(7, 'terminal-2'),

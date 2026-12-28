@@ -9,7 +9,7 @@ import { pulseGroups, type PulseGroups, type PulseTile } from '../lib/pulse'
 
 import { Stats, Surface, SurfaceHeading } from './ui/Surface'
 
-const OPEN_KEY = 'aifactory.pulse.open'
+const OPEN_KEY = 'loopfactory.pulse.open'
 
 function readOpen(): boolean {
   try {

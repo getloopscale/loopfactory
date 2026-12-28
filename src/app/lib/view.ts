@@ -2,7 +2,7 @@ import { useCallback, useState } from 'react'
 
 export type View = 'board' | 'list'
 
-const KEY = 'aifactory.view'
+const KEY = 'loopfactory.view'
 
 const read = (): View => {
   try {

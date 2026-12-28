@@ -36,6 +36,7 @@ const OPEN = new Set([
   'ready.ts GET',
   'webhooks/github.ts POST',
   'webhooks/linear.ts POST',
+  'webhooks/looptrace.ts POST',
   'panel/me.ts GET',
   'panel/login.ts GET',
   'panel/login.ts POST',

@@ -9,6 +9,7 @@ import {
   planAgainPrompt,
   renderChangePlan,
   unplannedFiles,
+  withWaivers,
   type ChangePlan,
 } from './change-plan'
 
@@ -353,5 +354,40 @@ describe('acceptance only a published commit can show (#718)', () => {
     expect(text).toContain('- [ ] **A2**: the quality gate no longer fails')
     expect(text).not.toContain('**A2**: the quality gate no longer fails (evidence')
     expect(renderChangePlan(plan)).not.toContain('after publishing')
+  })
+})
+
+describe('acceptance the owner waived (#1684)', () => {
+  const twoEntries: ChangePlan = {
+    ...plan,
+    acceptance: [
+      { id: 'A1', statement: 'it truncates', evidence: 'truncate.test.ts' },
+      { id: 'A17', statement: 'the CI workflow runs the tests', evidence: 'ci.yml' },
+    ],
+  }
+
+  it('marks only the waived ids, the latest note winning', () => {
+    const marked = withWaivers(twoEntries, [
+      { id: 'A17', note: 'first' },
+      { id: 'A17', note: 'a person adds ci.yml later' },
+    ])
+    expect(marked.acceptance).toEqual([
+      twoEntries.acceptance![0],
+      { ...twoEntries.acceptance![1], waived: 'a person adds ci.yml later' },
+    ])
+    expect(withWaivers(twoEntries, [])).toBe(twoEntries)
+  })
+
+  it('lists a waived entry in the pull request as waived by the owner, with the note', () => {
+    const text = renderChangePlan(
+      withWaivers(twoEntries, [{ id: 'A17', note: 'Deliver without\nthe workflow.' }]),
+    )
+    expect(text).toContain('**Waived by the owner**')
+    expect(text).toContain(
+      '- **A17**: the CI workflow runs the tests (the owner: Deliver without the workflow.)',
+    )
+    expect(text).not.toContain('(evidence: ci.yml)')
+    expect(text).toContain('- **A1**: it truncates (evidence: truncate.test.ts)')
+    expect(renderChangePlan(twoEntries)).not.toContain('Waived')
   })
 })

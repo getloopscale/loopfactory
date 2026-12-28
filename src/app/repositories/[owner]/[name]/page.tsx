@@ -1,3 +1,4 @@
+import { Table } from '@getloopscale/ui'
 import type { ReactNode } from 'react'
 import { Link, useParams } from 'react-router'
 
@@ -69,42 +70,42 @@ export default function RepositoryPage() {
               {d.passes.length === 0 ? (
                 <Empty text={c.noPasses} />
               ) : (
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="text-muted-foreground">
-                      <th className="py-1 pr-3">{c.task}</th>
-                      <th className="py-1 pr-3">{c.role}</th>
-                      <th className="py-1 pr-3">{c.agent}</th>
-                      <th className="py-1 pr-3">{c.model}</th>
-                      <th className="py-1 pr-3">{c.time}</th>
-                      <th className="py-1 pr-3">{c.cost}</th>
-                      <th className="py-1 pr-3">{c.result}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
+                <Table>
+                  <Table.Header>
+                    <Table.Row className="text-muted-foreground">
+                      <Table.HeaderCell>{c.task}</Table.HeaderCell>
+                      <Table.HeaderCell>{c.role}</Table.HeaderCell>
+                      <Table.HeaderCell>{c.agent}</Table.HeaderCell>
+                      <Table.HeaderCell>{c.model}</Table.HeaderCell>
+                      <Table.HeaderCell>{c.time}</Table.HeaderCell>
+                      <Table.HeaderCell>{c.cost}</Table.HeaderCell>
+                      <Table.HeaderCell>{c.result}</Table.HeaderCell>
+                    </Table.Row>
+                  </Table.Header>
+                  <Table.Body>
                     {d.passes.map((p) => (
-                      <tr key={p.id} className="border-t border-border">
-                        <td className="py-1 pr-3">
+                      <Table.Row key={p.id} className="border-t border-border">
+                        <Table.Cell>
                           <Link to={`/tasks/${p.taskId}`} className="underline underline-offset-2">
                             #{p.issueNumber}
                           </Link>
-                        </td>
-                        <td className="py-1 pr-3">{p.role}</td>
-                        <td className="py-1 pr-3">{p.harness}</td>
-                        <td className="py-1 pr-3">{p.model ?? ''}</td>
-                        <td className="py-1 pr-3">{c.seconds((p.durationMs / 1000).toFixed(1))}</td>
-                        <td className="py-1 pr-3">
+                        </Table.Cell>
+                        <Table.Cell>{p.role}</Table.Cell>
+                        <Table.Cell>{p.harness}</Table.Cell>
+                        <Table.Cell>{p.model ?? ''}</Table.Cell>
+                        <Table.Cell>{c.seconds((p.durationMs / 1000).toFixed(1))}</Table.Cell>
+                        <Table.Cell>
                           {p.costUsd === null ? (
                             <span className="text-muted-foreground">{c.unknownCost}</span>
                           ) : (
                             money(p.costUsd)
                           )}
-                        </td>
-                        <td className="py-1 pr-3">{p.ok ? c.ok : c.failed}</td>
-                      </tr>
+                        </Table.Cell>
+                        <Table.Cell>{p.ok ? c.ok : c.failed}</Table.Cell>
+                      </Table.Row>
                     ))}
-                  </tbody>
-                </table>
+                  </Table.Body>
+                </Table>
               )}
             </Section>
             <Section title={c.findings}>
@@ -171,52 +172,52 @@ export default function RepositoryPage() {
               {d.costByRole.length === 0 ? (
                 <Empty text={c.noCost} />
               ) : (
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="text-muted-foreground">
-                      <th className="py-1 pr-3">{c.role}</th>
-                      <th className="py-1 pr-3">{c.passCount}</th>
-                      <th className="py-1 pr-3">{c.cost}</th>
-                      <th className="py-1 pr-3">{c.unknownShare}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
+                <Table>
+                  <Table.Header>
+                    <Table.Row className="text-muted-foreground">
+                      <Table.HeaderCell>{c.role}</Table.HeaderCell>
+                      <Table.HeaderCell>{c.passCount}</Table.HeaderCell>
+                      <Table.HeaderCell>{c.cost}</Table.HeaderCell>
+                      <Table.HeaderCell>{c.unknownShare}</Table.HeaderCell>
+                    </Table.Row>
+                  </Table.Header>
+                  <Table.Body>
                     {d.costByRole.map((r) => (
-                      <tr key={r.role} className="border-t border-border">
-                        <td className="py-1 pr-3">{r.role}</td>
-                        <td className="py-1 pr-3">{r.passes}</td>
-                        <td className="py-1 pr-3">{money(r.costUsd)}</td>
-                        <td className="py-1 pr-3">{percent(r.unknownShare)}</td>
-                      </tr>
+                      <Table.Row key={r.role} className="border-t border-border">
+                        <Table.Cell>{r.role}</Table.Cell>
+                        <Table.Cell>{r.passes}</Table.Cell>
+                        <Table.Cell>{money(r.costUsd)}</Table.Cell>
+                        <Table.Cell>{percent(r.unknownShare)}</Table.Cell>
+                      </Table.Row>
                     ))}
-                  </tbody>
-                </table>
+                  </Table.Body>
+                </Table>
               )}
             </Section>
             <Section title={c.reviewRounds}>
               {d.reviewRounds.length === 0 ? (
                 <Empty text={c.noReviews} />
               ) : (
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="text-muted-foreground">
-                      <th className="py-1 pr-3">{c.reviewer}</th>
-                      <th className="py-1 pr-3">{c.reviewedTasks}</th>
-                      <th className="py-1 pr-3">{c.plateau}</th>
-                      <th className="py-1 pr-3">{c.changesPerTask}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
+                <Table>
+                  <Table.Header>
+                    <Table.Row className="text-muted-foreground">
+                      <Table.HeaderCell>{c.reviewer}</Table.HeaderCell>
+                      <Table.HeaderCell>{c.reviewedTasks}</Table.HeaderCell>
+                      <Table.HeaderCell>{c.plateau}</Table.HeaderCell>
+                      <Table.HeaderCell>{c.changesPerTask}</Table.HeaderCell>
+                    </Table.Row>
+                  </Table.Header>
+                  <Table.Body>
                     {d.reviewRounds.map((r) => (
-                      <tr key={r.reviewer} className="border-t border-border">
-                        <td className="py-1 pr-3">{r.reviewer}</td>
-                        <td className="py-1 pr-3">{r.tasks}</td>
-                        <td className="py-1 pr-3">{percent(r.plateauShare)}</td>
-                        <td className="py-1 pr-3">{r.changesPerTask.toFixed(1)}</td>
-                      </tr>
+                      <Table.Row key={r.reviewer} className="border-t border-border">
+                        <Table.Cell>{r.reviewer}</Table.Cell>
+                        <Table.Cell>{r.tasks}</Table.Cell>
+                        <Table.Cell>{percent(r.plateauShare)}</Table.Cell>
+                        <Table.Cell>{r.changesPerTask.toFixed(1)}</Table.Cell>
+                      </Table.Row>
                     ))}
-                  </tbody>
-                </table>
+                  </Table.Body>
+                </Table>
               )}
             </Section>
           </Pane>

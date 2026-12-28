@@ -68,10 +68,12 @@ import {
 } from './credential-renewal'
 import { downloadPrivateGoModules, type ReadTokenStep } from './go-modules'
 import { deliverPreRelease, describeDelivery, type Handed } from './integration'
+import { deliveredAsPullRequest } from './await-ci'
 import type { ChangeFacts, ChangeSize } from './change-size'
-import { enterMerge } from './merge-task'
+import { enterMerge, type MergeDetail } from './merge-task'
 import { assessmentFor, assessRisk } from './risk'
 import type { RiskAssessment } from '../../shared/panel'
+import { queueEvaluation } from '../evals/evaluate-change'
 import { heldForEvaluation, heldForReview } from '../evals/cases'
 import {
   DEFAULT_CHECKS,
@@ -101,6 +103,8 @@ import {
   securityFloor,
   securitySurfacesOf,
 } from './diff-facts'
+import { guardWaivers } from './guard-waivers'
+import { acceptanceWaivers } from './acceptance-waivers'
 import {
   skippedBecause,
   decideSecurity,
@@ -125,6 +129,7 @@ import {
   parseNewChangePlan,
   planAgainPrompt,
   renderChangePlan,
+  withWaivers,
   type ChangePlan,
 } from './change-plan'
 import { restoreSession, saveSession, SESSION_ROLES, type SessionRole } from './agent-session'
@@ -245,7 +250,7 @@ export type RunContext = {
    */
   startingOver?: Continuation
   /** The builder starts with readiness answers. Security also needs answers given during the build. */
-  clarifications?: (Clarification & { origin: 'readiness' | 'agent' })[]
+  clarifications?: (Clarification & { origin: 'readiness' | 'agent'; questionId?: number })[]
   /** Times the steps of `Run.open` for the `sandbox_prepared` log line; untimed when absent. */
   preparation?: Preparation
   /**
@@ -267,7 +272,7 @@ type Timeouts = NonNullable<RunTaskDeps['timeouts']>
  */
 
 /** Why approved work is handed to a person instead of integrated, said on the issue and the task. */
-type Held = { headline: string; reason: string; cause: HandoffCause }
+type Held = { trial?: boolean; headline: string; reason: string; cause: HandoffCause }
 
 const reviewDisagreement = (reason: string): Held => ({
   headline: 'The code and security reviewers disagree',
@@ -308,6 +313,25 @@ export function heldFor(evaluated: string[], reviewed: string[]): Held | undefin
 
 /** The stages that end a run; a task goes through them again when a person sends it back. */
 const ENDING_STAGES = ['done', 'released', 'handoff', 'failed', 'cancelled'] as const
+
+/**
+ * What a `done` event delivered when it finished `headSha` at a pull request left open and ready for its repository
+ * to merge (#1550), for an unchanged send-back to give back (#1627); nothing for another commit, another delivery,
+ * or a pull request that was refused and so waited for nobody.
+ */
+export function finishedDelivery(
+  detail: unknown,
+  headSha: string,
+): { delivery: 'pull_request'; change?: unknown; risk?: unknown } | undefined {
+  if (!deliveredAsPullRequest(detail)) return undefined
+  const done = detail as Record<string, unknown>
+  if (done.sha !== headSha || done.integrationError) return undefined
+  return {
+    delivery: 'pull_request',
+    ...(done.change ? { change: done.change } : {}),
+    ...(done.risk ? { risk: done.risk } : {}),
+  }
+}
 
 export const DEFAULT_TIMEOUTS: Timeouts = { sandboxMs: 90 * 60_000, agentMs: 45 * 60_000 }
 
@@ -1440,6 +1464,22 @@ export class Run {
     return (await deps.github.installationToken(row.repository, { workflows: true })).token
   }
 
+  /** Whether this run already made its open pull request a draft before pushing to it. */
+  private drafted = false
+
+  /**
+   * A repository that keeps its own merge (`delivery: 'pull_request'`) runs its CI once, on the head the factory hands
+   * over: the pull request is a draft while the run pushes to it, and `openForMerge` marks it ready at the end. So an
+   * open pull request is made a draft before the run's first push. A repository the factory integrates, and work with
+   * no pull request yet, are left as they are.
+   */
+  private async draftBeforePush(): Promise<void> {
+    const { repo, row } = this.c
+    if (this.drafted || repo.delivery !== 'pull_request' || !row.pullRequestUrl) return
+    await this.holdForPerson(row.pullRequestUrl)
+    this.drafted = true
+  }
+
   /** Commits whatever the agent left in the checkout and pushes it. Returns the new head. */
   private async commitAndPush(message: string, detail: Record<string, unknown>): Promise<string> {
     const { deps, taskId, branch, state } = this.c
@@ -1489,6 +1529,7 @@ export class Run {
       // HEAD, not the local branch: an agent that ran `git checkout <sha> --` left HEAD detached, and pushing
       // the branch name then sent nothing, exited 0 and let the run verify a commit GitHub never had.
       const token = await this.pushToken()
+      await this.draftBeforePush()
       const network = await this.network()
       await pushWithRetry(
         backend,
@@ -1706,7 +1747,9 @@ export class Run {
   private async planChange(): Promise<void> {
     const { deps, taskId, resuming, continuation, state } = this.c
     if (resuming || continuation) {
-      this.plan = await this.storedPlan()
+      const stored = await this.storedPlan()
+      // The ids the owner waived in a send-back are not held in the review (#1684).
+      this.plan = stored && withWaivers(stored, await acceptanceWaivers(deps.db, taskId))
       return
     }
     if (!(deps.planFirst ?? true) || !this.builder.resume) return
@@ -1904,6 +1947,8 @@ export class Run {
   /**
    * A person asked for a change and the agent found nothing to change (the test was already there,
    * say). That is an answer, not a failure: the pull request stays as it was, and the person reads why.
+   * Work that waited for nothing goes back to a person; work whose head is the commit it last finished on
+   * goes back to `done` and its wait (#1627).
    */
   private async answeredWithNoChange(first: HarnessResult): Promise<RunResult | undefined> {
     const { deps, taskId, row, api, branch, continuation } = this.c
@@ -1919,6 +1964,33 @@ export class Run {
     )
     // `done` means integrated, or waiting for CI to integrate: any other work waits for a person.
     if (!(row.mergedSha || row.resolvedSha || row.awaitingCiSha)) {
+      // The send-back cleared the wait, but the head is the commit the task last finished on (#1627): it goes
+      // back to waiting at its ready pull request, as its `done` event delivered it.
+      const finished = finishedDelivery(await this.lastDone(), row.headSha)
+      if (finished) {
+        await enterRunStage(
+          deps.db,
+          taskId,
+          'done',
+          {
+            branch,
+            sha: row.headSha,
+            pullRequestUrl: row.pullRequestUrl,
+            ...finished,
+            unchanged: true,
+            agentSummary: first.summary.slice(0, 4_000),
+            costUsd: this.cost,
+          },
+          { awaitingCiSha: row.headSha },
+        )
+        return {
+          status: 'done',
+          branch,
+          sha: row.headSha,
+          pullRequestUrl: row.pullRequestUrl,
+          summary: first.summary,
+        }
+      }
       const held = await this.previousHandoff()
       const reason = `the rework changed nothing, so the work still waits for a person${held.reason ? `: ${held.reason}` : ''}`
       await this.holdForPerson(row.pullRequestUrl)
@@ -1956,6 +2028,18 @@ export class Run {
       pullRequestUrl: row.pullRequestUrl,
       summary: first.summary,
     }
+  }
+
+  /** The detail of the task's latest `done` event, or nothing when it never finished. */
+  private async lastDone(): Promise<unknown> {
+    const { deps, taskId } = this.c
+    const [done] = await deps.db
+      .select({ detail: stageEvent.detail })
+      .from(stageEvent)
+      .where(and(eq(stageEvent.taskId, taskId), eq(stageEvent.stage, 'done')))
+      .orderBy(desc(stageEvent.id))
+      .limit(1)
+    return done?.detail
   }
 
   /**
@@ -2566,10 +2650,17 @@ export class Run {
   /** The hold of approved work over `paths` in this task's repository (#139), or nothing. */
   private heldOver(paths: string[]): Held | undefined {
     const { row, deps } = this.c
-    return heldFor(
-      heldForEvaluation(row.repository, paths, deps.ownRepository),
-      heldForReview(row.repository, paths, deps.ownRepository, this.gateScripts),
-    )
+    const evaluated = heldForEvaluation(row.repository, paths, deps.ownRepository)
+    const reviewed = heldForReview(row.repository, paths, deps.ownRepository, this.gateScripts)
+    const held = heldFor(evaluated, reviewed)
+    if (held && evaluated.length && !reviewed.length && deps.evaluationMode !== 'off') {
+      return {
+        ...held,
+        trial: true,
+        reason: `${HELD_FOR_A_PERSON}: review the trial evaluation of ${evaluated.join(', ')} and merge the draft yourself`,
+      }
+    }
+    return held
   }
 
   /** The stored results of the checks on `sha`. */
@@ -2893,7 +2984,7 @@ export class Run {
     // A commit of the integration branch that the run did not make gets no check run of the factory.
     if (!options.publish) return { results, here, verdict }
     await api.createCheckRun(row.repository, this.c.token, {
-      name: 'aifactory/verify',
+      name: 'loopfactory/verify',
       headSha: sha,
       conclusion: verdict.open ? 'success' : 'failure',
       title: verdict.open ? 'All checks passed' : 'Checks did not pass',
@@ -2947,6 +3038,7 @@ export class Run {
         plan: this.plan,
         issue,
         checkRuns: await this.checkRuns(),
+        waivers: guardWaivers(this.c.clarifications),
       },
     )
     this.risk = this.assess(sha, { touched, size, unplanned })
@@ -3174,6 +3266,7 @@ export class Run {
         plan: this.plan,
         issue: this.c.issue,
         checkRuns: await this.checkRuns(),
+        waivers: guardWaivers(this.c.clarifications),
       },
     )
     if (guards.some((g) => g.severity !== 'minor')) return undefined
@@ -3233,7 +3326,7 @@ export class Run {
     here: StoredCheck[],
     outcome: ReviewVerdict,
   ): Promise<RunResult | Reworked> {
-    const { taskId, row, branch, state } = this.c
+    const { taskId, branch, state } = this.c
     const secured = await this.secured(sha, attempt, here)
     if (secured) return secured
     const lensed = await this.lensed(sha, attempt)
@@ -3262,12 +3355,7 @@ export class Run {
         }`,
       )
     }
-    // Labels can change while the builder works. Only the current issue decides this hold.
-    const readIssue = this.c.deps.fetchIssue ?? fetchIssue
-    const issue = await readIssue(row.repository, row.issueNumber, this.c.token)
-    const labels = issueLabels.safeParse(issue.labels)
-    if (!labels.success) throw new StageFailure('Could not confirm the issue labels before merging')
-    if (labels.data.includes(NEEDS_APPROVAL)) {
+    if (await this.needsApproval()) {
       return this.handOver(sha, attempt, here, outcome, [], {
         cause: 'owner_approval',
         headline: 'The issue asks for owner approval',
@@ -3276,7 +3364,29 @@ export class Run {
       })
     }
     state.current = 'merge'
-    await enterMerge(taskId, {
+    await enterMerge(taskId, await this.mergeDetail(sha, attempt, here, outcome))
+    return { status: 'merging', branch, sha, summary: this.summary }
+  }
+
+  /** Whether the issue asks for owner approval. Labels can change while the builder works, so the current issue decides. */
+  private async needsApproval(): Promise<boolean> {
+    const { row } = this.c
+    const readIssue = this.c.deps.fetchIssue ?? fetchIssue
+    const issue = await readIssue(row.repository, row.issueNumber, this.c.token)
+    const labels = issueLabels.safeParse(issue.labels)
+    if (!labels.success) throw new StageFailure('Could not confirm the issue labels before merging')
+    return labels.data.includes(NEEDS_APPROVAL)
+  }
+
+  /** What approved work at `sha` enters `merge` with: all the pull request and the delivery need. */
+  private async mergeDetail(
+    sha: string,
+    attempt: number,
+    here: StoredCheck[],
+    outcome: ReviewVerdict,
+  ): Promise<MergeDetail> {
+    const { row, branch } = this.c
+    return {
       branch,
       sha,
       attempts: attempt,
@@ -3308,8 +3418,7 @@ export class Run {
       }),
       ...(this.changeFacts ? { change: this.changeFacts } : {}),
       ...(this.risk ? { risk: this.risk } : {}),
-    })
-    return { status: 'merging', branch, sha, summary: this.summary }
+    }
   }
 
   /**
@@ -3755,57 +3864,67 @@ export class Run {
       })
     // The pull request opened earlier comes back as an earlier pass left it: ready, and with auto-merge on.
     await this.holdForPerson(pull.url)
-    await api.commentOnIssue(
-      row.repository,
-      this.c.token,
-      row.issueNumber,
-      handoffComment({
-        taskId,
-        // The task as the `handoff` stage leaves it: its commit on a draft pull request.
-        facts: {
-          stage: 'handoff',
-          headSha: sha,
-          mergedSha: row.mergedSha,
-          resolvedSha: row.resolvedSha,
-          draft: true,
-        },
-        headline: held?.headline ?? 'The factory could not get this approved',
-        reason,
-        pullRequestUrl: pull.url,
-        findings: outcome.findings,
-        summary: outcome.summary,
-        // `knowledge` is false only for a public issue by an untrusted author (`publicUntrusted`).
-        untrusted: this.c.knowledge === false,
-      }),
-    )
+    const comment = handoffComment({
+      taskId,
+      // The task as the `handoff` stage leaves it: its commit on a draft pull request.
+      facts: {
+        stage: 'handoff',
+        headSha: sha,
+        mergedSha: row.mergedSha,
+        resolvedSha: row.resolvedSha,
+        draft: true,
+      },
+      headline: held?.headline ?? 'The factory could not get this approved',
+      reason,
+      pullRequestUrl: pull.url,
+      findings: outcome.findings,
+      summary: outcome.summary,
+      // `knowledge` is false only for a public issue by an untrusted author (`publicUntrusted`).
+      untrusted: this.c.knowledge === false,
+    })
+    if (!held?.trial)
+      await api.commentOnIssue(row.repository, this.c.token, row.issueNumber, comment)
     // A repository that keeps the merge gets no pre-release tag from the factory (#1550).
     const handed =
       this.c.repo.delivery === 'pull_request'
         ? undefined
         : await this.deliver(sha, pull.url, attempt)
-    await enterRunStage(
-      deps.db,
-      taskId,
-      'handoff',
-      {
-        branch,
-        sha,
-        reason,
-        cause:
-          held?.cause ??
-          ((outcome.verdict === 'invalid'
-            ? 'review_unusable'
-            : 'review_plateau') satisfies HandoffCause),
-        pullRequestUrl: pull.url,
-        findings: outcome.findings,
-        costUsd: this.cost,
-        ...(this.changeFacts ? { change: this.changeFacts } : {}),
-        ...(this.risk ? { risk: this.risk } : {}),
-        attempts: attempt,
-        ...(handed ? describeDelivery(handed) : {}),
-      },
-      { pullRequestUrl: pull.url },
-    )
+    const detail = {
+      branch,
+      sha,
+      reason,
+      cause:
+        held?.cause ??
+        ((outcome.verdict === 'invalid'
+          ? 'review_unusable'
+          : 'review_plateau') satisfies HandoffCause),
+      pullRequestUrl: pull.url,
+      findings: outcome.findings,
+      costUsd: this.cost,
+      ...(this.changeFacts ? { change: this.changeFacts } : {}),
+      ...(this.risk ? { risk: this.risk } : {}),
+      attempts: attempt,
+      ...(handed ? describeDelivery(handed) : {}),
+    }
+    if (held?.trial) {
+      // In `auto` the evaluation integrates work that passes, as an approval would (#1482).
+      const merge =
+        deps.evaluationMode === 'auto' && !(await this.needsApproval())
+          ? await this.mergeDetail(sha, attempt, here, outcome)
+          : undefined
+      await queueEvaluation(
+        taskId,
+        {
+          ...detail,
+          cause: 'agent_configuration',
+          integration: integrationBranch(this.c.repo),
+          ...(merge ? { merge } : {}),
+        },
+        comment,
+      )
+      return { status: 'evaluating', branch, sha, pullRequestUrl: pull.url }
+    }
+    await enterRunStage(deps.db, taskId, 'handoff', detail, { pullRequestUrl: pull.url })
     return {
       status: 'handoff',
       branch,

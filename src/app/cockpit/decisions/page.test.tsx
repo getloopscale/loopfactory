@@ -10,7 +10,7 @@ import { en } from '../../lib/copy/en'
 import Page from './page'
 
 /** Where the page keeps the time of the owner's last visit. */
-const SEEN_KEY = 'aifactory.floor.decisionsSeen'
+const SEEN_KEY = 'loopfactory.floor.decisionsSeen'
 
 afterEach(() => {
   window.localStorage.clear()
@@ -89,7 +89,7 @@ describe('the decisions of the floor', () => {
     const row = (await screen.findByText('Add truncate')).closest('a')!
     expect(row.getAttribute('href')).toBe('/tasks/11')
     expect(within(row).getByText('#7')).toBeDefined()
-    expect(within(row).getByText(/app · send_back · checks_red/)).toBeDefined()
+    expect(row.textContent).toContain('app send_back checks_red')
     expect(within(row).getByText('The checks failed twice')).toBeDefined()
     expect(within(row).getByText('Escalated')).toBeDefined()
   })

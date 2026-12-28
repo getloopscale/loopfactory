@@ -13,7 +13,7 @@ import Page from './page'
 
 const view = (repositories: RepositoriesView['repositories']): RepositoriesView =>
   ({
-    installUrl: 'https://github.com/apps/aifactory/installations/new',
+    installUrl: 'https://github.com/apps/loopfactory/installations/new',
     installations: [
       { account: 'paulo', selection: 'all', url: 'https://github.com/settings/installations/1' },
     ],
@@ -148,14 +148,14 @@ describe('the repositories page in two languages', () => {
 
     const current = () => document.querySelector('[aria-current="true"]')?.textContent ?? ''
     expect(current()).toContain('paulo/one')
-    expect(screen.getAllByText(/· paulo\/one/).length).toBeGreaterThan(0)
-    expect(screen.queryByText(/· paulo\/two/)).toBeNull()
+    expect(screen.getAllByText(`${en.places.setup}: paulo/one`).length).toBeGreaterThan(0)
+    expect(screen.queryByText(`${en.places.setup}: paulo/two`)).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: `${en.repositories.settingsOf} paulo/two` }))
 
     await waitFor(() => expect(current()).toContain('paulo/two'))
-    expect(screen.getAllByText(/· paulo\/two/).length).toBeGreaterThan(0)
-    expect(screen.queryByText(/· paulo\/one/)).toBeNull()
+    expect(screen.getAllByText(`${en.places.setup}: paulo/two`).length).toBeGreaterThan(0)
+    expect(screen.queryByText(`${en.places.setup}: paulo/one`)).toBeNull()
   })
 
   it('refreshes the saved checks and health when the proof finishes', async () => {

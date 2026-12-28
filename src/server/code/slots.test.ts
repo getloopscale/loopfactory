@@ -5,9 +5,9 @@ import { codeCapReached, codeMaxSandboxes } from './slots'
 const code = (id: string) => ({
   id,
   startedAt: new Date(),
-  metadata: { app: 'aifactory', owner: 'code', sessionId: id },
+  metadata: { app: 'loopfactory', owner: 'code', sessionId: id },
 })
-const task = { id: 't', startedAt: new Date(), metadata: { app: 'aifactory', owner: 'task' } }
+const task = { id: 't', startedAt: new Date(), metadata: { app: 'loopfactory', owner: 'task' } }
 
 describe('the code cap', () => {
   it('defaults to 2 and reads FACTORY_CODE_MAX_SANDBOXES', () => {
