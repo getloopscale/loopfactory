@@ -28,7 +28,7 @@ import { DEFAULT_TIMEOUTS } from '../factory/run'
 import type { SlotSource } from '../factory/sandbox-slot'
 import { resolveTimeouts } from '../factory/run-limit'
 import { labelsWithRepoChoice, loadRepoConfig } from '../factory/repo-config'
-import { fetchIssue } from '../github/issues'
+import { fetchIssue, fetchRepositoryPrivate } from '../github/issues'
 import { modelReadinessJudge } from '../scheduler/judge'
 import { parseReadiness, readinessMessage } from '../scheduler/readiness'
 import type { KnowledgeSource } from '../knowledge/source'
@@ -50,7 +50,7 @@ import {
   type EvalCase,
 } from './cases'
 import { compareWithBaseline, failedForEnvironment, summarize, type Baseline } from './compare'
-import { deliveredCandidates, toCase } from './extract'
+import { deliveredCandidates, publicRepositories, toCase } from './extract'
 import { candidate, measured, evaluationInputs, type EvaluationInputs } from './configuration-check'
 import { judgeCase } from './judge-case'
 import { pairedExperiment } from './looptrace-experiment'
@@ -303,6 +303,20 @@ async function caseOf(candidate: Candidate, app: ReturnType<typeof githubAppFrom
 }
 
 /**
+ * The repositories of `pool` a case can clone: those GitHub says are public (#1716). One left out is logged, so a
+ * suite that shrinks says why.
+ */
+async function publicOf(pool: Candidate[], app: ReturnType<typeof githubAppFromEnv>): Promise<Set<string>> {
+  const found = await publicRepositories(
+    pool.map((c) => c.repository),
+    async (repo) => fetchRepositoryPrivate(repo, (await app.installationToken(repo)).token),
+  )
+  const left = [...new Set(pool.map((c) => c.repository))].filter((repo) => !found.has(repo))
+  if (left.length > 0) console.warn(`evals: tasks of ${left.join(', ')} left out, the repository is not public or could not be read`)
+  return found
+}
+
+/**
  * The held-out cases of a check (#1658): delivered tasks of the quick set's repositories that `evals/cases.json`
  * does not hold, drawn by `seed`. Only those repositories, since the check's agents and inputs are read for them. A
  * task that cannot be turned into a case is passed over for the next one the seed ranks.
@@ -312,8 +326,14 @@ async function heldOutCases(quick: EvalCase[], seed: string, count: number): Pro
   const repositories = new Set(quick.map((c) => c.repository))
   const pool = (await deliveredCandidates(getDb())).filter((c) => repositories.has(c.repository))
   const fixedIds = [...readJson<EvalCase[]>(CASES).map((c) => c.id), ...quick.map((c) => c.id)]
-  const ranked = drawHeldOut(pool, { fixedIds, count: pool.length, seed, maxDurationMs: MAX_CASE_DURATION_MS })
   const app = githubAppFromEnv(env)
+  const ranked = drawHeldOut(pool, {
+    fixedIds,
+    count: pool.length,
+    seed,
+    maxDurationMs: MAX_CASE_DURATION_MS,
+    publicRepositories: await publicOf(pool, app),
+  })
   const drawn: EvalCase[] = []
   for (const candidate of ranked) {
     if (drawn.length >= count) break
@@ -329,9 +349,11 @@ async function heldOutCases(quick: EvalCase[], seed: string, count: number): Pro
 describe.runIf(mode === 'cases')('the cases', () => {
   it('are written from the tasks the factory delivered', async () => {
     const app = githubAppFromEnv(env)
-    const chosen = selectCandidates(await deliveredCandidates(getDb()), {
+    const pool = await deliveredCandidates(getDb())
+    const chosen = selectCandidates(pool, {
       count: Number(env.EVALS_COUNT ?? 30),
       maxDurationMs: MAX_CASE_DURATION_MS,
+      publicRepositories: await publicOf(pool, app),
     })
     const cases: EvalCase[] = []
     for (const candidate of chosen) cases.push(await caseOf(candidate, app))
