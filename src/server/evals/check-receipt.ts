@@ -148,6 +148,8 @@ export type Pass = {
   /** The readiness judge remains required. The delivered branches are advisory only. */
   judgeCases: number
   caseJudge: { advisory: true; results: { id: string; verdict: Judgement }[] }
+  /** The held-out cases this pass drew (#1658): the seed repeats the draw, the ids name what it ran. */
+  heldOut?: { seed: string; ids: string[] }
 }
 
 /** The quick cases and judge cases a pass has to cover; nothing skipped, none failed. */
