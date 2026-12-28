@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  CALIBRATION_MIN_LABELS,
   agreementOf,
   calibrationStatus,
   candidateOrder,
@@ -136,16 +137,49 @@ describe('calibrationStatus (#1235)', () => {
   })
 })
 
-describe('rerunDue (#1235)', () => {
-  it('asks for a run again only for a labelled set whose last run was for another judge', () => {
+describe('rerunDue (#1235, #1659)', () => {
+  it('asks for a run again for a labelled set whose last run was for another judge', () => {
     expect(
-      rerunDue({ labels: 3, latest: { ...CURRENT, judgeModel: 'old' }, current: CURRENT }),
+      rerunDue({
+        labels: 3,
+        failing: 0,
+        latest: { ...CURRENT, judgeModel: 'old' },
+        current: CURRENT,
+      }),
     ).toBe(true)
-    expect(rerunDue({ labels: 3, latest: CURRENT, current: CURRENT })).toBe(false)
+    expect(rerunDue({ labels: 30, failing: 5, latest: CURRENT, current: CURRENT })).toBe(false)
     expect(
-      rerunDue({ labels: 0, latest: { ...CURRENT, fingerprint: 'x' }, current: CURRENT }),
+      rerunDue({
+        labels: 0,
+        failing: 0,
+        latest: { ...CURRENT, fingerprint: 'x' },
+        current: CURRENT,
+      }),
     ).toBe(false)
-    expect(rerunDue({ labels: 3, latest: undefined, current: CURRENT })).toBe(false)
+  })
+
+  it('queues a first run once enough passes are labelled and one of them failed', () => {
+    const first = (labels: number, failing: number) =>
+      rerunDue({ labels, failing, latest: undefined, current: CURRENT })
+    expect(first(CALIBRATION_MIN_LABELS, 1)).toBe(true)
+    expect(first(CALIBRATION_MIN_LABELS - 1, 1)).toBe(false)
+    expect(first(CALIBRATION_MIN_LABELS, 0)).toBe(false)
+    expect(first(3, 3)).toBe(false)
+  })
+})
+
+describe('a calibration over outcome labels (#1659)', () => {
+  it('counts an agreement for a pass the outcome passed and the judge passed', () => {
+    const a = agreementOf(compliance, [entry('fully_compliant', 'fully_compliant')])
+    expect(a).toMatchObject({ exact: 1, passFail: 1, humanFailed: 0, falsePasses: 0 })
+  })
+
+  it('counts a false pass for a pass the outcome failed and the judge passed', () => {
+    const a = agreementOf(compliance, [
+      entry('non_compliant', 'fully_compliant'),
+      entry('fully_compliant', 'fully_compliant'),
+    ])
+    expect(a).toMatchObject({ humanFailed: 1, falsePasses: 1, falsePassRate: 1 })
   })
 })
 

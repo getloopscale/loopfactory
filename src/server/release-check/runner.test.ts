@@ -21,6 +21,10 @@ vi.mock('./apply', () => ({
     calls.push(`end ${id}: ${reason}`)
     return { state: 'blocked', filed: 0, held: 0, duplicate: 0 }
   },
+  stopForQuota: vi.fn(async (_db: unknown, { id }: { id: number }) => {
+    calls.push(`quota ${id}`)
+    return { state: 'blocked', filed: 0, held: 0, duplicate: 0 }
+  }),
   startJourney: async () => calls.push('start journey'),
   endJourney: vi.fn(async () => calls.push('end journey')),
   keepShots: async () => new Map(),
@@ -32,7 +36,8 @@ vi.mock('./apply', () => ({
   },
 }))
 
-import { endJourney, reportFinding } from './apply'
+import { endJourney, reportFinding, stopForQuota } from './apply'
+import { QUOTA_RETRY_MS } from './decide'
 import { DELIBERATE_FAILURES, JOURNEYS } from './journeys'
 import { runRound, type RoundDeps } from './runner'
 
@@ -434,5 +439,46 @@ describe('runRound and staging', () => {
       7,
     )
     expect(calls).toEqual(['end 7: staging unreachable'])
+  })
+
+  it('blocks the round, records no journey result, and starts no more agents when an agent hits its quota', async () => {
+    const d = deps(async () => undefined)
+    const quota = { message: "You've hit your weekly limit", resumesAt: '2099-12-28T19:00:00.000Z' }
+    d.agent = async (_prompt, label) => {
+      calls.push(`agent ${label}`)
+      return { ok: false, reason: `the quota ran out: ${quota.message}`, quota }
+    }
+
+    expect(await runRound(d, 7)).toEqual({ state: 'blocked', filed: 0, held: 0, duplicate: 0 })
+
+    expect(calls).toEqual(['start journey', 'agent journey:release', 'quota 7'])
+    expect(endJourney).not.toHaveBeenCalled()
+    expect(stopForQuota).toHaveBeenCalledWith(
+      d.db,
+      expect.objectContaining({ id: 7, tag: 'v0.24.0' }),
+      { journey: 'release', message: quota.message, until: new Date(quota.resumesAt) },
+      expect.any(Date),
+    )
+  })
+
+  it('blocks the round when the explorer hits its quota, settling nothing', async () => {
+    const d = deps(async () => undefined)
+    const now = new Date()
+    d.now = () => now
+    const agent = d.agent
+    d.agent = async (prompt, label) =>
+      label === 'explorer'
+        ? { ok: false, reason: 'the quota ran out: limit', quota: { message: 'limit' } }
+        : agent(prompt, label)
+
+    expect((await runRound(d, 7)).state).toBe('blocked')
+
+    expect(calls).toEqual(['start journey', 'agent journey:release', 'end journey', 'quota 7'])
+    expect(stopForQuota).toHaveBeenCalledWith(
+      d.db,
+      expect.objectContaining({ id: 7 }),
+      { journey: undefined, message: 'limit', until: new Date(now.getTime() + QUOTA_RETRY_MS) },
+      now,
+    )
   })
 })

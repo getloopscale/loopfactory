@@ -1,3 +1,4 @@
+import { NativeSelect } from 'loopzero-ui/native-select'
 import { Button } from '@getloopscale/ui'
 import { SlidersHorizontal } from 'lucide-react'
 import { useState } from 'react'
@@ -16,7 +17,6 @@ import { READABLE, Surface } from '../ui/Surface'
 
 const SAME = ''
 
-const select = 'h-9 min-w-52 rounded-lg border border-border bg-card px-2 text-sm text-foreground'
 const caption = 'mb-1 block text-xs font-medium uppercase tracking-wide text-muted-foreground'
 
 /**
@@ -117,9 +117,9 @@ export function EngineChooser({
         </span>
         <label className="block">
           <span className={caption}>{ROLE_LABEL[role]}</span>
-          <select
+          <NativeSelect
             aria-label={ROLE_LABEL[role]}
-            className={select}
+            className="min-w-52 w-auto"
             value={value}
             onChange={(e) => chooseEngine(e.target.value)}
           >
@@ -138,13 +138,13 @@ export function EngineChooser({
                 {o.ready ? '' : t.engine.unavailable}
               </option>
             ))}
-          </select>
+          </NativeSelect>
         </label>
         <label className="block">
           <span className={caption}>{t.engine.model}</span>
-          <select
+          <NativeSelect
             aria-label={t.engine.modelOf(ROLE_NAME[role])}
-            className={select}
+            className="min-w-52 w-auto"
             value={model}
             onChange={(e) => chooseModel(e.target.value)}
           >
@@ -162,7 +162,7 @@ export function EngineChooser({
                 {m.label}
               </option>
             ))}
-          </select>
+          </NativeSelect>
         </label>
         {pinned ? (
           <div>
@@ -176,9 +176,9 @@ export function EngineChooser({
         ) : (
           <label className="block">
             <span className={caption}>{t.engine.effort}</span>
-            <select
+            <NativeSelect
               aria-label={t.engine.effortOf(ROLE_NAME[role])}
-              className={`${select} min-w-36`}
+              className="min-w-52 min-w-36 w-auto"
               value={effort}
               onChange={(e) => setEffort(e.target.value)}
             >
@@ -188,7 +188,7 @@ export function EngineChooser({
                   {level}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           </label>
         )}
         <Button size="sm" disabled={!changed || busy} onClick={() => void save()}>

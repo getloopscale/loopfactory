@@ -1,11 +1,9 @@
+import { NativeSelect } from 'loopzero-ui/native-select'
 import { Input } from '@getloopscale/ui'
 import { Search } from 'lucide-react'
 
 import { ORDERS, WINDOWS, type BoardFilter, type Order } from '../lib/board-lanes'
 import { useCopy } from '../lib/copy'
-
-const SELECT =
-  'h-8 max-w-48 rounded-md border border-border bg-card px-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring'
 
 /**
  * What narrows the board and the list: a search over what a card says, how far back the ended tasks go, one
@@ -56,11 +54,11 @@ export function BoardBar({
         ))}
       </div>
       {repositories.length > 1 ? (
-        <select
+        <NativeSelect
           aria-label={t.board.repositoryFilter}
           value={filter.repository ?? ''}
           onChange={(event) => onChange({ ...filter, repository: event.target.value || null })}
-          className={SELECT}
+          className="max-w-48 w-auto"
         >
           <option value="">{t.board.allRepositories}</option>
           {repositories.map((name) => (
@@ -68,20 +66,20 @@ export function BoardBar({
               {name}
             </option>
           ))}
-        </select>
+        </NativeSelect>
       ) : null}
-      <select
+      <NativeSelect
         aria-label={t.board.orderLabel}
         value={filter.order}
         onChange={(event) => onChange({ ...filter, order: event.target.value as Order })}
-        className={`${SELECT} ml-auto`}
+        className="max-w-48 ml-auto w-auto"
       >
         {ORDERS.map((order) => (
           <option key={order} value={order}>
             {t.board.order[order]}
           </option>
         ))}
-      </select>
+      </NativeSelect>
     </div>
   )
 }

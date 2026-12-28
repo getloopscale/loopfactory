@@ -66,7 +66,7 @@ describe('the lease database of a deploy evaluation', () => {
       {
         id: 'sbx',
         startedAt: new Date(),
-        metadata: { app: 'aifactory', owner: 'eval', lease: 'eval-lease', host: 'h' },
+        metadata: { app: 'loopfactory', owner: 'eval', lease: 'eval-lease', host: 'h' },
       },
     ]
     const facts = await readReaperFacts(service.db, listing)

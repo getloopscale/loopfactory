@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -8,6 +9,8 @@ import {
   agentEvent,
   agentRun,
   ingress,
+  review,
+  scorerCalibration,
   scorerCalibrationLabel,
   scorerCalibrationResult,
   stageEvent,
@@ -19,9 +22,12 @@ import {
   NothingLabelled,
   candidates,
   evidenceOf,
+  queueStale,
   requestCalibration,
   saveLabel,
 } from './calibration-store'
+import { CALIBRATION_MIN_LABELS } from './calibration'
+import { recordOutcomeLabels } from './outcome-store'
 
 beforeAll(async () => {
   getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
@@ -328,5 +334,112 @@ describe('requestCalibration (#1235)', () => {
         by: 'owner',
       }),
     ).rejects.toBeInstanceOf(NothingLabelled)
+  })
+})
+
+/** A released task approved in its first review round, with one builder pass and nothing sent back. */
+async function aReleasedTask(issueNumber: number) {
+  const taskId = await aTask(issueNumber)
+  await getDb().update(task).set({ stage: 'released' }).where(eq(task.id, taskId))
+  await getDb().insert(review).values({
+    taskId,
+    round: 1,
+    sha: 'abc',
+    reviewer: 'reviewer',
+    verdict: 'approve',
+    summary: 'ok',
+    findings: [],
+  })
+  return { taskId, runId: await aPass(taskId) }
+}
+
+const outcomeRows = () =>
+  getDb()
+    .select({
+      runId: scorerCalibrationLabel.runId,
+      scorer: scorerCalibrationLabel.scorer,
+      label: scorerCalibrationLabel.label,
+      source: scorerCalibrationLabel.source,
+    })
+    .from(scorerCalibrationLabel)
+    .orderBy(scorerCalibrationLabel.runId)
+
+const JUDGE = { judgeModel: 'm', fingerprint: 'f' }
+
+describe('outcome labels (#1659)', () => {
+  it('labels a pass from what became of its task, and never lists it for a person', async () => {
+    const { runId } = await aReleasedTask(1)
+    expect(await recordOutcomeLabels(getDb(), NOW)).toBe(1)
+    expect(await outcomeRows()).toEqual([
+      { runId, scorer: 'task_compliance', label: 'fully_compliant', source: 'outcome' },
+    ])
+    expect(await recordOutcomeLabels(getDb(), NOW)).toBe(0)
+    const listed = (await candidates(getDb(), NOW)).find((c) => c.runId === runId)
+    expect(listed?.labels).toEqual([])
+  })
+
+  it('removes an outcome label once the outcome no longer says it', async () => {
+    const { taskId } = await aReleasedTask(1)
+    await recordOutcomeLabels(getDb(), NOW)
+    await getDb().update(task).set({ stage: 'review' }).where(eq(task.id, taskId))
+    expect(await recordOutcomeLabels(getDb(), NOW)).toBe(1)
+    expect(await outcomeRows()).toEqual([])
+  })
+
+  it("a person's label replaces the outcome label in the next run", async () => {
+    const { runId } = await aReleasedTask(1)
+    await recordOutcomeLabels(getDb(), NOW)
+    await requestCalibration(getDb(), { scorer: 'task_compliance', ...JUDGE, by: 'stale' })
+    await saveLabel(getDb(), {
+      runId,
+      scorer: 'task_compliance',
+      label: 'non_compliant',
+      by: 'owner',
+    })
+    // The outcome is read again and leaves the person's label as it is.
+    expect(await recordOutcomeLabels(getDb(), NOW)).toBe(0)
+    expect(await outcomeRows()).toEqual([
+      { runId, scorer: 'task_compliance', label: 'non_compliant', source: 'person' },
+    ])
+    const next = await requestCalibration(getDb(), {
+      scorer: 'task_compliance',
+      ...JUDGE,
+      by: 'owner',
+    })
+    const [entry] = await getDb()
+      .select()
+      .from(scorerCalibrationResult)
+      .where(eq(scorerCalibrationResult.calibrationId, next))
+    expect(entry).toMatchObject({ runId, humanLabel: 'non_compliant' })
+  })
+
+  it('queues a first run once enough outcome labels exist, one of them a failure', async () => {
+    for (let i = 1; i < CALIBRATION_MIN_LABELS; i++) await aReleasedTask(i)
+    const current = () => JUDGE
+    await recordOutcomeLabels(getDb(), NOW)
+    expect(await queueStale(getDb(), current, NOW)).toBe(0)
+
+    const sent = await aTask(100)
+    const sentPass = await aPass(sent)
+    await getDb()
+      .insert(stageEvent)
+      .values({
+        taskId: sent,
+        stage: 'intake',
+        detail: { decision: 'request_changes', note: 'the acceptance is not met' },
+        at: new Date(NOW.getTime() - HOUR / 2),
+      })
+    await recordOutcomeLabels(getDb(), NOW)
+    expect((await outcomeRows()).find((r) => r.runId === sentPass)).toMatchObject({
+      label: 'non_compliant',
+      source: 'outcome',
+    })
+    expect(await queueStale(getDb(), current, NOW)).toBe(1)
+    const runs = await getDb().select().from(scorerCalibration)
+    expect(runs).toMatchObject([{ scorer: 'task_compliance', ...JUDGE }])
+    const entries = await getDb().select().from(scorerCalibrationResult)
+    expect(entries).toHaveLength(CALIBRATION_MIN_LABELS)
+    // No change of the judge, no second run.
+    expect(await queueStale(getDb(), current, NOW)).toBe(0)
   })
 })

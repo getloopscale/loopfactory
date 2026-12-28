@@ -4,7 +4,7 @@ import type { ChecksProof, ProvenCheck, StoredProof } from '../../shared/panel'
 import { FakeGithub } from '../../test/fake-github'
 
 import { DEFAULT_CHECK_MS } from './agent-time'
-import { attachesGithubCredential } from './credential-renewal'
+import { attachesGithubCredential, githubEgress } from './credential-renewal'
 import { DEFAULT_CHECKS, type CheckResult } from './evidence'
 import { FakeSandbox, type Reply } from './fake-sandbox'
 import {
@@ -12,6 +12,7 @@ import {
   PROOF_STALE_MS,
   effectiveChecks,
   kindOf,
+  mergeProven,
   passedChecks,
   proofView,
   proveChecks,
@@ -436,6 +437,36 @@ describe('proveChecks', () => {
     expect(sandbox.egressUpdates.some(attachesGithubCredential)).toBe(false)
   })
 
+  it('downloads private Go modules before the credential is dropped', async () => {
+    const owner = NAME.split('/')[0]
+    const { deps, sandbox, repository } = world(
+      script((command) =>
+        /^cat '[^']*go\.mod'/.test(command) || command.includes(" show 'HEAD:go.mod'")
+          ? { stdout: `module x\nrequire github.com/${owner}/contracts v1.0.0\n` }
+          : undefined,
+      ),
+    )
+    const asked: unknown[] = []
+    const mint = deps.github.installationToken
+    deps.github = {
+      installationToken: async (repo, options) => {
+        asked.push(options)
+        return options?.read ? { token: 'read-token', expiresAt: new Date() } : mint(repo, options)
+      },
+    }
+
+    await proveChecks(deps, repository, [TEST])
+
+    expect(asked).toEqual([undefined, { read: ['contracts'] }])
+    // What the token may read comes from the commit cloned, the integration branch's head.
+    expect(sandbox.backend.commands.some((c) => c.includes(" show 'HEAD:go.mod'"))).toBe(true)
+    const download = sandbox.ran.find(({ command }) => command.includes('go mod download'))
+    expect(download?.egress).toContainEqual(githubEgress('read-token'))
+    const test = sandbox.ran.find(({ command }) => command.includes('npm test'))
+    expect(sandbox.ran.indexOf(test!)).toBeGreaterThan(sandbox.ran.indexOf(download!))
+    expect(attachesGithubCredential(test!.egress)).toBe(false)
+  })
+
   it('stops a sandbox that cannot take the credential off, before it clones, and says so', async () => {
     const { deps, sandbox, repository } = world()
     const create = sandbox.create.bind(sandbox)
@@ -482,5 +513,38 @@ describe('proveChecks', () => {
 
     expect(cloned(sandbox)).toMatch(/checkout[^\n]*trunk/)
     expect(cloned(sandbox)).not.toContain('workspace')
+  })
+})
+
+describe('mergeProven', () => {
+  const INSTALL = { name: 'install', command: 'npm ci' }
+  const installed = proven({ ...INSTALL })
+
+  it('keeps the saved checks a proof of only the unproven ones did not run', () => {
+    const merged = mergeProven([INSTALL, TEST], [installed], [proven()])
+
+    expect(merged.checks).toEqual([INSTALL, TEST])
+    expect(merged.checksProven).toEqual([installed, proven()])
+  })
+
+  it('replaces a saved check of the same name in place and appends one not saved yet', () => {
+    const changed = proven({ name: 'test', command: 'npm run test:unit' })
+    const merged = mergeProven([TEST, LINT], [], [changed, installed])
+
+    expect(merged.checks).toEqual([{ name: 'test', command: 'npm run test:unit' }, LINT, INSTALL])
+    expect(merged.checksProven).toEqual([changed, installed])
+  })
+
+  it('keeps a saved check that failed, still unproven, and drops a proof of a command no longer saved', () => {
+    const stale = proven({ ...LINT, command: 'eslint .' })
+    const merged = mergeProven([INSTALL, LINT, TEST], [stale], [installed])
+
+    expect(merged.checks).toEqual([INSTALL, LINT, TEST])
+    expect(merged.checksProven).toEqual([installed])
+    expect(unprovenChecks(merged.checks, merged.checksProven)).toEqual(['lint', 'test'])
+  })
+
+  it('saves only what passed when nothing was saved', () => {
+    expect(mergeProven(null, [], [proven()])).toEqual({ checks: [TEST], checksProven: [proven()] })
   })
 })

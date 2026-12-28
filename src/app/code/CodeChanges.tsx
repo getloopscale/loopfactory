@@ -1,4 +1,4 @@
-import { Button, Textarea } from '@getloopscale/ui'
+import { Button, Input, Textarea } from '@getloopscale/ui'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { useMemo, useState } from 'react'
 
@@ -225,11 +225,11 @@ export function PullRequestForm({
         <>
           <label className="block text-sm">
             <span>{titleLabel}</span>
-            <input
+            <Input
               aria-label={titleLabel}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              className="mt-1 h-9 w-full rounded-lg border border-border bg-card px-2 text-sm text-foreground"
+              className="mt-1"
             />
           </label>
           <Assist

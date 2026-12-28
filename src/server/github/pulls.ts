@@ -267,6 +267,12 @@ export type RepositorySettings = {
   allowMergeCommit: boolean | undefined
 }
 
+/**
+ * A merge queue a branch's rulesets put in front of it: GitHub merges a pull request there only through the
+ * queue, with the queue's own method, and refuses auto-merge and a direct merge.
+ */
+export type MergeQueue = { mergeMethod: string }
+
 export type GithubApi = {
   /** The settings of the repository the factory depends on. */
   repositorySettings(repo: string, token: string): Promise<RepositorySettings>
@@ -362,7 +368,17 @@ export type GithubApi = {
    * its rulesets, each named once. Empty when it requires none.
    */
   requiredChecks(repo: string, token: string, branch: string): Promise<string[]>
+  /**
+   * The merge queue the rulesets of `branch` require, or undefined when they require none. Only rulesets are
+   * read: GitHub configures a merge queue through a ruleset.
+   */
+  mergeQueue(repo: string, token: string, branch: string): Promise<MergeQueue | undefined>
   readPullRequest(repo: string, token: string, number: number): Promise<PullRequestDetail>
+  /**
+   * Whether the pull request is in its base's merge queue (GraphQL `isInMergeQueue`). A push to its branch takes
+   * it out of the queue, throwing away its place and the merge group's checks. Throws when GitHub does not say.
+   */
+  pullRequestInMergeQueue(repo: string, token: string, number: number): Promise<boolean>
   /**
    * Posts one review on a pull request, pinned to the commit `sha` it read, and returns its id. The event is
    * always `COMMENT`: the factory never approves in GitHub's sense and never blocks a merge by requesting changes.
@@ -468,10 +484,14 @@ export type GithubApi = {
  * name it, with ` (#<number>)` after it and no body.
  */
 export type PullRequestMerge =
-  { readonly method: 'merge' } | { readonly method: 'squash'; readonly title: string }
+  | { readonly method: 'merge' }
+  | { readonly method: 'squash'; readonly title: string }
+  /** Each commit lands on the base with its own author, as a repository that keeps the merge wants (#1611). */
+  | { readonly method: 'rebase' }
 
 function mergeFields(number: number, merge: PullRequestMerge): Record<string, string> {
   if (merge.method === 'merge') return { merge_method: 'merge' }
+  if (merge.method === 'rebase') return { merge_method: 'rebase' }
   return { merge_method: 'squash', commit_title: `${merge.title} (#${number})`, commit_message: '' }
 }
 
@@ -1330,6 +1350,17 @@ export function createGithubApi(
       ]
     },
 
+    async mergeQueue(repo, token, branch) {
+      const path = branch.split('/').map(encodeURIComponent).join('/')
+      const rules = await call(repo, token, `/rules/branches/${path}`)
+      if (rules.status === 404) return undefined
+      const list = (await (
+        await ensure(rules, `reading the rules of the branch ${branch} of ${repo}`, [200])
+      ).json()) as { type: string; parameters?: { merge_method?: string } }[]
+      const queue = list.find((rule) => rule.type === 'merge_queue')
+      return queue ? { mergeMethod: queue.parameters?.merge_method ?? 'MERGE' } : undefined
+    },
+
     async readPullRequest(repo, token, number) {
       const pr = (await (
         await ensure(
@@ -1374,6 +1405,23 @@ export function createGithubApi(
             }
           : {}),
       }
+    },
+
+    // GraphQL only: the REST API does not say whether a pull request is in a merge queue.
+    async pullRequestInMergeQueue(repo, token, number) {
+      const answer = await onPullRequest<{ node?: { isInMergeQueue?: boolean } | null }>(
+        repo,
+        token,
+        number,
+        'query($id: ID!) { node(id: $id) { ... on PullRequest { isInMergeQueue } } }',
+      )
+      const queued = answer.data?.node?.isInMergeQueue
+      if (answer.why || typeof queued !== 'boolean') {
+        throw new Error(
+          `GitHub did not say whether ${repo}#${number} is in the merge queue: ${answer.why ?? 'no answer'}`,
+        )
+      }
+      return queued
     },
 
     async enableAutoMerge(repo, token, number, sha) {

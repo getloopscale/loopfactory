@@ -1,0 +1,440 @@
+import { eq } from 'drizzle-orm'
+import { migrate } from 'drizzle-orm/node-postgres/migrator'
+import { getStorageManager } from 'loopzero/server/storage'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getDb, getPool, readDatabaseUrl } from '../db'
+import { storageFromUrl } from '../db/config'
+import { ingress, stageEvent, task } from '../db/schema'
+import * as identity from '../factory/build-identity'
+import { jobBackend } from '../factory/job-backend'
+import { evaluateChange, queueEvaluation } from './evaluate-change'
+import type { TrialReceipt } from './check-receipt'
+
+beforeAll(async () => {
+  getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
+  await migrate(getDb(), { migrationsFolder: 'drizzle' })
+  await jobBackend().migrate()
+})
+beforeEach(async () => {
+  await getPool().query('truncate loopzero_jobs,stage_event,task,ingress restart identity cascade')
+})
+afterAll(() => getStorageManager().dispose())
+
+const sha = 'a'.repeat(40)
+const trusted = 'b'.repeat(40)
+const pull = () => ({
+  url: 'https://github.com/o/r/pull/1',
+  number: 1,
+  state: 'open' as const,
+  merged: false,
+  baseRef: 'work',
+  headSha: sha,
+  draft: true,
+  autoMerge: false,
+  mergeableState: 'clean',
+})
+let live = pull()
+const quick = { id: 'trusted', quick: true }
+const baseline = { commit: 'baseline', results: [{ id: quick.id, passed: true }] }
+const labels: string[] = []
+const github = {
+  token: async () => 'host',
+  issue: vi.fn(async () => ({ labels: [...labels] })),
+  api: {
+    readPullRequest: vi.fn(async () => ({ ...live })),
+    disableAutoMerge: vi.fn(async () => {
+      live.autoMerge = false
+    }),
+    convertToDraft: vi.fn(async () => {
+      live.draft = true
+    }),
+    branchHead: vi.fn(async () => trusted),
+    readFile: vi.fn(async (_repo: string, _token: string, path: string, _ref: string) =>
+      JSON.stringify(path === 'evals/cases.json' ? [quick, { id: 'slow' }] : baseline),
+    ),
+  },
+}
+beforeEach(() => {
+  vi.clearAllMocks()
+  vi.spyOn(identity, 'buildCommit').mockReturnValue(trusted)
+  live = pull()
+  labels.length = 0
+})
+const signal = new AbortController().signal
+const draft = {
+  sha,
+  integration: 'work',
+  reason: 'held',
+  cause: 'agent_configuration' as const,
+  pullRequestUrl: 'https://github.com/o/r/pull/1',
+}
+async function queue(issueNumber = 1, held: typeof draft & { merge?: unknown } = draft) {
+  const db = getDb()
+  const [source] = await db
+    .insert(ingress)
+    .values({
+      deliveryId: String(issueNumber),
+      event: 'issues',
+      payload: {},
+      outcome: 'task_created',
+      code: 'issue_labeled',
+      reason: 'test',
+    })
+    .returning()
+  const [row] = await db
+    .insert(task)
+    .values({
+      ingressId: source.id,
+      repository: 'o/r',
+      issueNumber,
+      issueTitle: 'Held',
+      stage: 'review',
+      headSha: sha,
+    })
+    .returning()
+  return queueEvaluation(row.id, held as typeof draft, 'Review the draft')
+}
+
+it('keeps the second held task queued until the first evaluation finishes', async () => {
+  const first = await queue()
+  const second = await queue(2)
+  const backend = jobBackend()
+  const [lease] = await backend.dequeue({})
+  expect(lease.input).toEqual(first)
+  expect(await backend.dequeue({})).toEqual([])
+  await backend.ack(lease.jobId)
+  expect((await backend.dequeue({}))[0].input).toEqual(second)
+})
+
+function comparisonReceipt(status: 'pass' | 'failure' | 'incomplete'): TrialReceipt {
+  const summary = {
+    cases: 1,
+    passed: status === 'pass' ? 1 : 0,
+    passRate: 0,
+    meanCostUsd: 0,
+    meanDurationMs: 0,
+  }
+  return {
+    mode: 'trial',
+    fingerprint: 'fp',
+    commit: sha,
+    trustedCommit: trusted,
+    completedAt: 'now',
+    baselineCommit: 'baseline',
+    // A pass is what the host's comparison counts as one; no verdict of today's judge attests it.
+    results:
+      status === 'pass'
+        ? []
+        : [{ id: quick.id, verdict: { status: 'failed', reason: 'judged', failedTestIds: ['t'] } }],
+    comparison: {
+      ok: status === 'pass',
+      now: summary,
+      before: summary,
+      regressions: [],
+      improvements: [],
+      costNotes: [],
+      unmeasured: status === 'incomplete' ? ['case'] : [],
+      reasons: [],
+      pValue: 1,
+    },
+  }
+}
+
+it.each(['pass', 'failure', 'incomplete'] as const)(
+  'hands over a %s comparison once without integration',
+  async (status) => {
+    const input = await queue()
+    const receipt = comparisonReceipt(status)
+    const run = vi.fn(async () => receipt)
+    const db = getDb()
+    const notice = await evaluateChange(db, input, signal, false, github, run)
+    expect(notice?.comment).toContain('Trial evaluation')
+    expect(await evaluateChange(db, input, signal, false, github, run)).toBeUndefined()
+    expect(run).toHaveBeenCalledOnce()
+    const [row] = await db.select().from(task)
+    expect(row).toMatchObject({
+      stage: 'handoff',
+      mergedSha: null,
+      pullRequestUrl: draft.pullRequestUrl,
+    })
+    const [event] = await db.select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
+    expect(event.detail).toMatchObject({ cause: 'agent_configuration', sha, evaluation: receipt })
+  },
+)
+
+it('settles an expired lease without paying for another run', async () => {
+  const input = await queue()
+  const run = vi.fn()
+  const notice = await evaluateChange(getDb(), input, signal, true, github, run)
+  expect(run).not.toHaveBeenCalled()
+  expect(notice?.comment).toContain('interrupted')
+})
+
+it('ignores a superseded approval of the same SHA and cancellation during evaluation', async () => {
+  const input = await queue()
+  const next = await queueEvaluation(input.taskId, draft, 'new')
+  const db = getDb()
+  const run = vi.fn(async () => {
+    await db.update(task).set({ stage: 'cancelled' }).where(eq(task.id, input.taskId))
+    return { error: 'stopped' }
+  })
+  expect(await evaluateChange(db, input, signal, false, github, run)).toBeUndefined()
+  expect(run).not.toHaveBeenCalled()
+  expect(await evaluateChange(db, next, signal, false, github, run)).toBeUndefined()
+  expect(run).toHaveBeenCalledOnce()
+  expect((await db.select().from(task))[0].stage).toBe('cancelled')
+})
+
+it('takes only quick cases and the baseline from the verified integration revision, independent of local files', async () => {
+  const input = await queue()
+  const run = vi.fn(async () => ({ error: 'test' }))
+  await evaluateChange(getDb(), input, signal, false, github, run)
+  expect(github.api.branchHead).toHaveBeenCalledWith('o/r', 'host', 'work')
+  for (const path of ['evals/cases.json', 'evals/baseline.json'])
+    expect(github.api.readFile).toHaveBeenCalledWith('o/r', 'host', path, trusted)
+  expect(run).toHaveBeenCalledWith(
+    'o/r',
+    input,
+    signal,
+    { trustedCommit: trusted, quick: [quick], baseline },
+    expect.any(Function),
+  )
+})
+
+it.each([null, 'c'.repeat(40)])(
+  'refuses an unknown or different worker revision %s before spending',
+  async (commit) => {
+    vi.spyOn(identity, 'buildCommit').mockReturnValue(commit)
+    const run = vi.fn(async () => ({ error: 'wrong revision' }))
+    const notice = await evaluateChange(getDb(), await queue(), signal, false, github, run)
+    expect(run).not.toHaveBeenCalled()
+    expect(notice?.comment).toContain('unavailable')
+  },
+)
+
+it.each(['queued', 'running'])(
+  'discards a comparison for a pull that moved while %s',
+  async (when) => {
+    const input = await queue()
+    if (when === 'queued') live.headSha = 'd'.repeat(40)
+    const run = vi.fn(async () => {
+      live.headSha = 'd'.repeat(40)
+      return comparisonReceipt('pass')
+    })
+    const notice = await evaluateChange(getDb(), input, signal, false, github, run)
+    expect(run).toHaveBeenCalledTimes(when === 'queued' ? 0 : 1)
+    expect(notice?.comment).toContain('changed')
+    const [event] = await getDb().select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
+    expect(event.detail).toMatchObject({
+      cause: 'agent_configuration',
+      evaluation: { error: expect.stringContaining('changed') },
+    })
+    expect(event.detail).not.toHaveProperty('evaluation.comparison')
+    expect(notice?.comment).not.toContain('Trial evaluation')
+  },
+)
+
+it('restores draft protection before spending and before handing over', async () => {
+  const unhold = () => {
+    live.autoMerge = true
+    live.draft = false
+  }
+  unhold()
+  const run = vi.fn(async () => {
+    expect(live).toMatchObject({ draft: true, autoMerge: false })
+    unhold()
+    return { error: 'test' }
+  })
+  await evaluateChange(getDb(), await queue(), signal, false, github, run)
+  expect(github.api.disableAutoMerge).toHaveBeenCalledTimes(2)
+  expect(github.api.convertToDraft).toHaveBeenCalledTimes(2)
+  expect(live).toMatchObject({ draft: true, autoMerge: false })
+})
+
+it('claims an approval once across simultaneous deliveries', async () => {
+  const input = await queue()
+  const duplicate = vi.fn(async () => ({ error: 'duplicate' }))
+  let second: Awaited<ReturnType<typeof evaluateChange>>
+  const run = vi.fn(async () => {
+    second = await evaluateChange(getDb(), input, signal, false, github, duplicate)
+    return { error: 'test' }
+  })
+  const first = await evaluateChange(getDb(), input, signal, false, github, run)
+  expect(first).toBeDefined()
+  expect(second).toBeUndefined()
+  expect(run).toHaveBeenCalledOnce()
+  expect(duplicate).not.toHaveBeenCalled()
+})
+
+it('does not spend if the task is cancelled while validating the draft', async () => {
+  const input = await queue()
+  github.api.readPullRequest.mockImplementationOnce(async () => {
+    await getDb().update(task).set({ stage: 'cancelled' })
+    return live
+  })
+  const run = vi.fn(async () => ({ error: 'test' }))
+  expect(await evaluateChange(getDb(), input, signal, false, github, run)).toBeUndefined()
+  expect(run).not.toHaveBeenCalled()
+})
+
+it('does not announce a handover if GitHub never restores draft protection', async () => {
+  const input = await queue()
+  github.api.convertToDraft.mockImplementationOnce(async () => {})
+  const run = vi.fn(async () => {
+    live.draft = false
+    return { error: 'test' }
+  })
+  expect(await evaluateChange(getDb(), input, signal, false, github, run)).toBeUndefined()
+  expect((await getDb().select().from(task))[0].stage).toBe('failed')
+})
+
+it('refuses a quick selection missing from the pinned baseline', async () => {
+  github.api.readFile
+    .mockResolvedValueOnce(JSON.stringify([quick]))
+    .mockResolvedValueOnce(JSON.stringify({ ...baseline, results: [] }))
+  const run = vi.fn(async () => ({ error: 'test' }))
+  const notice = await evaluateChange(getDb(), await queue(), signal, false, github, run)
+  expect(run).not.toHaveBeenCalled()
+  expect(notice?.comment).toContain('unavailable')
+})
+
+const merge = {
+  branch: 'factory/1',
+  sha,
+  attempts: 1,
+  costUsd: 1,
+  agentSummary: 'done',
+  reviewer: 'claude',
+  title: 'Held',
+  issueTitle: 'Held',
+  pullRequestBody: 'body',
+}
+const jobs = async (name: string) =>
+  (await getPool().query('select input from loopzero_jobs where name = $1', [name])).rows
+
+describe('in auto (#1482)', () => {
+  beforeEach(() => {
+    vi.stubEnv('FACTORY_EVALUATION_MODE', 'auto')
+  })
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it('integrates a passing evaluation in auto through merge-task', async () => {
+    const input = await queue(1, { ...draft, merge })
+    const receipt = comparisonReceipt('pass')
+    receipt.comparison.costNotes = ['cost could not be compared for trusted']
+    const db = getDb()
+    const notice = await evaluateChange(db, input, signal, false, github, async () => receipt)
+    expect(notice).toEqual({
+      repository: 'o/r',
+      issueNumber: 1,
+      comment: expect.stringContaining('cost could not be compared for trusted'),
+    })
+    expect(notice?.comment).toContain('measured 1 cases with 1 passing')
+    const [row] = await db.select().from(task)
+    expect(row.stage).toBe('merge')
+    const [event] = await db.select().from(stageEvent).where(eq(stageEvent.stage, 'merge'))
+    expect(event.detail).toMatchObject({ ...merge, sha, evaluation: receipt })
+    expect(await db.select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))).toEqual([])
+    expect(await jobs('merge-task')).toEqual([{ input: { taskId: row.id, sha } }])
+  })
+
+  it('hands over a passing evaluation in trial with the comparison', async () => {
+    vi.stubEnv('FACTORY_EVALUATION_MODE', 'trial')
+    const input = await queue(1, { ...draft, merge })
+    const receipt = comparisonReceipt('pass')
+    const notice = await evaluateChange(getDb(), input, signal, false, github, async () => receipt)
+    expect(notice?.comment).toContain('Trial evaluation')
+    expect((await getDb().select().from(task))[0].stage).toBe('handoff')
+    const [event] = await getDb().select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
+    expect(event.detail).toMatchObject({ evaluation: receipt })
+    expect(await jobs('merge-task')).toEqual([])
+  })
+
+  it('hands over a refused comparison in auto with it in the detail', async () => {
+    const input = await queue(1, { ...draft, merge })
+    const receipt = comparisonReceipt('failure')
+    receipt.comparison.reasons = ['the pass rate fell from 100% to 0%']
+    const notice = await evaluateChange(getDb(), input, signal, false, github, async () => receipt)
+    expect(notice?.comment).toContain('the pass rate fell')
+    expect((await getDb().select().from(task))[0].stage).toBe('handoff')
+    const [event] = await getDb().select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
+    expect(event.detail).toMatchObject({
+      cause: 'agent_configuration',
+      evaluation: { comparison: { ok: false } },
+    })
+    expect(await jobs('merge-task')).toEqual([])
+  })
+
+  it('hands over an evaluation in auto whose every case failed, though the comparison refuses nothing', async () => {
+    const input = await queue(1, { ...draft, merge })
+    const receipt = comparisonReceipt('failure')
+    receipt.comparison.ok = true
+    const notice = await evaluateChange(getDb(), input, signal, false, github, async () => receipt)
+    expect(notice?.comment).toContain('measured 1 cases with 0 passing')
+    expect((await getDb().select().from(task))[0].stage).toBe('handoff')
+    expect(await jobs('merge-task')).toEqual([])
+  })
+
+  it('hands over an evaluation in auto that leaves out a case judged unverified', async () => {
+    const input = await queue(1, { ...draft, merge })
+    const receipt = comparisonReceipt('pass')
+    receipt.results.push({
+      id: 'other',
+      verdict: { status: 'unverified', reason: 'Could not apply the delivery' },
+    })
+    const notice = await evaluateChange(getDb(), input, signal, false, github, async () => receipt)
+    expect(notice?.issueNumber).toBe(1)
+    expect((await getDb().select().from(task))[0].stage).toBe('handoff')
+    expect(await jobs('merge-task')).toEqual([])
+  })
+
+  it('hands over a passing evaluation in auto once the issue asks for approval', async () => {
+    const input = await queue(1, { ...draft, merge })
+    const run = vi.fn(async () => {
+      labels.push('needs-approval')
+      return comparisonReceipt('pass')
+    })
+    const notice = await evaluateChange(getDb(), input, signal, false, github, run)
+    expect(notice?.comment).toContain('owner approval')
+    expect((await getDb().select().from(task))[0].stage).toBe('handoff')
+    expect(await jobs('merge-task')).toEqual([])
+  })
+
+  it('hands over a passing receipt for another commit in auto', async () => {
+    const input = await queue(1, { ...draft, merge })
+    const receipt = { ...comparisonReceipt('pass'), commit: 'f'.repeat(40) }
+    await evaluateChange(getDb(), input, signal, false, github, async () => receipt)
+    expect((await getDb().select().from(task))[0].stage).toBe('handoff')
+    expect(await jobs('merge-task')).toEqual([])
+  })
+
+  it('queues a stale evaluation again when the integration head moved', async () => {
+    const input = await queue(1, { ...draft, merge })
+    const run = vi.fn(async () => {
+      github.api.branchHead.mockResolvedValue('e'.repeat(40))
+      return comparisonReceipt('pass')
+    })
+    try {
+      expect(await evaluateChange(getDb(), input, signal, false, github, run)).toBeUndefined()
+    } finally {
+      github.api.branchHead.mockResolvedValue(trusted)
+    }
+    const [row] = await getDb().select().from(task)
+    expect(row.stage).toBe('pr')
+    expect(await getDb().select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))).toEqual(
+      [],
+    )
+    expect(await jobs('merge-task')).toEqual([])
+    const queued = await jobs('evaluate-change')
+    expect(queued).toHaveLength(2)
+    expect(queued.map((j) => j.input.eventId)).toContain(input.eventId)
+    const [again] = queued.filter((j) => j.input.eventId !== input.eventId)
+    expect(again.input).toMatchObject({ taskId: row.id, sha })
+    const { rows } = await getPool().query(
+      "select concurrency_key from loopzero_jobs where name = 'evaluate-change'",
+    )
+    expect(rows.map((r) => r.concurrency_key)).toEqual(['held-configuration', 'held-configuration'])
+  })
+})

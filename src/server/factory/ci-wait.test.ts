@@ -10,6 +10,7 @@ import {
   decideWaitingIntegration,
   fixedBaseNote,
   isFixedBaseNote,
+  pushesToBranch,
   readRequired,
   requiredState,
 } from './ci-wait'
@@ -574,5 +575,51 @@ describe('requiredState', () => {
   it('is not held by a check the branch does not require that still runs', () => {
     const reports = [report('CI', 'success'), report('Lint', 'success'), report('Docs', 'pending')]
     expect(requiredState({ required, reports }).state).toBe('green')
+  })
+})
+
+describe('a pull request the repository merges itself (#1550)', () => {
+  const ready: PullRequestDetail = { ...open, autoMerge: false }
+  const own = (over: Partial<Parameters<typeof decideWaitingIntegration>[0]> = {}) =>
+    decide({ pull: ready, pullRequestOnly: true, ...over })
+
+  it('waits with no auto-merge on, where a pull request the factory merges goes to a person', () => {
+    expect(decide({ pull: ready })).toMatchObject({ kind: 'person' })
+    expect(own()).toEqual({ kind: 'wait' })
+    expect(own({ reports: [report('CI', 'success'), report('Lint', 'success')] })).toEqual({
+      kind: 'wait',
+    })
+  })
+
+  it('still sends the work back when a required check fails on it', () => {
+    expect(
+      own({ reports: [report('CI', 'failure', 'boom'), report('Lint', 'success')] }),
+    ).toMatchObject({ kind: 'send_back', failed: ['CI'] })
+  })
+
+  it('finishes from the merge someone else made of the verified commit', () => {
+    expect(
+      own({ pull: { ...ready, state: 'closed', merged: true, mergeCommitSha: 'rebased1' } }),
+    ).toEqual({ kind: 'finish', mergedSha: 'rebased1' })
+  })
+
+  it('is never integrated by the factory, even after a hold', () => {
+    expect(own({ held: 'released' })).toEqual({ kind: 'wait' })
+    expect(own({ held: 'holding' })).toEqual({ kind: 'wait' })
+  })
+})
+
+describe('pushesToBranch', () => {
+  it('is true for the steps that queue a run pushing to the pull request (#1625)', () => {
+    expect(pushesToBranch({ kind: 'send_back', failed: ['CI'], reports: [] })).toBe(true)
+    expect(pushesToBranch({ kind: 'merge_base', checks: ['CI'] })).toBe(true)
+    expect(pushesToBranch({ kind: 'send_back_conflict', reason: 'conflicts' })).toBe(true)
+  })
+
+  it('is false for the steps that push nothing to an open pull request', () => {
+    expect(pushesToBranch({ kind: 'wait' })).toBe(false)
+    expect(pushesToBranch({ kind: 'finish', mergedSha: 'm' })).toBe(false)
+    expect(pushesToBranch({ kind: 'start_over', reason: 'closed' })).toBe(false)
+    expect(pushesToBranch({ kind: 'needs_base' })).toBe(false)
   })
 })

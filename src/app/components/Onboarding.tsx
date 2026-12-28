@@ -1,6 +1,6 @@
 import { Alert, Badge, Button, Input, Stepper, type StepperStepData } from '@getloopscale/ui'
 import {
-  CircleAlert,
+  TriangleAlert,
   CircleCheck,
   FolderGit2,
   Lock,
@@ -59,7 +59,7 @@ function Pending({ item }: { item: SetupItem }) {
   const style = 'text-foreground underline underline-offset-2'
   return (
     <Row
-      lead={<RowIcon icon={CircleAlert} tone="warning" />}
+      lead={<RowIcon icon={TriangleAlert} tone="warning" />}
       title={item.label}
       detail={item.detail}
       trail={
@@ -162,11 +162,11 @@ function Verify({
           <p className={`${TEXT} ${READABLE}`}>{t.onboarding.verify.late}</p>
           <Rows>
             <Row
-              lead={<RowIcon icon={CircleAlert} tone="warning" />}
+              lead={<RowIcon icon={TriangleAlert} tone="warning" />}
               title={t.onboarding.verify.secret}
             />
             <Row
-              lead={<RowIcon icon={CircleAlert} tone="warning" />}
+              lead={<RowIcon icon={TriangleAlert} tone="warning" />}
               title={t.onboarding.verify.events}
             />
             {checks.map((item) =>

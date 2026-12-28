@@ -319,6 +319,38 @@ async function lookFurther(
   return attemptDue(held) ? { ...held, labels: await readLabels(deps, held, token) } : held
 }
 
+/** Why the release train reads no release for an enabled repository. */
+export type ReleaseTrainSkip = {
+  repository: string
+  reason: 'delivery_pull_request' | 'release_mode_manual'
+}
+
+/**
+ * The enabled repositories `readReleaseFacts` leaves out, with the reason, so a pass can log that the train skipped
+ * them: one that keeps its own merge (#1550), and one whose release mode, or the default, is `manual`.
+ */
+export async function releaseTrainSkips(deps: {
+  db: Database
+  releaseMode: ReleaseMode
+}): Promise<ReleaseTrainSkip[]> {
+  const repos = await deps.db
+    .select({
+      fullName: repository.fullName,
+      releaseMode: repository.releaseMode,
+      delivery: repository.delivery,
+    })
+    .from(repository)
+    .where(eq(repository.enabled, true))
+    .orderBy(asc(repository.id))
+  return repos.flatMap((repo): ReleaseTrainSkip[] => {
+    if (repo.delivery !== 'integrate')
+      return [{ repository: repo.fullName, reason: 'delivery_pull_request' }]
+    if ((repo.releaseMode ?? deps.releaseMode) === 'manual')
+      return [{ repository: repo.fullName, reason: 'release_mode_manual' }]
+    return []
+  })
+}
+
 /** The release facts of every enabled repository whose release mode is not `manual`. */
 export async function readReleaseFacts(deps: ReleaseFactsDeps): Promise<RepositoryReleaseFacts[]> {
   const repos = await deps.db
@@ -328,7 +360,8 @@ export async function readReleaseFacts(deps: ReleaseFactsDeps): Promise<Reposito
       releaseBranch: repository.releaseBranch,
     })
     .from(repository)
-    .where(eq(repository.enabled, true))
+    // A repository that keeps the merge gets no release from the train (#1550): the factory tags nothing there.
+    .where(and(eq(repository.enabled, true), eq(repository.delivery, 'integrate')))
     .orderBy(asc(repository.id))
   const out: RepositoryReleaseFacts[] = []
   for (const repo of repos) {

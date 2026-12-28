@@ -47,6 +47,17 @@ describe('vercelCredentials', () => {
 })
 
 describe('vercelSandboxProvider', () => {
+  it('refuses an image it cannot preinstall, without creating a sandbox', async () => {
+    const create = vi.spyOn(Sandbox, 'create')
+    for (const image of ['browser', 'go'] as const) {
+      await expect(
+        vercelSandboxProvider().create({ timeoutMs: 1, egress: [{ domain: 'github.com' }], image }),
+      ).rejects.toThrow(`no "${image}" image`)
+    }
+    expect(create).not.toHaveBeenCalled()
+    create.mockRestore()
+  })
+
   it('creates a sandbox that does not snapshot its disk when it stops', async () => {
     const create = vi
       .spyOn(Sandbox, 'create')

@@ -30,6 +30,7 @@ import {
   type LeadTime,
   type LeadTimeLimits,
 } from '../../shared/lead-time'
+import { failedChecksOf, failureExcerpt } from '../../shared/failed-checks'
 import { ofLatestVerification } from '../factory/artifacts'
 import { assistantProviderItem } from '../factory/doctor'
 import { openRouterFacts } from '../factory/openrouter-health'
@@ -43,7 +44,7 @@ import { FREE_BASE_RUNS, outcome } from '../factory/transitions'
 import { guideAvailability } from './guide-availability'
 import { openTerminalOf } from '../factory/terminal-lock'
 import { integrationBranch } from '../factory/branches'
-import { baseHoldOf } from '../factory/await-ci'
+import { baseHoldOf, deliveredAsPullRequest } from '../factory/await-ci'
 import { ciOf, readPullRequestCi } from '../factory/pull-request-ci'
 import { pendingSendBack } from '../factory/send-back'
 import { cardAgent, STEP_STAGES, type ReportedModels, type StepEvent } from './card-agent'
@@ -69,6 +70,7 @@ import {
   type MessageView,
   type TerminalView,
   type RunView,
+  type FailedCheckView,
   type InboxItem,
   type AssistProviderRefusal,
   type QueueAlert,
@@ -167,6 +169,10 @@ function nextRun(
 async function cards(db: Database, rows: TaskRow[]): Promise<TaskCard[]> {
   if (rows.length === 0) return []
   const ids = rows.map((r) => r.id)
+  // A verify event of the current run. The checks can run more than once in an attempt (an integration
+  // merge or a fix round checks again), so the attempts are the highest one those events name, as the
+  // timeline labels them (#1651); events from before the attempt was stored count one each.
+  const currentRunVerify = sql`${OUTER.stage} = 'verify' and ${OUTER.id} > coalesce((select max(i.id) from stage_event i where i.task_id = ${OUTER.taskId} and i.stage = 'intake' and (i.detail->>'kept') is distinct from 'true' and (i.detail->>'withdrawn') is distinct from 'true'), 0)`
   const activity = await db
     .select({
       taskId: stageEvent.taskId,
@@ -176,7 +182,7 @@ async function cards(db: Database, rows: TaskRow[]): Promise<TaskCard[]> {
       // Only the current run's: a retry starts again at attempt 1 with a new intake, so the checks of
       // the runs before it are not attempts of this one. An automatic retry that kept the work (`kept`) is the
       // same run again, so the checks before it still count.
-      verifies: sql<number>`count(*) filter (where ${OUTER.stage} = 'verify' and ${OUTER.id} > coalesce((select max(i.id) from stage_event i where i.task_id = ${OUTER.taskId} and i.stage = 'intake' and (i.detail->>'kept') is distinct from 'true' and (i.detail->>'withdrawn') is distinct from 'true'), 0))`,
+      verifies: sql<number>`coalesce(max(case when ${OUTER.detail}->>'attempt' ~ '^[0-9]+$' then (${OUTER.detail}->>'attempt')::int end) filter (where ${currentRunVerify}), count(*) filter (where ${currentRunVerify}))`,
       automatic: automaticRunsSincePerson(),
     })
     .from(stageEvent)
@@ -209,7 +215,7 @@ async function cards(db: Database, rows: TaskRow[]): Promise<TaskCard[]> {
     .orderBy(stageEvent.taskId, desc(stageEvent.id))
   const lastFailure = new Map(failures.map((f) => [f.taskId, f]))
   const byTask = new Map(activity.map((a) => [a.taskId, a]))
-  const holds = await baseHolds(db, rows)
+  const { holds, ownMerge } = await baseHolds(db, rows)
   const returns = await returnsFromDone(db, rows)
   const queues = await queueViews(
     db,
@@ -249,7 +255,9 @@ async function cards(db: Database, rows: TaskRow[]): Promise<TaskCard[]> {
       leadTime: leadTimeOfCard(r, seen?.delivered ?? null, now, limits),
       approved: r.headSha !== null && kinds.some((k) => k.sha === r.headSha),
       integrated: r.mergedSha !== null,
-      waitingForChecks: r.awaitingCiSha !== null,
+      // A repository that keeps the merge waits for it, not for CI to merge it (#1550).
+      waitingForChecks: r.awaitingCiSha !== null && !ownMerge.has(r.id),
+      waitingForMerge: ownMerge.has(r.id),
       ci: ciOf(ci.get(r.id), r),
       waitingOnBase: holds.get(r.id) ?? null,
       change: changes.get(r.id) ?? null,
@@ -468,11 +476,15 @@ async function returnsFromDone(db: Database, rows: TaskRow[]) {
   return back
 }
 
-/** The hold a red integration branch puts on each task that waits for its checks, on its latest `done` event. */
+/**
+ * The hold a red integration branch puts on each task that waits for its checks, on its latest `done` event, and the
+ * waiting tasks that event says were handed to a repository that keeps the merge (`ownMerge`, #1550).
+ */
 async function baseHolds(db: Database, rows: TaskRow[]) {
   const waiting = rows.filter((r) => r.stage === 'done' && r.awaitingCiSha !== null)
   const holds = new Map<number, NonNullable<TaskCard['waitingOnBase']>>()
-  if (waiting.length === 0) return holds
+  const ownMerge = new Set<number>()
+  if (waiting.length === 0) return { holds, ownMerge }
   const events = await db
     .selectDistinctOn([stageEvent.taskId], { taskId: stageEvent.taskId, detail: stageEvent.detail })
     .from(stageEvent)
@@ -492,6 +504,7 @@ async function baseHolds(db: Database, rows: TaskRow[]) {
     .where(inArray(repository.fullName, [...new Set(waiting.map((r) => r.repository))]))
   const detail = new Map(events.map((e) => [e.taskId, e.detail]))
   for (const r of waiting) {
+    if (deliveredAsPullRequest(detail.get(r.id))) ownMerge.add(r.id)
     const hold = baseHoldOf(detail.get(r.id), r.awaitingCiSha)
     if (!hold) continue
     const config = configs.find((c) => c.fullName === r.repository)
@@ -501,7 +514,7 @@ async function baseHolds(db: Database, rows: TaskRow[]) {
       since: hold.since,
     })
   }
-  return holds
+  return { holds, ownMerge }
 }
 
 /** The latest release of a task that waits for checks or was refused, while the task is not released. */
@@ -890,6 +903,46 @@ export async function inboxQueueAlerts(db: Database): Promise<QueueAlert[]> {
   }))
 }
 
+/**
+ * The checks that failed in the latest verification of each task (#1593), read in one query for every task: the
+ * newest row of each check, from which `failedChecksOf` keeps the failing ones on the newest commit.
+ */
+async function failedChecksByTask(
+  db: Database,
+  taskIds: number[],
+): Promise<Map<number, FailedCheckView[]>> {
+  if (taskIds.length === 0) return new Map()
+  const rows = await db
+    .selectDistinctOn([evidence.taskId, evidence.name], {
+      id: evidence.id,
+      taskId: evidence.taskId,
+      name: evidence.name,
+      command: evidence.command,
+      sha: evidence.sha,
+      passed: evidence.passed,
+      exitCode: evidence.exitCode,
+      timedOut: evidence.timedOut,
+      output: evidence.output,
+    })
+    .from(evidence)
+    .where(inArray(evidence.taskId, taskIds))
+    .orderBy(evidence.taskId, evidence.name, desc(evidence.id))
+  const byTask = new Map<number, typeof rows>()
+  for (const row of rows) byTask.set(row.taskId, [...(byTask.get(row.taskId) ?? []), row])
+  const failed = new Map<number, FailedCheckView[]>()
+  for (const [taskId, checks] of byTask) {
+    const views = failedChecksOf(checks).map((c): FailedCheckView => ({
+      name: c.name,
+      command: c.command,
+      exitCode: c.exitCode,
+      timedOut: c.timedOut,
+      excerpt: failureExcerpt(c.output),
+    }))
+    if (views.length > 0) failed.set(taskId, views)
+  }
+  return failed
+}
+
 export async function inbox(db: Database): Promise<InboxItem[]> {
   const rows = await db
     .select()
@@ -909,7 +962,13 @@ export async function inbox(db: Database): Promise<InboxItem[]> {
     db,
     all.map((c) => c.id),
   )
+  const failedChecks = await failedChecksByTask(
+    db,
+    all.filter((c) => c.stage !== 'done').map((c) => c.id),
+  )
   for (const card of all) {
+    const failed = failedChecks.get(card.id)
+    const checks = failed ? { failedChecks: failed } : {}
     const last = lastEvents.get(card.id)
     const detail = (last?.detail ?? {}) as Record<string, unknown>
     const at = last ? iso(last.at) : card.updatedAt
@@ -923,6 +982,7 @@ export async function inbox(db: Database): Promise<InboxItem[]> {
         summary: oneLine(String(detail.question ?? 'A question')),
         coordinatorReason: null,
         at,
+        ...checks,
       })
     } else if (card.stage === 'handoff') {
       items.push({
@@ -931,6 +991,7 @@ export async function inbox(db: Database): Promise<InboxItem[]> {
         summary: oneLine(String(detail.reason ?? 'Needs a person')),
         coordinatorReason,
         at,
+        ...checks,
       })
     } else if (card.stage === 'failed') {
       const quota = detail.quota === true
@@ -941,6 +1002,7 @@ export async function inbox(db: Database): Promise<InboxItem[]> {
         summary: quota ? `Out of quota. ${error}` : error,
         coordinatorReason,
         at,
+        ...checks,
       })
     } else if (card.stage === 'done' && !card.approved && !card.resolved && !card.integrated) {
       items.push({

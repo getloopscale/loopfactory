@@ -15,6 +15,7 @@ export const DOCTOR_SAY_CODES = [
   'branches_missing',
   'label_missing',
   'auto_merge_off',
+  'merge_queue',
   'ci_silent',
   'checks_alone',
   'tag_no_version',
@@ -35,6 +36,7 @@ export const DOCTOR_SAY_CODES = [
   'agent_guide_missing',
   'lockfile_missing',
   'test_entry_missing',
+  'go_image_needed',
   'ok_issues',
   'ok_app_access',
   'ok_app_events',
@@ -42,6 +44,7 @@ export const DOCTOR_SAY_CODES = [
   'ok_label',
   'ok_auto_merge_free',
   'ok_auto_merge_allowed',
+  'ok_merge_queue_none',
   'ok_ci_free',
   'ok_ci_reported',
   'ok_checks_parity',
@@ -58,6 +61,7 @@ export const DOCTOR_SAY_CODES = [
   'ok_lockfile',
   'ok_test_entry',
   'ok_not_applicable',
+  'ok_go_module',
 ] as const
 
 /** Every thing the doctor tries to read; an item it could not read says which, so the panel can name it. */
@@ -77,6 +81,7 @@ export const DOCTOR_TRIED_CODES = [
   'token',
   'merge_settings',
   'security_pass',
+  'merge_queue',
   'proofs',
   'file',
 ] as const
@@ -104,6 +109,7 @@ export const DOCTOR_TRIED_EN: DoctorTriedSentences = {
   token: (v) => `minting a token for ${v.repo}`,
   merge_settings: (v) => `reading the merge settings of ${v.repo}`,
   security_pass: (v) => `reading the latest security pass of ${v.repo}`,
+  merge_queue: (v) => `reading the rulesets of ${v.branches} on ${v.repo}`,
   proofs: (v) => `reading the proofs of the checks of ${v.repo}`,
   file: (v) => `reading ${v.path} on ${v.ref} of ${v.repo}`,
 }
@@ -248,6 +254,12 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
     repair: (v) =>
       `Turn on ${settingsOff(v).join(' and ')} under Settings, General, Pull Requests.`,
   },
+  merge_queue: {
+    cause: (v) =>
+      `${v.queued} merges through a merge queue, and the factory does not enqueue pull requests: it never turns on auto-merge or merges there itself, so it refuses to integrate or promote into it, with the reason, and leaves the pull request open.`,
+    repair: (v) =>
+      `Merge the factory's pull requests into ${v.branches} through the queue yourself, or remove the merge queue from the ruleset of ${v.branches}.`,
+  },
   ci_silent: {
     cause: (v) =>
       `${v.integration} requires ${v.silent}, which reported on none of its ${v.commits} most recent commits and pull requests: a workflow is disabled, or nothing triggers it.`,
@@ -295,7 +307,7 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
       `This repository uses the ${v.image} sandbox image, and the ${v.provider} account has no template for it, so a run cannot start.`,
     repair: (v) =>
       v.provider === 'e2b'
-        ? 'Build the template: pnpm e2b:template --browser. Or choose the default image on the page of the repository.'
+        ? `Build the template: pnpm e2b:template --${v.image}. Or choose the default image on the page of the repository.`
         : 'Choose the default image on the page of the repository, or build the image on the sandbox provider.',
   },
   ...openRouterSentences({
@@ -357,6 +369,11 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
     repair: () =>
       'Add a "test" script to package.json, or save the checks in the panel or in .factory/setup.json.',
   },
+  go_image_needed: {
+    cause: (v) =>
+      `${v.file} on ${v.ref} makes ${v.repo} a Go repository, and its sandbox image is ${v.image}, which has no Go toolchain, so its tests and linters cannot run.`,
+    repair: () => 'Choose the Go image on the page of the repository.',
+  },
   ok_issues: { cause: () => 'Issues are on.', repair: () => '' },
   ok_app_access: {
     cause: (v) => `The GitHub App reaches ${v.repo} with every permission it needs.`,
@@ -380,6 +397,11 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
   ok_auto_merge_allowed: {
     cause: (v) =>
       `${v.integration} requires status checks, and ${v.repo} allows auto-merge and merge commits.`,
+    repair: () => '',
+  },
+  ok_merge_queue_none: {
+    cause: (v) =>
+      `Neither ${v.integration} nor ${v.preRelease} merges through a merge queue, so the factory merges into them as configured.`,
     repair: () => '',
   },
   ok_ci_free: {
@@ -442,8 +464,12 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
     repair: () => '',
   },
   ok_not_applicable: {
+    cause: (v) => `Does not apply: ${v.repo} has no package.json, go.work or go.mod on ${v.ref}.`,
+    repair: () => '',
+  },
+  ok_go_module: {
     cause: (v) =>
-      `Does not apply: ${v.repo} has no package.json on ${v.ref}, and the factory knows no other ecosystem's files yet.`,
+      `${v.file} on ${v.ref} makes ${v.repo} a Go repository: the Go sandbox image has Go, task and golangci-lint for it, and go.sum pins its modules, not a lockfile.`,
     repair: () => '',
   },
   ok_sandbox_slots: {

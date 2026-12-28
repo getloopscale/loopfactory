@@ -35,6 +35,24 @@ describe('reload', () => {
     expect(result.current.signedOut).toBe(true)
     expect(result.current.data).toEqual({ n: 1 })
   })
+
+  it('keeps the status of a failed read, and forgets it once a read succeeds (#1603)', async () => {
+    const answers = [new Response('', { status: 404 }), new Response(JSON.stringify({ n: 2 }))]
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => answers.shift()!),
+    )
+    const { result } = renderHook(() =>
+      useResource<{ n: number }>('/z', { stream: false, everyMs: 600_000 }),
+    )
+    await waitFor(() => expect(result.current.status).toBe(404))
+    expect(result.current.error).toBe('404')
+
+    await act(() => result.current.reload())
+    expect(result.current.data).toEqual({ n: 2 })
+    expect(result.current.status).toBeUndefined()
+    expect(result.current.error).toBeUndefined()
+  })
 })
 
 describe('announceChange', () => {

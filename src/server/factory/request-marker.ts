@@ -22,7 +22,7 @@ export function refusedByGithub(error: unknown): boolean {
   return error instanceof Error && /^GitHub answered 4\d\d\b/.test(error.message)
 }
 
-export const requestMarker = (id: string) => `<!-- aifactory:request:${id} -->`
+export const requestMarker = (id: string) => `<!-- loopfactory:request:${id} -->`
 
 export function requestMarked(body: string, id: string) {
   const lines = body.trimEnd().split(/\r?\n/)
@@ -32,11 +32,13 @@ export function requestMarked(body: string, id: string) {
 /** Keep the factory's reconciliation marker last, even after the issue has entered a run. */
 export function appendToIssueBody(body: string, section: string) {
   const text = body.trimEnd()
-  const marker = /(?:^|\n)(<!-- aifactory:(?:request|live-review):[\w:-]+ -->)$/.exec(text)
+  const marker = /(?:^|\n)(<!-- loopfactory:(?:request|live-review):[\w:-]+ -->)$/.exec(text)
   const before = marker ? text.slice(0, marker.index).trimEnd() : text
   const updated = [before, section].filter(Boolean).join('\n\n')
   if (!marker) return updated
-  return updated + (marker[1].startsWith('<!-- aifactory:live-review:') ? '\n\n' : '\n') + marker[1]
+  return (
+    updated + (marker[1].startsWith('<!-- loopfactory:live-review:') ? '\n\n' : '\n') + marker[1]
+  )
 }
 
 export type Recovery = {

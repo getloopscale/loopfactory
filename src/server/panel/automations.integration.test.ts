@@ -241,34 +241,34 @@ describe('readAutomationFacts (#1099)', () => {
       coordinator_action: {
         table: 'coordinator_action',
         at,
-        summary: `send_back · checks_red · applied · task ${second}`,
+        summary: `send_back, checks_red, applied, task ${second}`,
         reason: 'newer',
       },
       scheduler_decision: {
         table: 'scheduler_decision',
         at,
-        summary: `order · auto · task ${second}`,
+        summary: `order, auto, task ${second}`,
       },
       improver_decision: {
         table: 'improver_decision',
         at,
-        summary: 'proposed · auto · o/new · missing_test',
+        summary: 'proposed, auto, o/new, missing_test',
         reason: 'newer',
       },
       knowledge_curation: {
         table: 'knowledge_curation',
         at,
-        summary: 'merge · auto · pending · o/new',
+        summary: 'merge, auto, pending, o/new',
       },
       release_check_round: {
         table: 'release_check_round',
         at,
-        summary: 'v2 · auto · passed · o/f',
+        summary: 'v2, auto, passed, o/f',
       },
       scorer_verdict: {
         table: 'scorer_verdict',
         at,
-        summary: 'efficiency · builder · efficient',
+        summary: 'efficiency, builder, efficient',
       },
     })
   })

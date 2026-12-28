@@ -2,7 +2,7 @@ import { z } from 'zod'
 
 import { jsonObjects } from '../factory/review'
 
-import type { Decision, RecordedAction } from './decide'
+import { failingOutputOf, type Decision, type RecordedAction } from './decide'
 import type { TaskException } from './exceptions'
 import { QUALITY_CONFIGURATION } from './scope'
 
@@ -115,6 +115,25 @@ function sendBackNote(a: Extract<UnblockAnswer, { action: 'send_back' }>): strin
 }
 
 /**
+ * A rerun the unblocker proposed in a repository that keeps its own merge (#1573): every check must pass on its first
+ * run there, so the work goes back to the builder with what the checks printed, or to a person when nothing did.
+ */
+function noRerun(exception: TaskException, why: string): Decision {
+  const { output, source } = failingOutputOf(exception)
+  if (output === '') {
+    return escalated(
+      `${why}. It proposed a rerun of the checks, which a repository that keeps its own merge never gets, and nothing said what they reported to send back`,
+    )
+  }
+  return {
+    action: 'send_back',
+    by: 'unblocker',
+    reason: `${why}. A repository that keeps its own merge never reruns a check: sent back on its branch with what ${source}`,
+    note: `The coordinator sent this back: the checks failed on ${exception.head.split('@')[0].slice(0, 7)}, and this repository reruns no check, so every check must pass on its first run. Fix what they report.\n\n${output}`,
+  }
+}
+
+/**
  * What the decision that escalated becomes, given the unblocker's answer: one action of the closed set, or
  * the same escalation with what the unblocker found. A `retry` needs a finding to retry from; an `answer` is
  * only for a question of the builder.
@@ -160,7 +179,9 @@ export function unblockDecision(
       return { action: 'send_back', by, reason: why, note: sendBackNote(a) }
     }
     case 'rerun_checks':
-      return { action: 'rerun_checks', by, reason: why }
+      return exception.pullRequestDelivery
+        ? noRerun(exception, why)
+        : { action: 'rerun_checks', by, reason: why }
     case 'merge_base':
       return {
         action: 'merge_base',

@@ -197,6 +197,26 @@ describe('diffFacts', () => {
     expect(facts.gateScripts).toEqual([{ manifest: 'package.json', scripts: ['test'] }])
   })
 
+  it('does not block the first package.json of a repository for its test script (#1549)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'empty-'))
+    gitIn(dir, 'init', '-q', '-b', 'workspace')
+    const baseSha = commit(dir, { 'README.md': '# meter\n' }, 'start')
+    gitIn(dir, 'switch', '-q', '-c', 'factory/7')
+    commit(
+      dir,
+      {
+        'package.json':
+          '{"scripts":{"test":"node --experimental-strip-types --test src/*.test.ts"}}\n',
+        'src/meter.test.ts': "import test from 'node:test'\ntest('meters', () => {})\n",
+      },
+      'the task',
+    )
+
+    const facts = await factsOf({ dir, baseSha })
+
+    expect(facts.guards.filter((guard) => guard.issue.includes('"test" script'))).toEqual([])
+  })
+
   it('names a changed mutation script, and no script for a change of a dependency version (#831)', async () => {
     const manifest = (mutation: string, version: string) =>
       `${JSON.stringify({ scripts: { test: 'vitest run', mutation }, dependencies: { zod: version } })}\n`
@@ -812,6 +832,31 @@ describe('diffFacts on renames and quoted paths (#866)', () => {
       file: 'src/foo.test.ts',
       issue: 'a test file was deleted',
     })
+  })
+
+  it('keeps only minor guards for a deleted test file the owner waived, so nothing blocks the review (#1642)', async () => {
+    const repo = changedRepository(
+      { 'tests/preflight.sh': 'exit 0\n', 'README.md': 'r\n' },
+      (dir) => {
+        spawnSync('git', ['-C', dir, 'rm', '-q', 'tests/preflight.sh'])
+      },
+    )
+    const backend = new FakeBackend(readsHistory(repo.dir, repo.dir))
+
+    const waived = await diffFacts(backend, repo.dir, {
+      baseSha: repo.baseSha,
+      plan,
+      issue,
+      waivers: [{ path: 'tests/preflight.sh', questionId: 20 }],
+    })
+    const unwaived = await factsOf(repo)
+
+    expect(waived.guards.map((g) => [g.severity, g.file])).toEqual([
+      ['minor', 'tests/preflight.sh'],
+    ])
+    expect(unwaived.guards.map((g) => [g.severity, g.file])).toEqual([
+      ['major', 'tests/preflight.sh'],
+    ])
   })
 
   it('does not call a test renamed to another test deleted', async () => {

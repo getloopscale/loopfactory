@@ -135,7 +135,7 @@ describe('board and list', () => {
   })
 
   it('goes back to the board when that is chosen again', async () => {
-    localStorage.setItem('aifactory.view', 'list')
+    localStorage.setItem('loopfactory.view', 'list')
     at('/engineering')
     await waitFor(() => expect(screen.getByRole('table', { name: en.board.tasks })).toBeDefined())
     fireEvent.click(screen.getByRole('button', { name: en.work.board }))
@@ -310,7 +310,7 @@ describe('the board on a phone', () => {
     )
 
   it('shows one stage at a time, the one that waits for the owner first, and a count on every tab', () => {
-    window.localStorage.setItem('aifactory.language', 'en')
+    window.localStorage.setItem('loopfactory.language', 'en')
     compact()
     const tabs = screen.getAllByRole('tab')
     expect(tabs).toHaveLength(7)

@@ -181,7 +181,7 @@ export function automationsView(env: NodeJS.ProcessEnv, facts: AutomationFacts):
 
 const iso = (at: Date) => at.toISOString()
 const words = (...parts: (string | null | undefined)[]) =>
-  parts.filter((part): part is string => Boolean(part)).join(' · ')
+  parts.filter((part): part is string => Boolean(part)).join(', ')
 
 /** Each decision table's newest row, said in a line: the words are the table's own values, as stored. */
 export const DECISION_OF = {

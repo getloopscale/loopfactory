@@ -45,7 +45,7 @@ it.each(roles)(
         SKILLS[role === 'lens' ? 'reviewer' : role],
       )
     }
-    expect(screen.getByText(/Active addition · in use/)).toBeTruthy()
+    expect(screen.getByText(/Active addition: in use/)).toBeTruthy()
     expect(screen.getAllByText(/Evaluation failed/).length).toBeGreaterThan(0)
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'two' } })
     fireEvent.change(await screen.findByDisplayValue('two draft'), { target: { value: '' } })

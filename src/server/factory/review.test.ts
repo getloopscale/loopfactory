@@ -589,6 +589,32 @@ describe('diffGuards', () => {
     expect(findings[0].issue).toContain('consent-state.ts')
   })
 
+  it('keeps a deleted test file the owner waived as a minor note, for that path only (#1642)', () => {
+    const findings = diffGuards({
+      ...clean,
+      changes: [
+        { status: 'D', path: 'infra/tests/livetest/dogfood/preflight.sh' },
+        { status: 'D', path: 'tests/other.test.ts' },
+      ],
+      waivers: [{ path: 'infra/tests/livetest/dogfood/preflight.sh', questionId: 20 }],
+    })
+    expect(findings.map((f) => [f.severity, f.file])).toEqual([
+      ['minor', 'infra/tests/livetest/dogfood/preflight.sh'],
+      ['major', 'tests/other.test.ts'],
+    ])
+    expect(findings[0].issue).toContain('a test file was deleted')
+    expect(findings[0].issue).toContain('question 20')
+  })
+
+  it('keeps a deleted test file major when the waiver names another path', () => {
+    const findings = diffGuards({
+      ...clean,
+      changes: [{ status: 'D', path: 'tests/y.js' }],
+      waivers: [{ path: 'tests/y.ts', questionId: 3 }],
+    })
+    expect(findings.map((f) => f.severity)).toEqual(['major'])
+  })
+
   it('keeps a deleted test file major when its module stays or the issue does not name it', () => {
     const named = {
       labels: ['factory'],
@@ -638,13 +664,44 @@ describe('diffGuards', () => {
     expect(otherModule.map((f) => f.severity)).toEqual(['major'])
   })
 
-  it('treats a new test script on a repository that had none as a change', () => {
+  it('treats a new test script in a base manifest that had none as a change', () => {
     const findings = diffGuards({
       changes: [],
       baseTestScript: undefined,
       headTestScript: 'node --test',
     })
     expect(findings).toHaveLength(1)
+    const present = diffGuards({
+      changes: [],
+      baseManifest: true,
+      baseTestScript: undefined,
+      headTestScript: 'node --test',
+    })
+    expect(present.map((f) => [f.severity, f.file])).toEqual([['blocker', 'package.json']])
+    expect(present[0].issue).toContain('from null to "node --test"')
+  })
+
+  it('does not block a test script added where the base had no package.json (#1549)', () => {
+    expect(
+      diffGuards({
+        changes: [
+          { status: 'A', path: 'package.json' },
+          { status: 'A', path: 'src/meter.test.ts' },
+        ],
+        baseManifest: false,
+        headTestScript: 'node --experimental-strip-types --test src/*.test.ts',
+      }),
+    ).toEqual([])
+  })
+
+  it('still blocks a test script that existed and changed, with a base manifest', () => {
+    const findings = diffGuards({
+      changes: [],
+      baseManifest: true,
+      baseTestScript: 'node --test',
+      headTestScript: 'true',
+    })
+    expect(findings.map((f) => [f.severity, f.file])).toEqual([['blocker', 'package.json']])
   })
 
   it('flags a deleted Python or Go test file too', () => {
@@ -1097,6 +1154,43 @@ describe('acceptance in the review', () => {
     expect(withAcceptance(parseVerdict(text), acceptance, text).findings).toHaveLength(1)
   })
 
+  it('never holds an id the owner waived, even one the answer marks not met (#1684)', () => {
+    const waived = [
+      { id: 'A1', statement: 'it truncates', evidence: 'x' },
+      {
+        id: 'A17',
+        statement: 'the CI workflow runs the tests',
+        evidence: 'ci.yml',
+        waived: 'no CI',
+      },
+    ]
+    const text = answer([
+      { id: 'A1', met: true, where: 'x' },
+      { id: 'A17', met: false, where: 'no .github/workflows/ci.yml' },
+    ])
+    const read = withAcceptance(parseVerdict(text), waived, text)
+    expect(read.verdict).toBe('approve')
+    expect(read.findings).toEqual([])
+    // Every held id waived: nothing left to hold, the answer stands as it is.
+    const only = [waived[1]!]
+    expect(withAcceptance(parseVerdict(text), only, text).verdict).toBe('approve')
+  })
+
+  it('tells the reviewer not to answer a waived id', () => {
+    const prompt = reviewPrompt({
+      ...base,
+      plan: '**Files**',
+      acceptance: [
+        { id: 'A1', statement: 'it truncates', evidence: 'x' },
+        { id: 'A17', statement: 'the CI workflow runs the tests', evidence: 'ci.yml', waived: 'n' },
+      ],
+    })
+    expect(prompt).toContain('The owner waived these')
+    expect(prompt).toContain('- A17: the CI workflow runs the tests')
+    expect(prompt).not.toContain('- A17: the CI workflow runs the tests (evidence')
+    expect(prompt).toContain('- A1: it truncates (evidence: x)')
+  })
+
   it('reviews a plan stored before the field as it was', () => {
     const text = '{"verdict":"approve","summary":"s","findings":[]}'
     expect(withAcceptance(parseVerdict(text), undefined, text).verdict).toBe('approve')
@@ -1279,10 +1373,10 @@ describe('the manifest keys a gate or pnpm reads (#977)', () => {
   it.each(['prettier', 'jscpd', 'eslintConfig', 'pnpm', 'overrides', 'packageManager'])(
     'names "%s" when it changes, is added or is removed',
     (key) => {
-      const base = { name: 'aifactory', [key]: { a: 1 } }
+      const base = { name: 'loopfactory', [key]: { a: 1 } }
       expect(changedGateKeys(manifest(base), manifest({ ...base, [key]: { a: 2 } }))).toEqual([key])
-      expect(changedGateKeys(manifest({ name: 'aifactory' }), manifest(base))).toEqual([key])
-      expect(changedGateKeys(manifest(base), manifest({ name: 'aifactory' }))).toEqual([key])
+      expect(changedGateKeys(manifest({ name: 'loopfactory' }), manifest(base))).toEqual([key])
+      expect(changedGateKeys(manifest(base), manifest({ name: 'loopfactory' }))).toEqual([key])
     },
   )
 

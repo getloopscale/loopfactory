@@ -9,6 +9,7 @@ import {
   decideGroups,
   pairKey,
   pairsToJudge,
+  proposalMode,
   proposalSignature,
   sampleRate,
   sampled,
@@ -168,6 +169,24 @@ describe('decideGroups', () => {
       action: 'propose',
     })
     expect(decideGroups(due, fact(ago(HOUR)), 'auto', NOW)[0]).toMatchObject({ action: 'propose' })
+  })
+})
+
+describe('proposalMode (#1659)', () => {
+  it('keeps verbosity in trial whatever the mode, and lets a scorer an outcome calibrates file in auto', () => {
+    expect(proposalMode('verbosity', 'auto')).toBe('trial')
+    expect(proposalMode('task_compliance', 'auto')).toBe('auto')
+    expect(proposalMode('efficiency', 'auto')).toBe('auto')
+    const due: OpenFailure[] = Array.from({ length: FAILURES_DUE }, (_, i) => ({
+      id: i + 1,
+      scorer: 'verbosity',
+      role: 'builder',
+      at: ago(HOUR),
+    }))
+    expect(decideGroups(due, [], 'auto', NOW)[0]).toMatchObject({
+      action: 'propose',
+      mode: 'trial',
+    })
   })
 })
 

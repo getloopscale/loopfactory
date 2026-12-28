@@ -1,6 +1,6 @@
 [Unit]
-Description=aifactory worker %i (runs jobs only, so more tasks run at once)
-# Not ordered after aifactory.service: a restart of every process would then stop the workers first and start
+Description=loopfactory worker %i (runs jobs only, so more tasks run at once)
+# Not ordered after loopfactory.service: a restart of every process would then stop the workers first and start
 # them only once the main process drained its own run and came back, and the factory ran nothing meanwhile.
 # The workers need Postgres and the migrations, which the deploy applies first; db:check refuses to start without them.
 

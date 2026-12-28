@@ -97,8 +97,10 @@ export function vercelSandboxProvider(): IsolatedSandboxProvider {
   return {
     name: 'vercel-sandbox',
     async create(spec): Promise<IsolatedSandbox> {
-      // Vercel Sandbox starts from its own image: a browser cannot be preinstalled, so refuse instead of using the default.
-      if (spec.image === 'browser') throw new ImageRefused('vercel-sandbox', 'browser')
+      // Vercel Sandbox starts from its own image: a browser or a Go toolchain cannot be preinstalled, so refuse
+      // instead of using the default.
+      if (spec.image && spec.image !== 'default')
+        throw new ImageRefused('vercel-sandbox', spec.image)
       return wrap(
         await Sandbox.create({
           ...vercelCredentials(),

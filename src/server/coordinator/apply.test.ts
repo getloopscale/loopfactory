@@ -129,6 +129,37 @@ beforeEach(() => {
   sendBack.mockReset()
 })
 
+describe('a rerun of the checks in a repository that keeps its own merge (#1573)', () => {
+  it('is refused, and no rerun call reaches GitHub', async () => {
+    const { deps, inserted } = setup()
+    const reruns: number[] = []
+    const ciChecks = {
+      failedChecks: async () => [{ id: 5, name: 'ci', actions: true, url: '', summary: '' }],
+      rerunFailedJobs: async (_r: string, _t: string, id: number) => {
+        reruns.push(id)
+        return { started: true as const }
+      },
+    }
+    const kept = {
+      taskId: 1,
+      kind: 'checks_unchanged',
+      head: 'abcdef1234abcdef1234abcdef1234abcdef1234@1',
+      evidence: 'boom',
+      pullRequestDelivery: true,
+    } as TaskException
+    const outcome = await applyDecision(
+      { ...deps, ciChecks } as ApplyDeps,
+      kept,
+      { action: 'rerun_checks', reason: 'flaky' },
+      'auto',
+    )
+    expect(outcome).toBe('refused')
+    expect(reruns).toEqual([])
+    expect(inserted[0]).toMatchObject({ action: 'rerun_checks', outcome: 'refused' })
+    expect(String(inserted[0].reason)).toContain('keeps its own merge')
+  })
+})
+
 describe('a Linear task', () => {
   it('is not scoped: nothing is filed and nothing reaches GitHub with a negative number', async () => {
     const { deps, created } = setup({ enabled: true, source: 'linear' })
@@ -244,7 +275,7 @@ describe("an edit of the task's issue body records the text it left (#932)", () 
   })
 
   it('keeps a request marker last after scope and blocker edits', async () => {
-    const marker = '<!-- aifactory:request:plan:3:4 -->'
+    const marker = '<!-- loopfactory:request:plan:3:4 -->'
     const body = 'Do it.\n' + marker
     const blocked: Decision = { action: 'blocked_by', reason: 'waits', blockedBy: 9 }
     for (const action of [decision(draft({ gap: null })), blocked]) {
@@ -303,7 +334,7 @@ describe('applying a redesign (#1354)', () => {
   const sameDefect = { ...exception, kind: 'review_same_defect' } as TaskException
 
   it('keeps a request marker last after a redesign', async () => {
-    const marker = '<!-- aifactory:request:plan:3:4 -->'
+    const marker = '<!-- loopfactory:request:plan:3:4 -->'
     const body = 'Do it.\n' + marker
     const hash = issueTextHash('t', body)
     const { deps, bodies } = setup({ body, recordedHash: hash })
