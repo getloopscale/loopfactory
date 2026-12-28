@@ -1869,7 +1869,7 @@ export const en = {
     approveTask: {
       title: 'Approve the pull request',
       request: (id: string) =>
-        `Approve the PR of task ${id}, at the commit it is on now. This merges nothing and releases nothing.`,
+        `Approve the PR of task ${id}, at the commit it is on now. A handed-over task then goes to the integration branch; nothing is released.`,
     },
     updateRepository: {
       title: 'Save settings',
