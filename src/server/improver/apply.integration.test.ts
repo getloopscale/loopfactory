@@ -126,4 +126,16 @@ describe('improve', () => {
     expect(await rows()).toMatchObject([{ outcome: 'skipped' }])
     expect(fake.opened).toEqual([])
   })
+
+  it('skips a repository that keeps its own merge, scouting and filing nothing (#1573)', async () => {
+    const fake = new Fake()
+    let scouted = 0
+    await getPool().query(`update repository set delivery = 'pull_request'`)
+    await improve({ ...fake.deps(), scout: async () => (scouted++, found) }, 'auto')
+    const all = await rows()
+    expect(all).toMatchObject([{ outcome: 'skipped' }])
+    expect(all[0].reason).toMatch(/^delivery_pull_request: /)
+    expect(scouted).toBe(0)
+    expect(fake.opened).toEqual([])
+  })
 })

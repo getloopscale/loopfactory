@@ -52,6 +52,11 @@ export type CaseResult = {
    * keeps it (#1124). Absent when no check failed, and from results written before it was kept.
    */
   failedOutput?: FailedCheckOutput[]
+  /**
+   * What the builder said when it last finished, redacted and cut, for a case that ended because it made no change:
+   * nothing else tells why it decided there was nothing to do. Absent from every other case.
+   */
+  agentSummary?: string
 }
 
 /** A check that failed and the redacted end of what it printed. */
@@ -127,7 +132,17 @@ export type Summary = {
  * (a sandbox, the network, a provider's limit) says nothing about the agents and is left out of both, but a
  * run where that happened to more than one case in five measured too little and is refused.
  */
-export const THRESHOLDS = { passRateDrop: 0.2, costRise: 1, unmeasured: 0.2, pValue: 0.05 }
+export const THRESHOLDS = {
+  passRateDrop: 0.2,
+  costRise: 1,
+  unmeasured: 0.2,
+  pValue: 0.05,
+  /**
+   * How far the held-out cases' pass rate may fall below the baseline's on the fixed cases (#1658). Held-out cases
+   * are drawn per evaluation and have no baseline result of their own, so the fixed cases' rate is their reference.
+   */
+  heldOutDrop: 0.2,
+}
 
 const mean = (values: number[]) =>
   values.length === 0 ? 0 : values.reduce((sum, v) => sum + v, 0) / values.length
@@ -167,6 +182,20 @@ export type Comparison = {
   pValue: number
   now: Summary
   before: Summary
+  /** The held-out cases, reported apart from the fixed ones that `now` and `before` cover (#1658). */
+  heldOut?: HeldOutComparison
+}
+
+/** What the held-out cases of one evaluation came to. */
+export type HeldOutComparison = {
+  /** The seed they were drawn with, so the draw can be repeated. */
+  seed: string
+  ids: string[]
+  /** The cases the environment failed, left out of `now`. */
+  unmeasured: string[]
+  now: Summary
+  /** The pass rate they are held against: the baseline's over the measured fixed cases. */
+  referencePassRate: number
 }
 
 const percent = (rate: number) => `${Math.round(rate * 100)}%`
@@ -311,6 +340,43 @@ export function compareWithBaseline(
   }
 }
 
+/**
+ * Adds the held-out cases to a comparison of the fixed ones. They have no baseline result, so their pass rate is held
+ * against the baseline's over the fixed cases: one that falls more than `heldOutDrop` below it refuses the run, since
+ * a change can fit the fixed cases and still be worse in general. Cases the environment failed are left out; a
+ * held-out set with none measured refuses nothing. Latency and cost stay on the fixed comparison as they are.
+ */
+export function compareHeldOut(
+  fixed: Comparison,
+  heldOut: { seed: string; ids?: string[]; results: CaseResult[] },
+  thresholds = THRESHOLDS,
+): Comparison {
+  const ids = heldOut.ids ?? heldOut.results.map((r) => r.id)
+  const ran = new Set(heldOut.results.map((r) => r.id))
+  // A drawn case that did not run (the budget, the time) is not measured either.
+  const unmeasured = [
+    ...heldOut.results.filter(failedForEnvironment).map((r) => r.id),
+    ...ids.filter((id) => !ran.has(id)),
+  ]
+  const now = summarize(heldOut.results.filter((r) => !unmeasured.includes(r.id)))
+  const reference = fixed.before.passRate
+  const summary: HeldOutComparison = {
+    seed: heldOut.seed,
+    ids,
+    unmeasured,
+    now,
+    referencePassRate: reference,
+  }
+  const fell = now.cases > 0 && reference - now.passRate > thresholds.heldOutDrop + EPSILON
+  const reasons = fell
+    ? [
+        ...fixed.reasons,
+        `the held-out cases (seed ${heldOut.seed}: ${summary.ids.join(', ')}) passed ${percent(now.passRate)}, against the baseline's ${percent(reference)} on the fixed cases`,
+      ]
+    : fixed.reasons
+  return { ...fixed, ok: reasons.length === 0, reasons, heldOut: summary }
+}
+
 /** What a case's last attempt came to, or what stopped it before there was one. */
 export type CaseEnd =
   | {
@@ -328,7 +394,7 @@ export type CaseEnd =
        */
       reviewBlocked?: string[]
     }
-  | { stopped: string; cause?: FailureCause; failedOutput?: FailedCheckOutput[] }
+  | { stopped: string; cause?: FailureCause; failedOutput?: FailedCheckOutput[]; agentSummary?: string }
 
 /** The first of `said` that names the planted weakness, by its CWE or one of its patterns. */
 export function namingWeakness(said: string[], weakness?: PlantedWeakness): string | undefined {

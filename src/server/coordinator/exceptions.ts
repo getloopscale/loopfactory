@@ -29,7 +29,12 @@ export type CheckRun = {
 }
 
 /** The repository of a task and its integration branch. */
-export type TaskRepository = { fullName: string; integrationBranch: string }
+export type TaskRepository = {
+  fullName: string
+  integrationBranch: string
+  /** The repository keeps its own merge (`delivery: 'pull_request'`, #1550): no check of it is ever rerun. */
+  pullRequestDelivery?: true
+}
 
 /** An open finding of the supervisor about a run of the task. */
 export type OpenFinding = { id: number; kind: 'stalled' | 'orphaned'; detail: string }
@@ -111,6 +116,11 @@ export type TaskException = {
    * the failure is not the code's, so rerunning the failed jobs is the first thing to try.
    */
   rerunnable?: true
+  /**
+   * The task's repository keeps its own merge (`delivery: 'pull_request'`, #1573): every check must pass on its first
+   * run there, so a rerun is never requested and a failed check goes back to the builder as a new commit.
+   */
+  pullRequestDelivery?: true
   /** The integration branch a merge with no agent brings into the branch of the task (`base_fixed`). */
   mergeFrom?: string
   /** The files a merge of the integration branch with no agent conflicted in (`base_conflict`). */
@@ -555,7 +565,11 @@ function ofQuestion(facts: TaskFacts): Found | undefined {
 
 /** Every exception of a task: one for each open finding, and one for its stage or its hold when it has one. */
 export function recognise(facts: TaskFacts): TaskException[] {
-  const at = { taskId: facts.taskId, head: facts.headSha ?? 'none' }
+  const at = {
+    taskId: facts.taskId,
+    head: facts.headSha ?? 'none',
+    ...(facts.repository?.pullRequestDelivery ? { pullRequestDelivery: true as const } : {}),
+  }
   const fromFindings = facts.findings.map((f) => ({
     kind: f.kind,
     ...at,

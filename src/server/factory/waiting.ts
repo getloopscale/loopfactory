@@ -20,10 +20,10 @@ import { plain } from './public-text'
 import { enterStage, enterStageFrom } from './stages'
 
 /** Hidden in every comment the factory writes, so it never reads its own comment as an answer. */
-export const QUESTION_MARKER = '<!-- aifactory:question -->'
+export const QUESTION_MARKER = '<!-- loopfactory:question -->'
 
 /** Hidden in the comment the factory answers a question of the builder with: it names the question it answers. */
-export const answerMarker = (questionId: number) => `<!-- aifactory:answer:${questionId} -->`
+export const answerMarker = (questionId: number) => `<!-- loopfactory:answer:${questionId} -->`
 
 const QUESTION_LINE = /^QUESTION:[ \t]*/gm
 const QUESTION_MAX = 1_500
@@ -410,7 +410,7 @@ async function answersOf(db: Database, q: typeof question.$inferSelect): Promise
 export async function takeBoardAnswer(
   inTransaction: PollDeps['inTransaction'],
   q: typeof question.$inferSelect,
-  answer: Pick<AnswerReply, 'text' | 'by' | 'verifiedOwner' | 'requestChanges'>,
+  answer: Pick<AnswerReply, 'text' | 'by' | 'verifiedOwner' | 'requestChanges' | 'waives'>,
   now: Date,
   ttlMs: number,
   record: (tx: Database) => Promise<void>,

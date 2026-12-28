@@ -1,0 +1,132 @@
+import type { LoopTraceStatus } from '../../shared/panel'
+import type { CalibrationAsk } from '../trace/evaluators'
+import { OUTCOME_LABELS, type OutcomeLabel } from '../trace/outcome'
+
+import { CALIBRATION_MIN_LABELS, type CalibrationStatus } from './calibration'
+import { CANDIDATE_DAYS } from './calibration-store'
+import { failed, type Scorer } from './scorers'
+
+/**
+ * A judge's calibration in LoopTrace (#1670): its verdicts on the passes, sent as `eval.<scorer>.label`, against
+ * what became of each pass, sent as `eval.outcome.label` (#1663), with no person labelling. Pure: it reads and
+ * writes nothing; `looptrace-store.ts` asks LoopTrace and keeps the answer.
+ */
+
+/**
+ * The lowest Cohen's kappa a judge may have and still file. Landis and Koch (1977, "The measurement of observer
+ * agreement for categorical data", Biometrics 33) call 0.41 to 0.60 moderate agreement and anything lower fair or
+ * slight: under 0.4 the judge agrees with what became of the work little more than chance would.
+ */
+export const KAPPA_MIN = 0.4
+
+/**
+ * The highest share of its verdicts a judge may abstain on and still file. LoopTrace leaves an abstention out of
+ * the false pass rate, so a judge that abstains on the hard passes would look better than it is. This is a policy
+ * of the factory, not a figure from the literature: abstentions may hide at most half of what the default false
+ * pass limit (`DEFAULT_FALSE_PASS_MAX`, 0.2) allows.
+ */
+export const ABSTENTION_MAX = 0.1
+
+/** The fewest pairs of a verdict and an outcome a calibration needs: as many as a factory calibration needs labels. */
+export const MIN_PAIRS = CALIBRATION_MIN_LABELS
+
+/**
+ * How often a scorer's calibration is asked for. LoopTrace stores every calibration it is asked for, and the
+ * outcomes it is measured against settle over days, so once an hour is enough.
+ */
+export const ASK_EVERY_MS = 60 * 60_000
+
+/** How far back the verdicts a calibration reads go: as far as the outcome labels of #1659. */
+export const PERIOD_MS = CANDIDATE_DAYS * 86_400_000
+
+/** Only work released counts as good; every other outcome led to work that was not. */
+export const OUTCOME_MAPPING: { pass: OutcomeLabel[]; fail: OutcomeLabel[] } = {
+  pass: ['released'],
+  fail: OUTCOME_LABELS.filter((label) => label !== 'released'),
+}
+
+/** The ground truth: the outcome evaluation the factory sends on each pass. */
+export const GROUND_TRUTH = { source: 'span_evaluation', name: 'outcome' } as const
+
+/**
+ * What a pass whose outcome changed pairs with: a pass sent back and then released carries both labels, and the
+ * work it judged was sent back, so its outcome is the fail. `worst` takes a fail over a pass, the latest among
+ * equals; LoopTrace's default, `single`, would leave every such pass out of the calibration.
+ */
+export const TRUTH_RESOLUTION = 'worst' satisfies CalibrationAsk['truthResolution']
+
+/** A scorer's judged labels, split into pass and fail. The one that says the judge could not tell is sent as `abstain`. */
+export function judgeLabelsOf(scorer: Scorer): { pass: string[]; fail: string[] } {
+  const judged = scorer.labels.filter((label) => label.judged)
+  return {
+    pass: judged.filter((label) => !failed(label)).map((label) => label.value),
+    fail: judged.filter((label) => failed(label)).map((label) => label.value),
+  }
+}
+
+/**
+ * The period of a calibration: the last `PERIOD_MS`, started after the last pass a verdict of another judge (another
+ * model or other instructions) was given on. LoopTrace reads every verdict under the scorer's name and selects by the
+ * start of the pass, and a pass starts before it ends, so nothing another judge said is in the period.
+ */
+export function calibrationPeriod(now: Date, otherJudgeLastAt: Date | undefined) {
+  const floor = now.getTime() - PERIOD_MS
+  const after = otherJudgeLastAt ? otherJudgeLastAt.getTime() + 1 : floor
+  return { from: new Date(Math.max(floor, after)), to: now }
+}
+
+/** The calibration the factory asks LoopTrace for: a scorer's verdicts against the outcome of each pass. */
+export function calibrationAsk(scorer: Scorer, period: { from: Date; to: Date }): CalibrationAsk {
+  return {
+    from: period.from.toISOString(),
+    to: period.to.toISOString(),
+    groundTruth: { ...GROUND_TRUTH },
+    mapping: { pass: [...OUTCOME_MAPPING.pass], fail: [...OUTCOME_MAPPING.fail] },
+    judgeLabels: judgeLabelsOf(scorer),
+    truthResolution: TRUTH_RESOLUTION,
+  }
+}
+
+export type LoopTraceAnswer = {
+  outcome: 'answered' | 'refused' | 'unreached'
+  reason: string
+  /** What LoopTrace says it calibrated: null for the rule evaluator the factory keeps. */
+  judgeModelSeen: string | null
+  promptHashSeen: string | null
+  n: number | null
+  abstained: number | null
+  agreement: number | null
+  kappa: number | null
+  falsePassRate: number | null
+  abstentionRate: number | null
+}
+
+/**
+ * Where a scorer stands in LoopTrace: `unreached` when it gave no answer, `refused` for one the factory does not
+ * trust, `other_judge` when LoopTrace says it calibrated a model or a prompt the factory never sent, `insufficient`
+ * with fewer than `MIN_PAIRS` pairs or no bad work to tell a false pass by, `abstains` past `ABSTENTION_MAX`,
+ * `above_threshold` past the owner's false pass limit, `low_agreement` under `KAPPA_MIN`, `calibrated` otherwise.
+ */
+export function loopTraceStatus(answer: LoopTraceAnswer, falsePassMax: number): LoopTraceStatus {
+  if (answer.outcome !== 'answered') return answer.outcome
+  if (answer.judgeModelSeen !== null || answer.promptHashSeen !== null) return 'other_judge'
+  if (answer.n === null || answer.n < MIN_PAIRS) return 'insufficient'
+  if (answer.falsePassRate === null || answer.kappa === null) return 'insufficient'
+  if (answer.abstentionRate !== null && answer.abstentionRate > ABSTENTION_MAX) return 'abstains'
+  if (answer.falsePassRate > falsePassMax) return 'above_threshold'
+  if (answer.kappa < KAPPA_MIN) return 'low_agreement'
+  return 'calibrated'
+}
+
+/**
+ * Whether a scorer's failures may file. LoopTrace never loosens the factory's own calibration: when it answered,
+ * both must be calibrated. When it was not reached for the judge as it is now, or not asked (tracing is off), the
+ * factory's calibration decides alone.
+ */
+export function trustedWith(
+  factory: CalibrationStatus,
+  looptrace: LoopTraceStatus | undefined,
+): boolean {
+  if (factory !== 'calibrated') return false
+  return looptrace === undefined || looptrace === 'unreached' || looptrace === 'calibrated'
+}

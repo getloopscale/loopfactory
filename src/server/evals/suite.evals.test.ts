@@ -9,6 +9,8 @@
 //   EVALS_CONCURRENCY   cases at a time (check: the quick set, bounded by the free sandbox slots; run: 2)
 //   EVALS_START_MARGIN_MIN  no case starts when less than this is left of the 4 hour test time (default: the longest sandbox limit + 10)
 //   EVALS_BASELINE=1    write the run as evals/baseline.json
+//   EVALS_HELD_OUT      check: held-out cases drawn beside the quick set (default 3, 0 for none)
+//   EVALS_SEED          check: the seed of the held-out draw, to repeat one (default: a new seed)
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs'
@@ -38,11 +40,20 @@ import {
   receiptsFolder,
   recordPass,
 } from './check-receipt'
-import { FACTORY_REPOSITORY, markQuick, selectCandidates, type EvalCase } from './cases'
+import {
+  FACTORY_REPOSITORY,
+  drawHeldOut,
+  markQuick,
+  newSeed,
+  selectCandidates,
+  type Candidate,
+  type EvalCase,
+} from './cases'
 import { compareWithBaseline, failedForEnvironment, summarize, type Baseline } from './compare'
 import { deliveredCandidates, toCase } from './extract'
 import { candidate, measured, evaluationInputs, type EvaluationInputs } from './configuration-check'
 import { judgeCase } from './judge-case'
+import { pairedExperiment } from './looptrace-experiment'
 import { runCase } from './run-case'
 import {
   E2B_USD_PER_MS,
@@ -58,6 +69,7 @@ import {
   startMarginFor,
   writeJson,
   writeRunOutcome,
+  type HeldOutRun,
 } from './suite'
 
 const CASES = 'evals/cases.json'
@@ -267,34 +279,62 @@ function chosenCases(): EvalCase[] {
   return env.EVALS_SET === 'all' ? all : all.filter((c) => c.quick)
 }
 
+/** The longest run a delivered task may have taken to become a case. */
+const MAX_CASE_DURATION_MS = 35 * 60_000
+
+/** A delivered task as a case: its issue, the commit it started on and its repository's configuration. */
+async function caseOf(candidate: Candidate, app: ReturnType<typeof githubAppFromEnv>): Promise<EvalCase> {
+  const { token } = await app.installationToken(candidate.repository)
+  return toCase(candidate, {
+    issue: (repo, n) => fetchIssue(repo, n, token),
+    parentOf: async (repo, sha) => {
+      const answer = await fetch(`https://api.github.com/repos/${repo}/commits/${sha}`, {
+        headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json' },
+      })
+      if (!answer.ok)
+        throw new Error(`GitHub answered ${answer.status} reading ${repo}@${sha}`)
+      return ((await answer.json()) as { parents: { sha: string }[] }).parents[0].sha
+    },
+    config: async (repo) => {
+      const config = await loadRepoConfig(getDb(), repo)
+      return { integrationBranch: integrationBranch(config), egress: config.egress, fixes: config.fixes, integrationChecks: config.integrationChecks, riskPatterns: config.riskPatterns }
+    },
+  })
+}
+
+/**
+ * The held-out cases of a check (#1658): delivered tasks of the quick set's repositories that `evals/cases.json`
+ * does not hold, drawn by `seed`. Only those repositories, since the check's agents and inputs are read for them. A
+ * task that cannot be turned into a case is passed over for the next one the seed ranks.
+ */
+async function heldOutCases(quick: EvalCase[], seed: string, count: number): Promise<EvalCase[]> {
+  if (count <= 0) return []
+  const repositories = new Set(quick.map((c) => c.repository))
+  const pool = (await deliveredCandidates(getDb())).filter((c) => repositories.has(c.repository))
+  const fixedIds = [...readJson<EvalCase[]>(CASES).map((c) => c.id), ...quick.map((c) => c.id)]
+  const ranked = drawHeldOut(pool, { fixedIds, count: pool.length, seed, maxDurationMs: MAX_CASE_DURATION_MS })
+  const app = githubAppFromEnv(env)
+  const drawn: EvalCase[] = []
+  for (const candidate of ranked) {
+    if (drawn.length >= count) break
+    try {
+      drawn.push(await caseOf(candidate, app))
+    } catch (error) {
+      console.warn(`evals: held-out task ${candidate.taskId} could not become a case (${String(error)})`)
+    }
+  }
+  return drawn
+}
+
 describe.runIf(mode === 'cases')('the cases', () => {
   it('are written from the tasks the factory delivered', async () => {
     const app = githubAppFromEnv(env)
     const chosen = selectCandidates(await deliveredCandidates(getDb()), {
       count: Number(env.EVALS_COUNT ?? 30),
-      maxDurationMs: 35 * 60_000,
+      maxDurationMs: MAX_CASE_DURATION_MS,
     })
     const cases: EvalCase[] = []
-    for (const candidate of chosen) {
-      const { token } = await app.installationToken(candidate.repository)
-      cases.push(
-        await toCase(candidate, {
-          issue: (repo, n) => fetchIssue(repo, n, token),
-          parentOf: async (repo, sha) => {
-            const answer = await fetch(`https://api.github.com/repos/${repo}/commits/${sha}`, {
-              headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json' },
-            })
-            if (!answer.ok)
-              throw new Error(`GitHub answered ${answer.status} reading ${repo}@${sha}`)
-            return ((await answer.json()) as { parents: { sha: string }[] }).parents[0].sha
-          },
-          config: async (repo) => {
-            const config = await loadRepoConfig(getDb(), repo)
-            return { integrationBranch: integrationBranch(config), egress: config.egress, fixes: config.fixes, integrationChecks: config.integrationChecks, riskPatterns: config.riskPatterns }
-          },
-        }),
-      )
-    }
+    for (const candidate of chosen) cases.push(await caseOf(candidate, app))
     writeJson(CASES, markQuick(cases, Number(env.EVALS_QUICK ?? 5), baselineResultsFor(BASELINE)))
     expect(cases.length).toBeGreaterThan(0)
   })
@@ -347,6 +387,7 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
       let pinned = proposal?.inputs
       let deploy: Parameters<typeof runCases>[3]
       let initial = true
+      let drawnCases: EvalCase[] = []
       return checkWithRecord(testStartedAt, {
         candidate: !!proposal,
         baseline,
@@ -375,14 +416,39 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
           return setup
         },
         runQuick: async (startedAt) => {
+          const seed = env.EVALS_SEED || newSeed()
+          const drawn = await heldOutCases(quick, seed, Number(env.EVALS_HELD_OUT ?? 3))
+          drawnCases = drawn
           const { results, skipped } = await runCases(
-            quick,
+            [...quick, ...drawn],
             startedAt,
             pinned,
             proposal ?? deploy,
           )
-          return { results, skipped }
+          const drawnIds = new Set(drawn.map((c) => c.id))
+          // The held-out cases are reported apart; one the run left is unmeasured there, never in the quick set.
+          const heldOut: HeldOutRun | undefined = drawn.length
+            ? { seed, ids: [...drawnIds], results: results.filter((r) => drawnIds.has(r.id)) }
+            : undefined
+          console.log(JSON.stringify({ event: 'eval_held_out', seed, ids: [...drawnIds] }))
+          return {
+            results: results.filter((r) => !drawnIds.has(r.id)),
+            skipped: skipped.filter((id) => !drawnIds.has(id)),
+            ...(heldOut ? { heldOut } : {}),
+          }
         },
+        // Each check is a paired experiment in LoopTrace; only an `inferior` verdict refuses (#1668).
+        paired: (ran) =>
+          pairedExperiment({
+            env,
+            fixed: proposal?.quick ?? readJson<EvalCase[]>(CASES),
+            heldOut: drawnCases,
+            baseline,
+            candidate: proposal
+              ? `revision ${revision} ${proposal.digest.slice(0, 12)}`
+              : git('rev-parse', 'HEAD'),
+            run: ran,
+          }),
         runJudge: async () => {
           const failures: string[] = []
           for (const issue of blockedIssues)

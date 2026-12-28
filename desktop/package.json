@@ -2,7 +2,7 @@
   "name": "desktop",
   "version": "0.1.0",
   "private": true,
-  "description": "A packaged client of the aifactory panel with a tray that shows what waits for the owner.",
+  "description": "A packaged client of the loopfactory panel with a tray that shows what waits for the owner.",
   "type": "module",
   "main": "dist/main.cjs",
   "scripts": {
@@ -13,8 +13,8 @@
     "dist": "pnpm build && electron-builder"
   },
   "build": {
-    "appId": "dev.aifactory.desktop",
-    "productName": "aifactory",
+    "appId": "dev.loopfactory.desktop",
+    "productName": "loopfactory",
     "files": [
       "dist/**",
       "assets/**",

@@ -104,12 +104,14 @@ export async function readFacts(
   now: Date,
   readIssue: IssueReader,
 ): Promise<RepoFacts[]> {
-  const repos = (
-    await db
-      .select({ name: repository.fullName })
-      .from(repository)
-      .where(eq(repository.enabled, true))
-  ).map((r) => r.name)
+  const enabled = await db
+    .select({ name: repository.fullName, delivery: repository.delivery })
+    .from(repository)
+    .where(eq(repository.enabled, true))
+  const repos = enabled.map((r) => r.name)
+  const keepsMerge = new Set(
+    enabled.filter((r) => r.delivery === 'pull_request').map((r) => r.name),
+  )
   if (repos.length === 0) return []
   const [tasks, issues, lines, scouted, today] = await Promise.all([
     taskFacts(db, repos),
@@ -158,6 +160,7 @@ export async function readFacts(
     lineStopped: stopped.has(name),
     openIssue: issues.get(name) ?? null,
     proposedToday: proposed.has(name),
+    pullRequestDelivery: keepsMerge.has(name),
     scouted: Object.fromEntries(
       (scoutedBy.get(name) ?? [])
         .filter((s): s is typeof s & { kind: ImproverKind } =>

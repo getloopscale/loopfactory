@@ -1,6 +1,8 @@
+import { NativeSelect } from 'loopzero-ui/native-select'
 import { Button, Input } from '@getloopscale/ui'
 import { CircleHelp, Lightbulb } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import type { GapsView, KnowledgeChoice, KnowledgeStatus } from '../../shared/knowledge'
 import type { RepositoriesView } from '../../shared/panel'
@@ -106,12 +108,12 @@ export function KnowledgeRepository({ onChanged }: { onChanged: () => void }) {
       <div className={`flex flex-wrap items-end gap-2 ${READABLE}`}>
         <label className="min-w-64 flex-1">
           <span className="text-muted-foreground">{k.repository}</span>
-          <select
+          <NativeSelect
             aria-label={k.repositoryLabel}
             value={repository}
             disabled={!status}
             onChange={(e) => setRepository(e.target.value)}
-            className="mt-1 h-9 w-full rounded-lg border border-border bg-card px-2 text-sm text-foreground"
+            className="mt-1"
           >
             <option value="">{k.none}</option>
             {options.map((name) => (
@@ -119,7 +121,7 @@ export function KnowledgeRepository({ onChanged }: { onChanged: () => void }) {
                 {name}
               </option>
             ))}
-          </select>
+          </NativeSelect>
         </label>
         <label className="w-48">
           <span className="text-muted-foreground">{k.rulesBranch}</span>
@@ -160,8 +162,12 @@ export function KnowledgeRepository({ onChanged }: { onChanged: () => void }) {
           </dd>
           <dt>{k.notes}</dt>
           <dd className="font-mono">
-            {status.memoryBranch} @ {short(status.memorySha)} ·{' '}
-            {k.notesCount(status.writtenNotes, status.pendingNotes)}
+            <MetaLine
+              items={[
+                `${status.memoryBranch} @ ${short(status.memorySha)}`,
+                k.notesCount(status.writtenNotes, status.pendingNotes),
+              ]}
+            />
           </dd>
           <dt>{k.lastFetch}</dt>
           <dd>{when(status.syncedAt, language, k.never)}</dd>

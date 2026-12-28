@@ -1,4 +1,4 @@
-import { Button } from '@getloopscale/ui'
+import { Button, Textarea } from '@getloopscale/ui'
 import { useState } from 'react'
 import type { AgentRole } from '../../../shared/panel'
 import type { Instructions } from '../../../shared/repository-configuration'
@@ -34,13 +34,13 @@ function Editor({ view, save, busy, edit, role }: EditorProps & { role: AgentRol
       <p className="text-muted-foreground">{c.append}</p>
       {view.history[0] && view.history[0].state !== 'active' && (
         <p className="whitespace-pre-wrap">
-          {c.current} · {active?.[role] || c.none}
+          {c.current}: {active?.[role] || c.none}
         </p>
       )}
       <label className="block">
-        {c.addition} · {role}
-        <textarea
-          className="mt-2 block min-h-32 w-full rounded-lg border border-border bg-card p-3"
+        {c.addition}: {role}
+        <Textarea
+          className="mt-2 block min-h-32"
           maxLength={8000}
           value={text}
           onChange={(e) => update(e.target.value)}

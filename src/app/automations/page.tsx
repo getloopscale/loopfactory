@@ -1,5 +1,6 @@
 import { TriggerSettings } from '../components/automations/TriggerSettings'
 import { Clock, Cog, Workflow } from 'lucide-react'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import type { AutomationModeView, AutomationsView, AutomationView } from '../../shared/panel'
 import {
@@ -46,7 +47,7 @@ function Mode({ mode, c }: { mode: AutomationModeView; c: Texts }) {
       <span className="font-mono font-semibold">{mode.value}</span>
       <span className="text-muted-foreground">{source}</span>
       {mode.overrides ? (
-        <span className="text-muted-foreground">· {c.overrides(mode.overrides)}</span>
+        <span className="text-muted-foreground">{c.overrides(mode.overrides)}</span>
       ) : null}
     </li>
   )
@@ -65,10 +66,18 @@ function Decision({ automation }: { automation: AutomationView }) {
         c.noDecision
       ) : (
         <>
-          <time dateTime={d.at} title={d.at}>
-            {ago(d.at, Date.now(), t.time)} · {new Date(d.at).toLocaleString(language)}
-          </time>
-          <span className="font-mono"> · {d.summary}</span>
+          <MetaLine
+            items={[
+              <time key="at" dateTime={d.at} title={d.at}>
+                <MetaLine
+                  items={[ago(d.at, Date.now(), t.time), new Date(d.at).toLocaleString(language)]}
+                />
+              </time>,
+              <span key="summary" className="font-mono">
+                {d.summary}
+              </span>,
+            ]}
+          />
           {d.reason ? <span className="block text-muted-foreground">{d.reason}</span> : null}
         </>
       )}

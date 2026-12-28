@@ -184,6 +184,8 @@ const PASSING_CAUSES = [
   /already waits for the checks of/,
   /(head|base) branch was modified/i,
   /moved to \S+ after the release was asked for/,
+  // A server error of GitHub ends by itself; a merge it did carry out is finished by `release()`.
+  /GitHub answered 5\d\d\b/,
 ]
 
 /** Whether a refused release may be tried once more on the same head, because its cause ends by itself. */

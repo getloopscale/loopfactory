@@ -254,7 +254,7 @@ describe('the guide beside the page', () => {
     await waitFor(() => expect(agents.has('/api/agents/guide-board-codex')).toBe(true))
     expect(screen.getByText(/Antes/)).toBeDefined()
     expect(await screen.findByLabelText(ptBR.chatgpt.label)).toBeDefined()
-    expect(window.localStorage.getItem('aifactory.guide.model')).toBe('codex')
+    expect(window.localStorage.getItem('loopfactory.guide.model')).toBe('codex')
   })
 })
 

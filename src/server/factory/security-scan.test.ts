@@ -67,6 +67,22 @@ describe('advisoriesAdded', () => {
     expect(advisoriesAdded('not json', audit())).toHaveLength(1)
     expect(advisoriesAdded(audit(), '{}')).toHaveLength(1)
   })
+  it('treats a base without package.json as having no advisories', () => {
+    expect(advisoriesAdded('', audit(), { baseManifest: false })).toEqual([])
+    expect(
+      advisoriesAdded('not json', audit({ id: 'GHSA-2', severity: 'low' }), {
+        baseManifest: false,
+      }),
+    ).toEqual([])
+    const found = advisoriesAdded('', audit({ id: 'GHSA-3', severity: 'high' }), {
+      baseManifest: false,
+    })
+    expect(found).toEqual([expect.objectContaining({ issue: expect.stringContaining('GHSA-3') })])
+  })
+  it('is one blocker when the head audit cannot be read, even with no base manifest', () => {
+    expect(advisoriesAdded('', 'not json', { baseManifest: false })).toHaveLength(1)
+    expect(advisoriesAdded('', '', { baseManifest: false })[0].issue).toContain('could not be read')
+  })
 })
 
 describe('auditBlockers', () => {
@@ -99,6 +115,35 @@ describe('auditBlockers', () => {
     expect(await auditBlockers(backendOf('', ''), '/r', 'abc', ['package-lock.json'])).toHaveLength(
       1,
     )
+  })
+  const withManifest = (
+    manifest: { stdout: string; exitCode: number },
+    base: string,
+    head: string,
+  ) =>
+    new FakeBackend((command) =>
+      command.includes('ls-tree --name-only abc -- package.json')
+        ? { ...manifest, stderr: '' }
+        : command.includes('audit --json')
+          ? { stdout: command.includes('archive') ? base : head, stderr: '', exitCode: 1 }
+          : undefined,
+    )
+  it('passes a clean head when the base has no package.json', async () => {
+    const backend = withManifest({ stdout: '', exitCode: 0 }, '', '{"advisories":{}}')
+    expect(await auditBlockers(backend, '/r', 'abc', ['package-lock.json'])).toEqual([])
+    expect(backend.commands.some((c) => c.includes('archive'))).toBe(false)
+  })
+  it('blocks an unreadable head when the base has no package.json', async () => {
+    const backend = withManifest({ stdout: '', exitCode: 0 }, '', 'not json')
+    expect(await auditBlockers(backend, '/r', 'abc', ['package-lock.json'])).toHaveLength(1)
+  })
+  it('blocks an unreadable base audit when the base has package.json', async () => {
+    const backend = withManifest({ stdout: 'package.json\n', exitCode: 0 }, '', '{"advisories":{}}')
+    expect(await auditBlockers(backend, '/r', 'abc', ['package-lock.json'])).toHaveLength(1)
+  })
+  it('keeps the base audit when the manifest check fails', async () => {
+    const backend = withManifest({ stdout: '', exitCode: 128 }, '', '{"advisories":{}}')
+    expect(await auditBlockers(backend, '/r', 'abc', ['package-lock.json'])).toHaveLength(1)
   })
   it('hands a yarn.lock change to a person instead of auditing it with npm', async () => {
     const found = await auditBlockers(backendOf('', ''), '/r', 'abc', ['yarn.lock'])

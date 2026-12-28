@@ -1,3 +1,5 @@
+import { RadioGroup } from 'loopzero-ui/radio-group'
+import { Checkbox } from 'loopzero-ui/checkbox'
 import { Button, Input, Textarea } from '@getloopscale/ui'
 import { useState } from 'react'
 
@@ -38,24 +40,62 @@ function refusalOf(error: unknown): { field: Field; reason: string } | undefined
   return { field, reason }
 }
 
-/** The scorers whose draft pull request is open: they judge nothing until it is merged and deployed. */
-export function PendingScorers({ pending }: { pending: PendingScorer[] }) {
+/**
+ * The scorers whose draft pull request is open: they judge nothing until it is merged and deployed. Their list is
+ * read on GitHub apart from the board, so a read that fails says so here, with a way to read it again (#1594).
+ */
+export function PendingScorers({
+  pending,
+  error,
+  onRetry,
+}: {
+  pending: PendingScorer[]
+  error?: string
+  onRetry?: () => Promise<void> | void
+}) {
   const { t } = useCopy()
   const c = t.selfImprovement.create
-  if (pending.length === 0) return null
+  const [retrying, setRetrying] = useState(false)
+  const retry = async () => {
+    if (!onRetry) return
+    setRetrying(true)
+    try {
+      await onRetry()
+    } finally {
+      setRetrying(false)
+    }
+  }
+  if (pending.length === 0 && !error) return null
   return (
     <section aria-label={c.pendingTitle} className="mt-3">
       <h3 className={HEAD}>{c.pendingTitle}</h3>
-      <Rows>
-        {pending.map((scorer) => (
-          <Row
-            key={scorer.key}
-            href={scorer.url}
-            title={scorer.name}
-            meta={c.pullRequest(scorer.number)}
-          />
-        ))}
-      </Rows>
+      {pending.length > 0 ? (
+        <Rows>
+          {pending.map((scorer) => (
+            <Row
+              key={scorer.key}
+              href={scorer.url}
+              title={scorer.name}
+              meta={c.pullRequest(scorer.number)}
+            />
+          ))}
+        </Rows>
+      ) : null}
+      {error ? (
+        <div role="alert" className="mt-2 space-y-2 rounded-md border border-border p-3 text-sm">
+          <p className="flex items-center gap-2 font-medium text-foreground">
+            <span aria-hidden className="size-2 shrink-0 rounded-full bg-destructive" />
+            {c.pendingFailed.title}
+          </p>
+          <p className="text-muted-foreground">{c.pendingFailed.body}</p>
+          <p className="text-xs text-muted-foreground">{c.pendingFailed.detail(error)}</p>
+          {onRetry ? (
+            <Button size="sm" variant="secondary" disabled={retrying} onClick={() => void retry()}>
+              {retrying ? c.pendingFailed.retrying : c.pendingFailed.retry}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
     </section>
   )
 }
@@ -171,22 +211,14 @@ export function ScorerForm({
         <div className="mt-1 flex flex-wrap gap-4">
           {ROLES.map((role) => (
             <label key={role} className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={roles.includes(role)}
-                onChange={() => toggleRole(role)}
-              />
+              <Checkbox checked={roles.includes(role)} onCheckedChange={() => toggleRole(role)} />
               {t.selfImprovement.roles[role]}
             </label>
           ))}
         </div>
       </fieldset>
       <label className="flex items-center gap-2">
-        <input
-          type="checkbox"
-          checked={needsIssue}
-          onChange={(e) => setNeedsIssue(e.target.checked)}
-        />
+        <Checkbox checked={needsIssue} onCheckedChange={(on) => setNeedsIssue(on === true)} />
         {c.needsIssue}
       </label>
       <label className="block">
@@ -230,63 +262,64 @@ export function ScorerForm({
       <fieldset aria-invalid={invalid('labels')} className="space-y-2">
         <legend>{c.labels}</legend>
         <p className="text-xs text-muted-foreground">{c.labelsAbout(passing)}</p>
-        {labels.map((label, index) => (
-          <div key={index} className="flex flex-wrap items-end gap-2">
-            <label className="block">
-              <span className="text-xs">{c.labelName}</span>
-              <Input
-                aria-label={c.labelNameOf(index + 1)}
-                value={label.name}
-                maxLength={40}
-                onChange={(e) => setLabel(index, { name: e.target.value })}
-                className="mt-1 w-40"
-              />
-            </label>
-            <label className="block">
-              <span className="text-xs">{c.score}</span>
-              <Input
-                aria-label={c.scoreOf(index + 1)}
-                type="number"
-                min={0}
-                max={1}
-                step={0.05}
-                disabled={label.cannotTell}
-                value={label.cannotTell ? '' : label.score}
-                onChange={(e) => setLabel(index, { score: e.target.value })}
-                className="mt-1 w-20"
-              />
-            </label>
-            <label className="block min-w-48 flex-1">
-              <span className="text-xs">{c.meaning}</span>
-              <Input
-                aria-label={c.meaningOf(index + 1)}
-                value={label.meaning}
-                maxLength={500}
-                onChange={(e) => setLabel(index, { meaning: e.target.value })}
-                className="mt-1 w-full"
-              />
-            </label>
-            <label className="flex items-center gap-1 pb-2 text-xs">
-              <input
-                type="radio"
-                name="cannot-tell"
-                aria-label={c.cannotTellOf(index + 1)}
-                checked={label.cannotTell}
-                onChange={() => setLabel(index, { cannotTell: true })}
-              />
-              {c.cannotTell}
-            </label>
-            {labels.length > 3 ? (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => setLabels((all) => all.filter((_, i) => i !== index))}
-              >
-                {c.removeLabel}
-              </Button>
-            ) : null}
-          </div>
-        ))}
+        {/* One answer at most stands for "cannot tell", so its radios are one group across the rows. */}
+        <RadioGroup
+          aria-label={c.cannotTell}
+          value={String(labels.findIndex((label) => label.cannotTell))}
+          onValueChange={(index) => setLabel(Number(index), { cannotTell: true })}
+        >
+          {labels.map((label, index) => (
+            <div key={index} className="flex flex-wrap items-end gap-2">
+              <label className="block">
+                <span className="text-xs">{c.labelName}</span>
+                <Input
+                  aria-label={c.labelNameOf(index + 1)}
+                  value={label.name}
+                  maxLength={40}
+                  onChange={(e) => setLabel(index, { name: e.target.value })}
+                  className="mt-1 w-40"
+                />
+              </label>
+              <label className="block">
+                <span className="text-xs">{c.score}</span>
+                <Input
+                  aria-label={c.scoreOf(index + 1)}
+                  type="number"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  disabled={label.cannotTell}
+                  value={label.cannotTell ? '' : label.score}
+                  onChange={(e) => setLabel(index, { score: e.target.value })}
+                  className="mt-1 w-20"
+                />
+              </label>
+              <label className="block min-w-48 flex-1">
+                <span className="text-xs">{c.meaning}</span>
+                <Input
+                  aria-label={c.meaningOf(index + 1)}
+                  value={label.meaning}
+                  maxLength={500}
+                  onChange={(e) => setLabel(index, { meaning: e.target.value })}
+                  className="mt-1 w-full"
+                />
+              </label>
+              <label className="flex items-center gap-1 pb-2 text-xs">
+                <RadioGroup.Item value={String(index)} aria-label={c.cannotTellOf(index + 1)} />
+                {c.cannotTell}
+              </label>
+              {labels.length > 3 ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setLabels((all) => all.filter((_, i) => i !== index))}
+                >
+                  {c.removeLabel}
+                </Button>
+              ) : null}
+            </div>
+          ))}
+        </RadioGroup>
         {labels.length < 8 ? (
           <Button
             size="sm"

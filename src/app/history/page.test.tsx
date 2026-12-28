@@ -19,7 +19,7 @@ afterEach(() => {
 
 const answer = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
-const on = { enabled: true, variable: 'FACTORY_TRACE_ENDPOINT' }
+const on = { enabled: true, variable: 'FACTORY_TRACE_BASE_URL' }
 
 function search() {
   fireEvent.change(screen.getByLabelText(en.history.search), { target: { value: 'needle' } })
@@ -27,13 +27,15 @@ function search() {
 }
 
 describe('the history page', () => {
-  it('says search is off and names the variable', async () => {
+  it('says search is not set up and asks the owner to contact their administrator', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => answer({ enabled: false, variable: 'FACTORY_TRACE_ENDPOINT' })),
+      vi.fn(async () => answer({ enabled: false, variable: 'FACTORY_TRACE_BASE_URL' })),
     )
     render(<Page />)
-    await screen.findByText(en.history.off('FACTORY_TRACE_ENDPOINT'))
+    await screen.findByText(en.history.off)
+    expect(screen.queryByText(/FACTORY_TRACE_BASE_URL/)).toBeNull()
+    expect(screen.queryByText(/\bSet\b/)).toBeNull()
     expect(screen.queryByRole('button', { name: en.history.submit })).toBeNull()
   })
 

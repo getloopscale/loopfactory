@@ -33,9 +33,13 @@ import {
   CONFLICT_NOTE_OPENING,
   conflictingFiles,
   mergeIntegration,
+  rebaseIntegration,
+  rebaseProblems,
   resolutionProblems,
   withConflictFiles,
+  type RebaseResolver,
 } from './merge-base'
+import { rewriteAuthors } from './commit-author'
 import { artifactsAt, storeEvidence } from './artifacts'
 import { evidenceOfNote } from './ci-wait'
 import { BaseProbe, sameChecks } from './base-checks'
@@ -62,11 +66,14 @@ import {
   type GithubGate,
   type GithubStep,
 } from './credential-renewal'
+import { downloadPrivateGoModules, type ReadTokenStep } from './go-modules'
 import { deliverPreRelease, describeDelivery, type Handed } from './integration'
+import { deliveredAsPullRequest } from './await-ci'
 import type { ChangeFacts, ChangeSize } from './change-size'
-import { enterMerge } from './merge-task'
+import { enterMerge, type MergeDetail } from './merge-task'
 import { assessmentFor, assessRisk } from './risk'
 import type { RiskAssessment } from '../../shared/panel'
+import { queueEvaluation } from '../evals/evaluate-change'
 import { heldForEvaluation, heldForReview } from '../evals/cases'
 import {
   DEFAULT_CHECKS,
@@ -96,6 +103,8 @@ import {
   securityFloor,
   securitySurfacesOf,
 } from './diff-facts'
+import { guardWaivers } from './guard-waivers'
+import { acceptanceWaivers } from './acceptance-waivers'
 import {
   skippedBecause,
   decideSecurity,
@@ -120,6 +129,7 @@ import {
   parseNewChangePlan,
   planAgainPrompt,
   renderChangePlan,
+  withWaivers,
   type ChangePlan,
 } from './change-plan'
 import { restoreSession, saveSession, SESSION_ROLES, type SessionRole } from './agent-session'
@@ -204,6 +214,7 @@ import {
 import {
   assertIsolated,
   createIsolatedSandbox,
+  imageEgress,
   restoreIsolatedSandbox,
   type IsolatedSandbox,
   type EgressRule,
@@ -239,7 +250,7 @@ export type RunContext = {
    */
   startingOver?: Continuation
   /** The builder starts with readiness answers. Security also needs answers given during the build. */
-  clarifications?: (Clarification & { origin: 'readiness' | 'agent' })[]
+  clarifications?: (Clarification & { origin: 'readiness' | 'agent'; questionId?: number })[]
   /** Times the steps of `Run.open` for the `sandbox_prepared` log line; untimed when absent. */
   preparation?: Preparation
   /**
@@ -261,7 +272,7 @@ type Timeouts = NonNullable<RunTaskDeps['timeouts']>
  */
 
 /** Why approved work is handed to a person instead of integrated, said on the issue and the task. */
-type Held = { headline: string; reason: string; cause: HandoffCause }
+type Held = { trial?: boolean; headline: string; reason: string; cause: HandoffCause }
 
 const reviewDisagreement = (reason: string): Held => ({
   headline: 'The code and security reviewers disagree',
@@ -302,6 +313,25 @@ export function heldFor(evaluated: string[], reviewed: string[]): Held | undefin
 
 /** The stages that end a run; a task goes through them again when a person sends it back. */
 const ENDING_STAGES = ['done', 'released', 'handoff', 'failed', 'cancelled'] as const
+
+/**
+ * What a `done` event delivered when it finished `headSha` at a pull request left open and ready for its repository
+ * to merge (#1550), for an unchanged send-back to give back (#1627); nothing for another commit, another delivery,
+ * or a pull request that was refused and so waited for nobody.
+ */
+export function finishedDelivery(
+  detail: unknown,
+  headSha: string,
+): { delivery: 'pull_request'; change?: unknown; risk?: unknown } | undefined {
+  if (!deliveredAsPullRequest(detail)) return undefined
+  const done = detail as Record<string, unknown>
+  if (done.sha !== headSha || done.integrationError) return undefined
+  return {
+    delivery: 'pull_request',
+    ...(done.change ? { change: done.change } : {}),
+    ...(done.risk ? { risk: done.risk } : {}),
+  }
+}
 
 export const DEFAULT_TIMEOUTS: Timeouts = { sandboxMs: 90 * 60_000, agentMs: 45 * 60_000 }
 
@@ -417,6 +447,8 @@ export class Run {
 
   /** The merge commit the merge agent resolved: the review reads only that resolution (#227). */
   private resolvedMerge: string | undefined
+  /** The integration heads this run merged into the work: their commits are never given the commit author. */
+  private mergedHeads: string[] = []
   /** The head of the integration branch `mergedBeforeIntegration` fetched, which approved work is compared with. */
   private integrationHead: string | undefined
   /**
@@ -470,6 +502,17 @@ export class Run {
     // tools this sandbox does not have, and they are not this factory's gate, which is the checks and the
     // review. `-c` outranks the repository's own `core.hooksPath`.
     return `GIT_CONFIG_GLOBAL=${GITCONFIG} git -c core.hooksPath=/dev/null -C ${this.repoDir}`
+  }
+  /**
+   * Writes the factory's commit identity into the sandbox: the App, and the repository's commit author when it
+   * has one (#1551). Written again before each of the factory's own commits, since an agent pass may have
+   * changed the file in between.
+   */
+  private async writeIdentity(): Promise<void> {
+    await this.backend.uploadFile(
+      GITCONFIG,
+      gitConfig(this.c.deps.author, this.c.repo.commitAuthor),
+    )
   }
   private get timeouts(): Timeouts {
     return fitToSession(this.c.deps.timeouts ?? DEFAULT_TIMEOUTS, this.c.deps.sandbox.maxSessionMs)
@@ -776,6 +819,7 @@ export class Run {
         githubEgress(c.token),
         ...agentEgress,
         { domain: 'registry.npmjs.org' },
+        ...imageEgress(c.repo.sandboxImage),
         ...c.repo.egress.map((domain) => ({ domain })),
       ],
     }
@@ -797,8 +841,9 @@ export class Run {
 
     // The clone and the fetch of the branch are the factory's own git: the credential is on only for them.
     const online: GithubStep = (step) => gateOf(spec.egress).during(step)
+    const withToken: ReadTokenStep = (step, token) => gateOf(spec.egress).during(step, token)
     const { repoDir, baseSha } = await prep.step('clone', () =>
-      Run.checkout(c, sandbox.backend, online),
+      Run.checkout(c, sandbox.backend, online, withToken),
     )
     // A restored disk can still hold another role's or a formerly trusted pass's files.
     if (c.resuming) await must(sandbox.backend, resetSkills)
@@ -908,9 +953,16 @@ export class Run {
 
   /**
    * The clone and the fetch of the branch are the factory's own git: `online` attaches the credential for each of
-   * them alone, and every local step (the checkout, `rev-parse`) runs without it.
+   * them alone, and every local step (the checkout, `rev-parse`) runs without it. The private Go modules of the
+   * checkout are downloaded last, with a read token for their repositories held by `withToken` (#1605), so no
+   * check or agent needs a credential to build.
    */
-  private static async checkout(c: RunContext, backend: SandboxBackend, online: GithubStep) {
+  private static async checkout(
+    c: RunContext,
+    backend: SandboxBackend,
+    online: GithubStep,
+    withToken: ReadTokenStep,
+  ) {
     const { resuming, continuation, branch, row } = c
     if (resuming) return { repoDir: resuming.repoDir, baseSha: resuming.baseSha }
     const { repoDir } = await cloneRepository(
@@ -932,6 +984,13 @@ export class Run {
     } else {
       await must(backend, `git -C ${repoDir} checkout -b ${branch}`)
     }
+    // What the token may read comes from the integration branch's commit, never from a branch an agent wrote.
+    await downloadPrivateGoModules(backend, repoDir, row.repository.split('/')[0]!, {
+      trustedRef: baseSha,
+      mintRead: async (repositories) =>
+        (await c.deps.github.installationToken(row.repository, { read: repositories })).token,
+      online: withToken,
+    })
     return { repoDir, baseSha }
   }
 
@@ -1405,6 +1464,22 @@ export class Run {
     return (await deps.github.installationToken(row.repository, { workflows: true })).token
   }
 
+  /** Whether this run already made its open pull request a draft before pushing to it. */
+  private drafted = false
+
+  /**
+   * A repository that keeps its own merge (`delivery: 'pull_request'`) runs its CI once, on the head the factory hands
+   * over: the pull request is a draft while the run pushes to it, and `openForMerge` marks it ready at the end. So an
+   * open pull request is made a draft before the run's first push. A repository the factory integrates, and work with
+   * no pull request yet, are left as they are.
+   */
+  private async draftBeforePush(): Promise<void> {
+    const { repo, row } = this.c
+    if (this.drafted || repo.delivery !== 'pull_request' || !row.pullRequestUrl) return
+    await this.holdForPerson(row.pullRequestUrl)
+    this.drafted = true
+  }
+
   /** Commits whatever the agent left in the checkout and pushes it. Returns the new head. */
   private async commitAndPush(message: string, detail: Record<string, unknown>): Promise<string> {
     const { deps, taskId, branch, state } = this.c
@@ -1429,10 +1504,21 @@ export class Run {
     // ever parsed by a shell (the SDK does not export its quoting helper).
     // What the agent committed by itself (a merge, say) goes as it is, with nothing added to it.
     if (uncommitted) {
-      await backend.uploadFile(GITCONFIG, gitConfig(deps.author))
+      await this.writeIdentity()
       await backend.uploadFile(COMMIT_MESSAGE, `${message}\n`)
       await must(backend, `${git} add -A`)
       await must(backend, `${git} commit -F ${COMMIT_MESSAGE}`)
+    }
+    // A repository with a commit author gets it on every commit that leaves, a merge the agent made by itself
+    // included; commits the integration branch or GitHub already has are never rewritten (#1551).
+    const commitAuthor = this.c.repo.commitAuthor
+    if (commitAuthor) {
+      await this.writeIdentity()
+      await rewriteAuthors(backend, git, commitAuthor, [
+        this.remoteHead,
+        this.baseSha,
+        ...this.mergedHeads,
+      ])
     }
     // What is about to leave the sandbox, kept so a refused push can be explained.
     const since = uncommitted ? 'HEAD~1' : this.remoteHead || this.baseSha
@@ -1443,6 +1529,7 @@ export class Run {
       // HEAD, not the local branch: an agent that ran `git checkout <sha> --` left HEAD detached, and pushing
       // the branch name then sent nothing, exited 0 and let the run verify a commit GitHub never had.
       const token = await this.pushToken()
+      await this.draftBeforePush()
       const network = await this.network()
       await pushWithRetry(
         backend,
@@ -1660,7 +1747,9 @@ export class Run {
   private async planChange(): Promise<void> {
     const { deps, taskId, resuming, continuation, state } = this.c
     if (resuming || continuation) {
-      this.plan = await this.storedPlan()
+      const stored = await this.storedPlan()
+      // The ids the owner waived in a send-back are not held in the review (#1684).
+      this.plan = stored && withWaivers(stored, await acceptanceWaivers(deps.db, taskId))
       return
     }
     if (!(deps.planFirst ?? true) || !this.builder.resume) return
@@ -1858,6 +1947,8 @@ export class Run {
   /**
    * A person asked for a change and the agent found nothing to change (the test was already there,
    * say). That is an answer, not a failure: the pull request stays as it was, and the person reads why.
+   * Work that waited for nothing goes back to a person; work whose head is the commit it last finished on
+   * goes back to `done` and its wait (#1627).
    */
   private async answeredWithNoChange(first: HarnessResult): Promise<RunResult | undefined> {
     const { deps, taskId, row, api, branch, continuation } = this.c
@@ -1873,6 +1964,33 @@ export class Run {
     )
     // `done` means integrated, or waiting for CI to integrate: any other work waits for a person.
     if (!(row.mergedSha || row.resolvedSha || row.awaitingCiSha)) {
+      // The send-back cleared the wait, but the head is the commit the task last finished on (#1627): it goes
+      // back to waiting at its ready pull request, as its `done` event delivered it.
+      const finished = finishedDelivery(await this.lastDone(), row.headSha)
+      if (finished) {
+        await enterRunStage(
+          deps.db,
+          taskId,
+          'done',
+          {
+            branch,
+            sha: row.headSha,
+            pullRequestUrl: row.pullRequestUrl,
+            ...finished,
+            unchanged: true,
+            agentSummary: first.summary.slice(0, 4_000),
+            costUsd: this.cost,
+          },
+          { awaitingCiSha: row.headSha },
+        )
+        return {
+          status: 'done',
+          branch,
+          sha: row.headSha,
+          pullRequestUrl: row.pullRequestUrl,
+          summary: first.summary,
+        }
+      }
       const held = await this.previousHandoff()
       const reason = `the rework changed nothing, so the work still waits for a person${held.reason ? `: ${held.reason}` : ''}`
       await this.holdForPerson(row.pullRequestUrl)
@@ -1910,6 +2028,18 @@ export class Run {
       pullRequestUrl: row.pullRequestUrl,
       summary: first.summary,
     }
+  }
+
+  /** The detail of the task's latest `done` event, or nothing when it never finished. */
+  private async lastDone(): Promise<unknown> {
+    const { deps, taskId } = this.c
+    const [done] = await deps.db
+      .select({ detail: stageEvent.detail })
+      .from(stageEvent)
+      .where(and(eq(stageEvent.taskId, taskId), eq(stageEvent.stage, 'done')))
+      .orderBy(desc(stageEvent.id))
+      .limit(1)
+    return done?.detail
   }
 
   /**
@@ -2251,13 +2381,147 @@ export class Run {
     const { branch, state } = this.c
     state.current = 'push'
     const base = `${integrationBranch(this.c.repo)} at ${this.baseSha.slice(0, 7)}`
-    const merged = await this.mergeHead(this.baseSha, 1, { mergeBase: this.baseSha })
+    const merged = await this.integrateHead(this.baseSha, 1, { mergeBase: this.baseSha })
     if ('upToDate' in merged) {
       throw new StageFailure(
         `${branch} already holds ${base}, so merging it makes no commit for the required checks to run on again`,
       )
     }
     return merged.sha
+  }
+
+  /**
+   * Whether the integration branch is brought into the work by rebasing the work onto it (#1611): a repository that
+   * keeps the merge (`delivery: 'pull_request'`) merges the factory's pull requests with a rebase, which a merge
+   * commit on the branch would refuse.
+   */
+  private get rebasesOntoBase(): boolean {
+    return this.c.repo.delivery === 'pull_request'
+  }
+
+  /** Brings `head`, a commit of the integration branch, into the work: a rebase or a merge, as the repository merges. */
+  private integrateHead(
+    head: string,
+    attempt: number,
+    detail: Record<string, unknown>,
+  ): Promise<{ sha: string; resolved: boolean } | { upToDate: true }> {
+    return this.rebasesOntoBase
+      ? this.rebaseHead(head, attempt, detail)
+      : this.mergeHead(head, attempt, detail)
+  }
+
+  /**
+   * Rebases the checked-out work onto `head`, a commit of the integration branch, and pushes it with the lease pinned
+   * to the head the factory pushed last (`commitAndPush`). Replaying a commit that needs no judgement is the factory's
+   * own git step; each commit that stops on a conflict that does goes to the merge agent (`resolveRebaseStop`). A result
+   * with a merge commit, an unmerged file or a conflict marker is refused (`rebaseProblems`). A rebase the merge agent
+   * resolved is remembered, so it is reviewed, as a resolved merge is.
+   */
+  private async rebaseHead(
+    head: string,
+    attempt: number,
+    detail: Record<string, unknown>,
+  ): Promise<{ sha: string; resolved: boolean } | { upToDate: true }> {
+    const { branch } = this.c
+    const { git } = this
+    const base = `${integrationBranch(this.c.repo)} at ${head.slice(0, 7)}`
+    const dirty = (
+      await must(this.backend, `git -C ${this.repoDir} status --porcelain`)
+    ).stdout.trim()
+    if (dirty !== '') {
+      throw new StageFailure(
+        `the checkout has uncommitted changes before rebasing onto ${head.slice(0, 7)}: ${dirty.split('\n').slice(0, 5).join(', ')}`,
+      )
+    }
+    await this.writeIdentity()
+    this.mergedHeads.push(head)
+    const work = (await must(this.backend, `${git} rev-parse HEAD`)).stdout.trim()
+    // The merge agent's pass can renew the session, which replaces the backend: each command reads the current one.
+    const live = { execute: (command: string) => this.backend.execute(command) } as SandboxBackend
+    const resolve: RebaseResolver = (stop) => this.resolveRebaseStop(head, work, stop, attempt)
+    const rebased = await rebaseIntegration(live, git, head, resolve)
+    if ('upToDate' in rebased) return rebased
+    if ('conflicts' in rebased) {
+      throw new StageFailure(
+        `the rebase of ${branch} onto ${base} was not resolved: ${rebased.conflicts.join(', ')} still conflict`,
+      )
+    }
+    const problems = await rebaseProblems(this.backend, git, { base: head })
+    if (problems.length > 0) {
+      throw new StageFailure(
+        `the rebase of ${branch} onto ${base} was not resolved: ${problems.join('; ')}`,
+      )
+    }
+    const message = `Rebase ${branch} onto ${base}`
+    if (rebased.resolved.length === 0) {
+      return {
+        sha: await this.commitAndPush(message, { ...detail, rebased: true }),
+        resolved: false,
+      }
+    }
+    const merger = this.merger ?? this.builder
+    const pushed = await this.commitAndPush(message, {
+      ...detail,
+      rebased: true,
+      resolvedBy: merger.name,
+      files: rebased.resolved.slice(0, 50),
+    })
+    this.resolvedMerge = pushed
+    this.resolutionPaths = rebased.resolved
+    return { sha: pushed, resolved: true }
+  }
+
+  /** The merge agent resolves the conflicts of one work commit a rebase onto `head` stopped on, staging them. */
+  private async resolveRebaseStop(
+    head: string,
+    work: string,
+    stop: { commit: string; files: string[] },
+    attempt: number,
+  ): Promise<void> {
+    const { deps, taskId, issue, row, branch, state } = this.c
+    const merger = this.merger ?? this.builder
+    const timeoutMs = await this.agentTimeout()
+    // Read after the agent's time is planned: a renewal there replaces the sandbox (#1213).
+    const { backend } = this
+    state.current = 'build'
+    await enterRunStage(deps.db, taskId, 'build', {
+      ...agentFacts(merger),
+      attempt,
+      merger: true,
+      rebase: true,
+      files: stop.files.slice(0, 50),
+    })
+    const result = await this.settle(merger, 'merger', attempt, (onEvent, live, selection) =>
+      merger.run(backend, {
+        onEvent,
+        ...selection,
+        live,
+        cwd: this.repoDir,
+        timeoutMs,
+        prompt: withInstructions(
+          this.instructions,
+          'merger',
+          mergerPrompt({
+            repo: row.repository,
+            issueNumber: row.issueNumber,
+            title: issue.title,
+            body: issue.body,
+            branch,
+            integration: integrationBranch(this.c.repo),
+            workSha: work,
+            baseSha: head,
+            files: stop.files,
+            knowledgeDir: this.feed?.dir,
+            rebase: { commit: stop.commit },
+          }),
+        ),
+      }),
+    )
+    if (!result.ok) {
+      throw new StageFailure(`the merge agent did not finish the conflicts: ${result.summary}`)
+    }
+    // The merge agent's pass could have written the identity file: the replayed commits take the factory's own.
+    await this.writeIdentity()
   }
 
   /**
@@ -2279,7 +2543,8 @@ export class Run {
         `the checkout has uncommitted changes before merging ${head.slice(0, 7)}: ${dirty.split('\n').slice(0, 5).join(', ')}`,
       )
     }
-    await backend.uploadFile(GITCONFIG, gitConfig(this.c.deps.author))
+    await this.writeIdentity()
+    this.mergedHeads.push(head)
     const merged = await mergeIntegration(backend, git, head)
     if ('upToDate' in merged) return merged
     if ('merged' in merged) {
@@ -2351,7 +2616,11 @@ export class Run {
     }
     const merging = await backend.execute(`${git} rev-parse -q --verify MERGE_HEAD`)
     const left = (await must(backend, `${git} diff --name-only --diff-filter=U`)).stdout.trim()
-    if (merging.exitCode === 0 && left === '') await must(backend, `${git} commit --no-edit`)
+    if (merging.exitCode === 0 && left === '') {
+      // The merge agent's pass could have written the identity file: the factory's commit takes its own.
+      await this.writeIdentity()
+      await must(backend, `${git} commit --no-edit`)
+    }
     const problems = await resolutionProblems(backend, git, { work, base: head })
     if (problems.length > 0) {
       throw new StageFailure(
@@ -2381,10 +2650,17 @@ export class Run {
   /** The hold of approved work over `paths` in this task's repository (#139), or nothing. */
   private heldOver(paths: string[]): Held | undefined {
     const { row, deps } = this.c
-    return heldFor(
-      heldForEvaluation(row.repository, paths, deps.ownRepository),
-      heldForReview(row.repository, paths, deps.ownRepository, this.gateScripts),
-    )
+    const evaluated = heldForEvaluation(row.repository, paths, deps.ownRepository)
+    const reviewed = heldForReview(row.repository, paths, deps.ownRepository, this.gateScripts)
+    const held = heldFor(evaluated, reviewed)
+    if (held && evaluated.length && !reviewed.length && deps.evaluationMode !== 'off') {
+      return {
+        ...held,
+        trial: true,
+        reason: `${HELD_FOR_A_PERSON}: review the trial evaluation of ${evaluated.join(', ')} and merge the draft yourself`,
+      }
+    }
+    return held
   }
 
   /** The stored results of the checks on `sha`. */
@@ -2411,7 +2687,7 @@ export class Run {
     )
     let target = sha
     if (held.exitCode !== 0) {
-      const merged = await this.mergeHead(head, attempt, {
+      const merged = await this.integrateHead(head, attempt, {
         mergeBeforeIntegration: true,
         base: head,
       })
@@ -2478,7 +2754,7 @@ export class Run {
       sha: merge,
       reviewer: last.reviewer,
       verdict: 'approve',
-      summary: `The approval of ${approved.slice(0, 7)} holds: merging ${integrationBranch(this.c.repo)} at ${head.slice(0, 7)} was clean and the checks passed on the merge. ${last.summary}`,
+      summary: `The approval of ${approved.slice(0, 7)} holds: ${this.rebasesOntoBase ? 'rebasing onto' : 'merging'} ${integrationBranch(this.c.repo)} at ${head.slice(0, 7)} was clean and the checks passed on the merge. ${last.summary}`,
       findings: last.findings as Finding[],
     })
   }
@@ -2508,9 +2784,15 @@ export class Run {
    * agent has to do it: a conflict that needs judgement leaves the branch as it was.
    */
   private async mergeWithoutAgent(): Promise<string | undefined> {
-    const { deps, branch } = this.c
+    const { branch } = this.c
     if (!this.c.continuation?.feedback?.startsWith(CONFLICT_NOTE_OPENING)) return undefined
-    await this.backend.uploadFile(GITCONFIG, gitConfig(deps.author))
+    // A repository that keeps the merge gets the work rebased, never a merge commit (#1611); a conflict that
+    // needs judgement goes to the merge agent, commit by commit, since the builder would merge.
+    if (this.rebasesOntoBase) {
+      const rebased = await this.rebaseHead(this.baseSha, 1, { mergeBase: this.baseSha })
+      return 'upToDate' in rebased ? undefined : rebased.sha
+    }
+    await this.writeIdentity()
     const merged = await mergeIntegration(this.backend, this.git, this.baseSha)
     if (!('merged' in merged)) return undefined
     const base = `${integrationBranch(this.c.repo)} at ${this.baseSha.slice(0, 7)}`
@@ -2702,7 +2984,7 @@ export class Run {
     // A commit of the integration branch that the run did not make gets no check run of the factory.
     if (!options.publish) return { results, here, verdict }
     await api.createCheckRun(row.repository, this.c.token, {
-      name: 'aifactory/verify',
+      name: 'loopfactory/verify',
       headSha: sha,
       conclusion: verdict.open ? 'success' : 'failure',
       title: verdict.open ? 'All checks passed' : 'Checks did not pass',
@@ -2756,6 +3038,7 @@ export class Run {
         plan: this.plan,
         issue,
         checkRuns: await this.checkRuns(),
+        waivers: guardWaivers(this.c.clarifications),
       },
     )
     this.risk = this.assess(sha, { touched, size, unplanned })
@@ -2983,6 +3266,7 @@ export class Run {
         plan: this.plan,
         issue: this.c.issue,
         checkRuns: await this.checkRuns(),
+        waivers: guardWaivers(this.c.clarifications),
       },
     )
     if (guards.some((g) => g.severity !== 'minor')) return undefined
@@ -3042,7 +3326,7 @@ export class Run {
     here: StoredCheck[],
     outcome: ReviewVerdict,
   ): Promise<RunResult | Reworked> {
-    const { taskId, row, branch, state } = this.c
+    const { taskId, branch, state } = this.c
     const secured = await this.secured(sha, attempt, here)
     if (secured) return secured
     const lensed = await this.lensed(sha, attempt)
@@ -3062,12 +3346,16 @@ export class Run {
       this.resolvedMerge === sha && this.heldOver([...this.touched, ...this.resolutionPaths])
     if (resolved) return this.handOver(sha, attempt, here, outcome, [], resolved)
     if (await this.nothingAhead(sha)) return this.approvedNoChange(sha)
-    // Labels can change while the builder works. Only the current issue decides this hold.
-    const readIssue = this.c.deps.fetchIssue ?? fetchIssue
-    const issue = await readIssue(row.repository, row.issueNumber, this.c.token)
-    const labels = issueLabels.safeParse(issue.labels)
-    if (!labels.success) throw new StageFailure('Could not confirm the issue labels before merging')
-    if (labels.data.includes(NEEDS_APPROVAL)) {
+    if (await this.noNetChange(sha)) {
+      // Commits that cancel each other are no work (#1572): the run ends as one that changed nothing.
+      const head = (this.integrationHead ?? '').slice(0, 7)
+      throw new StageFailure(
+        `${NO_CHANGE}: ${branch} has commits beyond ${integrationBranch(this.c.repo)} at ${head} but no net change against it, so there is no pull request to open${
+          this.summary ? `. The agent said: ${oneLine(this.summary).slice(0, 700)}` : ''
+        }`,
+      )
+    }
+    if (await this.needsApproval()) {
       return this.handOver(sha, attempt, here, outcome, [], {
         cause: 'owner_approval',
         headline: 'The issue asks for owner approval',
@@ -3076,7 +3364,29 @@ export class Run {
       })
     }
     state.current = 'merge'
-    await enterMerge(taskId, {
+    await enterMerge(taskId, await this.mergeDetail(sha, attempt, here, outcome))
+    return { status: 'merging', branch, sha, summary: this.summary }
+  }
+
+  /** Whether the issue asks for owner approval. Labels can change while the builder works, so the current issue decides. */
+  private async needsApproval(): Promise<boolean> {
+    const { row } = this.c
+    const readIssue = this.c.deps.fetchIssue ?? fetchIssue
+    const issue = await readIssue(row.repository, row.issueNumber, this.c.token)
+    const labels = issueLabels.safeParse(issue.labels)
+    if (!labels.success) throw new StageFailure('Could not confirm the issue labels before merging')
+    return labels.data.includes(NEEDS_APPROVAL)
+  }
+
+  /** What approved work at `sha` enters `merge` with: all the pull request and the delivery need. */
+  private async mergeDetail(
+    sha: string,
+    attempt: number,
+    here: StoredCheck[],
+    outcome: ReviewVerdict,
+  ): Promise<MergeDetail> {
+    const { row, branch } = this.c
+    return {
       branch,
       sha,
       attempts: attempt,
@@ -3108,8 +3418,7 @@ export class Run {
       }),
       ...(this.changeFacts ? { change: this.changeFacts } : {}),
       ...(this.risk ? { risk: this.risk } : {}),
-    })
-    return { status: 'merging', branch, sha, summary: this.summary }
+    }
   }
 
   /**
@@ -3128,6 +3437,23 @@ export class Run {
     const said = (ancestor.stderr || ancestor.stdout).trim().slice(-500)
     throw new StageFailure(
       `could not tell whether ${sha.slice(0, 7)} has commits beyond ${integrationBranch(this.c.repo)} at ${head.slice(0, 7)}: git exited ${ancestor.exitCode}: ${said}`,
+    )
+  }
+
+  /**
+   * Whether `sha` has the same tree as the integration head `mergedBeforeIntegration` fetched (#1572): commits that
+   * add and then remove the same files are ahead of it and change nothing. That head is merged into `sha` by then,
+   * so comparing the two trees is the net change of the work. As in `nothingAhead`, only git's own answer counts.
+   */
+  private async noNetChange(sha: string): Promise<boolean> {
+    const head = this.integrationHead
+    if (!head) return false
+    const diff = await this.backend.execute(`git -C ${this.repoDir} diff --quiet ${head} ${sha} --`)
+    if (diff.exitCode === 0) return true
+    if (diff.exitCode === 1) return false
+    const said = (diff.stderr || diff.stdout).trim().slice(-500)
+    throw new StageFailure(
+      `could not tell whether ${sha.slice(0, 7)} changes anything against ${integrationBranch(this.c.repo)} at ${head.slice(0, 7)}: git exited ${diff.exitCode}: ${said}`,
     )
   }
 
@@ -3538,60 +3864,74 @@ export class Run {
       })
     // The pull request opened earlier comes back as an earlier pass left it: ready, and with auto-merge on.
     await this.holdForPerson(pull.url)
-    await api.commentOnIssue(
-      row.repository,
-      this.c.token,
-      row.issueNumber,
-      handoffComment({
-        taskId,
-        // The task as the `handoff` stage leaves it: its commit on a draft pull request.
-        facts: {
-          stage: 'handoff',
-          headSha: sha,
-          mergedSha: row.mergedSha,
-          resolvedSha: row.resolvedSha,
-          draft: true,
-        },
-        headline: held?.headline ?? 'The factory could not get this approved',
-        reason,
-        pullRequestUrl: pull.url,
-        findings: outcome.findings,
-        summary: outcome.summary,
-        // `knowledge` is false only for a public issue by an untrusted author (`publicUntrusted`).
-        untrusted: this.c.knowledge === false,
-      }),
-    )
-    const handed = await this.deliver(sha, pull.url, attempt)
-    await enterRunStage(
-      deps.db,
+    const comment = handoffComment({
       taskId,
-      'handoff',
-      {
-        branch,
-        sha,
-        reason,
-        cause:
-          held?.cause ??
-          ((outcome.verdict === 'invalid'
-            ? 'review_unusable'
-            : 'review_plateau') satisfies HandoffCause),
-        pullRequestUrl: pull.url,
-        findings: outcome.findings,
-        costUsd: this.cost,
-        ...(this.changeFacts ? { change: this.changeFacts } : {}),
-        ...(this.risk ? { risk: this.risk } : {}),
-        attempts: attempt,
-        ...describeDelivery(handed),
+      // The task as the `handoff` stage leaves it: its commit on a draft pull request.
+      facts: {
+        stage: 'handoff',
+        headSha: sha,
+        mergedSha: row.mergedSha,
+        resolvedSha: row.resolvedSha,
+        draft: true,
       },
-      { pullRequestUrl: pull.url },
-    )
+      headline: held?.headline ?? 'The factory could not get this approved',
+      reason,
+      pullRequestUrl: pull.url,
+      findings: outcome.findings,
+      summary: outcome.summary,
+      // `knowledge` is false only for a public issue by an untrusted author (`publicUntrusted`).
+      untrusted: this.c.knowledge === false,
+    })
+    if (!held?.trial)
+      await api.commentOnIssue(row.repository, this.c.token, row.issueNumber, comment)
+    // A repository that keeps the merge gets no pre-release tag from the factory (#1550).
+    const handed =
+      this.c.repo.delivery === 'pull_request'
+        ? undefined
+        : await this.deliver(sha, pull.url, attempt)
+    const detail = {
+      branch,
+      sha,
+      reason,
+      cause:
+        held?.cause ??
+        ((outcome.verdict === 'invalid'
+          ? 'review_unusable'
+          : 'review_plateau') satisfies HandoffCause),
+      pullRequestUrl: pull.url,
+      findings: outcome.findings,
+      costUsd: this.cost,
+      ...(this.changeFacts ? { change: this.changeFacts } : {}),
+      ...(this.risk ? { risk: this.risk } : {}),
+      attempts: attempt,
+      ...(handed ? describeDelivery(handed) : {}),
+    }
+    if (held?.trial) {
+      // In `auto` the evaluation integrates work that passes, as an approval would (#1482).
+      const merge =
+        deps.evaluationMode === 'auto' && !(await this.needsApproval())
+          ? await this.mergeDetail(sha, attempt, here, outcome)
+          : undefined
+      await queueEvaluation(
+        taskId,
+        {
+          ...detail,
+          cause: 'agent_configuration',
+          integration: integrationBranch(this.c.repo),
+          ...(merge ? { merge } : {}),
+        },
+        comment,
+      )
+      return { status: 'evaluating', branch, sha, pullRequestUrl: pull.url }
+    }
+    await enterRunStage(deps.db, taskId, 'handoff', detail, { pullRequestUrl: pull.url })
     return {
       status: 'handoff',
       branch,
       sha,
       pullRequestUrl: pull.url,
       reason,
-      preRelease: 'tag' in handed ? handed.tag : undefined,
+      preRelease: handed && 'tag' in handed ? handed.tag : undefined,
     }
   }
 

@@ -2,7 +2,8 @@ import { itemRef } from './item-ref'
 import { and, desc, eq, isNull } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 
-import { getPool } from '../db'
+import type { PoolClient } from 'pg'
+import { getPool, type Database } from '../db'
 import * as schema from '../db/schema'
 import { stageEvent, task } from '../db/schema'
 import { createGithubApi, type GithubApi } from '../github/pulls'
@@ -16,6 +17,7 @@ import {
   describeDelivery,
   describeIntegration,
   integrate,
+  openForMerge,
   releaseByMode,
   type ApprovedWork,
   type Integrated,
@@ -50,6 +52,10 @@ export type MergeDetail = {
   change?: ChangeFacts
   /** The risk of the change at the reviewed commit (#470). */
   risk?: RiskAssessment | undefined
+  /** The evaluation that passed for held agent configuration in `auto` (#1482). */
+  evaluation?: unknown
+  /** The owner approved this commit in the panel after it was handed over (#1685), not the reviewer. */
+  approvedBy?: 'owner'
 }
 
 /** The change facts of the delivery, in the `done` event the indicators read. */
@@ -72,21 +78,55 @@ export async function enterMerge(taskId: number, detail: MergeDetail): Promise<v
     await drizzle(client, { schema }).transaction(async (tx) => {
       // Approved work of a task cancelled during its review neither waits in merge nor gets a job.
       await refuseUnlessRunMayRecord(tx as never, taskId)
-      const [event] = await tx
-        .insert(stageEvent)
-        .values({ taskId, stage: 'merge', detail })
-        .returning({ id: stageEvent.id })
-      await tx.update(task).set({ stage: 'merge' }).where(eq(task.id, taskId))
-      await jobBackend().enqueueInTransaction(client, {
-        name: 'merge-task',
-        input: { taskId, sha: detail.sha },
-        idempotencyKey: `merge-${event.id}`,
-        ...AHEAD_OF_RUNS,
-      })
+      await recordMerge(tx as never, client, taskId, detail)
     })
   } finally {
     client.release()
   }
+}
+
+/**
+ * The writes of `enterMerge` inside a transaction the caller holds on `client`, with whatever check it made: the
+ * `merge` event, the stage and the `merge-task` job keyed by the event.
+ */
+export async function recordMerge(
+  tx: Database,
+  client: PoolClient,
+  taskId: number,
+  detail: MergeDetail,
+): Promise<void> {
+  await writeMerge(tx, (input, key) => enqueueMergeJob(client, input, key), taskId, detail)
+}
+
+/** The job input of `merge-task`: the task and the commit it is pinned to. */
+export type MergeJobInput = { taskId: number; sha: string }
+
+/** Queues `merge-task` in the transaction `client` holds. */
+async function enqueueMergeJob(client: PoolClient, input: MergeJobInput, key: string) {
+  await jobBackend().enqueueInTransaction(client, {
+    name: 'merge-task',
+    input,
+    idempotencyKey: key,
+    ...AHEAD_OF_RUNS,
+  })
+}
+
+/**
+ * The writes of `recordMerge` with the job queued by `enqueue`, which must queue it in the transaction of `tx`
+ * (the panel's approval of a handed-over commit, #1685, queues it through its own transaction).
+ */
+export async function writeMerge(
+  tx: Database,
+  enqueue: (input: MergeJobInput, key: string) => Promise<void>,
+  taskId: number,
+  detail: MergeDetail,
+): Promise<void> {
+  const [event] = await tx
+    .insert(stageEvent)
+    .values({ taskId, stage: 'merge', detail })
+    .returning({ id: stageEvent.id })
+  await tx.update(task).set({ stage: 'merge' }).where(eq(task.id, taskId))
+  await enqueue({ taskId, sha: detail.sha }, `merge-${event.id}`)
 }
 
 /** What the last `merge` stage of the task recorded, or nothing when it never entered one. */
@@ -228,6 +268,7 @@ async function openAndIntegrate(
     branch: detail.branch,
     integration: integrationBranch(repo),
     title: detail.title,
+    ...(repo.delivery ? { delivery: repo.delivery } : {}),
   }
   // The claim: a task cancelled since the `merge_due` check is not in `merge` any more, and is left as it is.
   const claimed = await enterStageFrom(deps.db, row.id, ['merge'], 'pr', {
@@ -254,6 +295,10 @@ async function openAndIntegrate(
   // Opening the pull request took a call to GitHub; a cancel that came in meanwhile keeps it from being merged,
   // and the pull request it just opened is closed, so none is left open that no task owns.
   if ((await stageNow(deps.db, row.id)) !== 'pr') return abandoned(work, pull.number)
+  // A repository that keeps the merge gets its pull request and nothing else (#1550).
+  if (repo.delivery === 'pull_request') {
+    return awaitMerge(work, detail, pull.url, await openForMerge(work, pull))
+  }
   const integrated = await integrate(work, detail.sha, pull)
   if (integrated.awaitingChecks || integrated.heldUntil) {
     const waiting = await awaitChecks(work, detail, pull.url, integrated)
@@ -377,6 +422,43 @@ async function awaitChecks(
   return { status: 'done', branch, sha, pullRequestUrl, summary: detail.agentSummary }
 }
 
+/**
+ * The approved work of a repository that keeps the merge (`delivery: 'pull_request'`, #1550) waits at its open, ready
+ * pull request: the task is `done` with the verified commit in `awaitingCiSha`, and its `done` event records the
+ * delivery, so the `integrate-after-ci` cron sends it back when a required check fails and integrates it from the
+ * merge someone else makes, without merging, promoting or tagging anything. A pull request refused before anything
+ * touched it (another base, a fork) is recorded as the integration error and waits for nobody.
+ */
+async function awaitMerge(
+  work: ApprovedWork,
+  detail: MergeDetail,
+  pullRequestUrl: string,
+  opened: { ready: true } | { error: string },
+): Promise<MergeResult> {
+  const { branch, sha } = detail
+  const refused = 'error' in opened ? opened.error : undefined
+  const recorded = await enterStageFrom(
+    work.db,
+    work.taskId,
+    ['pr'],
+    'done',
+    {
+      branch,
+      sha,
+      pullRequestUrl,
+      costUsd: detail.costUsd,
+      attempts: detail.attempts,
+      agentSummary: detail.agentSummary,
+      ...changeOf(detail),
+      delivery: 'pull_request',
+      ...(refused ? { integrationError: refused } : {}),
+    },
+    refused ? { pullRequestUrl } : { pullRequestUrl, awaitingCiSha: sha },
+  )
+  if (!recorded) return leftWhileMerging(work.taskId, 'pr')
+  return { status: 'done', branch, sha, pullRequestUrl, summary: detail.agentSummary }
+}
+
 /** The integrated work gets its pre-release, the task is done, and the release mode says what follows. */
 async function delivered(
   deps: RunTaskDeps,
@@ -439,7 +521,7 @@ async function delivered(
           taskId: row.id,
           sha,
           mode: repo.releaseMode ?? deps.releaseMode,
-          actor: `agent:${detail.reviewer}`,
+          actor: detail.approvedBy === 'owner' ? 'human' : `agent:${detail.reviewer}`,
         },
       )
     : undefined

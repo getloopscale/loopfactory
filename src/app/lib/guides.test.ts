@@ -212,4 +212,10 @@ describe('what a save would change', () => {
       'Release: só uma pessoa libera → o padrão da fábrica',
     ])
   })
+
+  it('says how approved work is delivered (#1550)', () => {
+    expect(repoChanges({ ...repo, delivery: 'integrate' }, { delivery: 'pull_request' })).toEqual([
+      'Entrega: a fábrica faz o merge e publica → abre o pull request e para',
+    ])
+  })
 })

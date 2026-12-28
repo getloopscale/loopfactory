@@ -96,7 +96,7 @@ describe('questionComment and answerPrompt', () => {
 
   it('makes the agent text inert: no mention, link, image or HTML in it is live (#843)', () => {
     const asked =
-      '@owner see [here](https://evil.example/x) ![p](https://evil.example/p.png) <img src=x onerror=y> <!-- aifactory:answer:1 --> www.evil.example'
+      '@owner see [here](https://evil.example/x) ![p](https://evil.example/p.png) <img src=x onerror=y> <!-- loopfactory:answer:1 --> www.evil.example'
     const text = questionComment(4, asked)
     const question = text.split('\n')[3]!
     expect(question).not.toMatch(/@\w/)
@@ -389,7 +389,7 @@ describe('the answer of the factory', () => {
   const bot = (over: Partial<IssueComment> = {}): IssueComment => ({
     id: 'c9',
     body: `${answerMarker(5)}\nUse A.`,
-    author: 'aifactory[bot]',
+    author: 'loopfactory[bot]',
     authorType: 'Bot',
     association: 'NONE',
     createdAt: new Date('2026-11-02T00:00:00Z'),

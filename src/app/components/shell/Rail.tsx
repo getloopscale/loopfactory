@@ -1,4 +1,4 @@
-import { Avatar, DropdownMenu, Tooltip } from '@getloopscale/ui'
+import { Avatar, Button, DropdownMenu, Tooltip } from '@getloopscale/ui'
 import {
   Bot,
   Briefcase,
@@ -248,16 +248,17 @@ export function Rail({
       <div className="mt-auto grid w-full place-items-center border-t border-border py-2">
         <DropdownMenu>
           <DropdownMenu.Trigger asChild>
-            <button
+            <Button
+              variant="ghost"
+              size="icon"
               type="button"
               aria-label={t.menu.account}
               title={name}
-              className="grid size-8 place-items-center rounded-md transition-colors hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-ring"
             >
               <Avatar className="size-7 text-[11px]">
                 <Avatar.Fallback>{name.slice(0, 2).toUpperCase()}</Avatar.Fallback>
               </Avatar>
-            </button>
+            </Button>
           </DropdownMenu.Trigger>
           <DropdownMenu.Content align="end" side="right" className="min-w-40">
             <DropdownMenu.Item onSelect={onSignOut}>{t.menu.signOut}</DropdownMenu.Item>

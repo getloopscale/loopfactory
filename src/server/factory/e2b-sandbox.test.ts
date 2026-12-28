@@ -26,9 +26,11 @@ import {
   networkFor,
   SANDBOX_ENV,
   sandboxOptions,
+  templateFor,
   templateTagExists,
   UPLOAD_BATCH,
 } from './e2b-sandbox'
+import { E2B_BROWSER_TEMPLATE, E2B_GO_TEMPLATE, E2B_TEMPLATE } from './e2b-template'
 import { THIS_PROCESS, withLease } from './sandbox-lease'
 
 const spec = (egress: { domain: string; headers?: Record<string, string> }[]) => ({
@@ -361,6 +363,15 @@ describe('E2BBackend after the stream to a running command drops', () => {
   })
 })
 
+describe('the go image', () => {
+  it('starts from its own template, with the environment of the default one', () => {
+    expect(templateFor('go')).toBe(E2B_GO_TEMPLATE)
+    expect(templateFor('browser')).toBe(E2B_BROWSER_TEMPLATE)
+    expect(templateFor()).toBe(E2B_TEMPLATE)
+    expect(envFor('go')).toEqual(SANDBOX_ENV)
+  })
+})
+
 describe('the browser image', () => {
   it('adds the variables its Dockerfile sets, and only for it', () => {
     expect(envFor('browser')).toMatchObject({ ...SANDBOX_ENV, ...BROWSER_ENV })
@@ -399,16 +410,16 @@ describe('templateTagExists', () => {
 
   it('is true when the tag is on the template, and false when it is not', async () => {
     const getTags = vi.fn(async () => [{ tag: 'default' }, { tag: '1' }])
-    expect(await templateTagExists('aifactory-sandbox-browser:1', getTags)).toBe(true)
-    expect(getTags).toHaveBeenCalledWith('aifactory-sandbox-browser')
-    expect(await templateTagExists('aifactory-sandbox-browser:2', getTags)).toBe(false)
+    expect(await templateTagExists('loopfactory-sandbox-browser:1', getTags)).toBe(true)
+    expect(getTags).toHaveBeenCalledWith('loopfactory-sandbox-browser')
+    expect(await templateTagExists('loopfactory-sandbox-browser:2', getTags)).toBe(false)
   })
 
   it('is false for a template that is not there', async () => {
     const missing = async () => {
       throw error(404)
     }
-    expect(await templateTagExists('aifactory-sandbox-browser:1', missing)).toBe(false)
+    expect(await templateTagExists('loopfactory-sandbox-browser:1', missing)).toBe(false)
   })
 
   it('throws for a refusal or a failure, so it is not said to exist or to be missing', async () => {
@@ -416,7 +427,7 @@ describe('templateTagExists', () => {
       const failing = async () => {
         throw error(code)
       }
-      await expect(templateTagExists('aifactory-sandbox-browser:1', failing)).rejects.toThrow()
+      await expect(templateTagExists('loopfactory-sandbox-browser:1', failing)).rejects.toThrow()
     }
   })
 })
@@ -428,7 +439,7 @@ describe('sandboxOptions', () => {
       { E2B_API_KEY: 'k' },
     )
     expect(options.metadata).toMatchObject({
-      app: 'aifactory',
+      app: 'loopfactory',
       owner: 'task',
       taskId: '7',
       run: 'abc',

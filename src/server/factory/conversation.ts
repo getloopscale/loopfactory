@@ -23,7 +23,7 @@ import { resolveTimeouts } from './run-limit'
 import type { RunTaskDeps } from './run-types'
 import { withSandboxAccount } from './provider-keys'
 import { pauseOnRefusal } from './provider-pause-store'
-import { createIsolatedSandbox, type SandboxSpec } from './sandbox'
+import { createIsolatedSandbox, imageEgress, type SandboxSpec } from './sandbox'
 import { untilSlotFree } from './sandbox-slot'
 import { restoreSession, saveSession, storedSession } from './agent-session'
 import { CLAIM_STALE_MS, claimNext, type Message } from './message-claim'
@@ -375,6 +375,7 @@ export async function sandboxSpecFor(
       githubEgress(token),
       ...mergeEgress([await ready.harness.egress()]),
       { domain: 'registry.npmjs.org' },
+      ...imageEgress(repo.sandboxImage),
       ...repo.egress.map((domain) => ({ domain })),
     ],
   }

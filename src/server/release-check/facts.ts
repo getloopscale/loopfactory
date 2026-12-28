@@ -1,7 +1,14 @@
 import { and, asc, eq, inArray, isNotNull, lt } from 'drizzle-orm'
 
 import type { Database } from '../db'
-import { releaseCheckFinding, releaseCheckJourney, releaseCheckRound, task } from '../db/schema'
+import {
+  releaseCheckFinding,
+  releaseCheckJourney,
+  releaseCheckRound,
+  setting,
+  task,
+} from '../db/schema'
+import { parsePause, type ProviderPause } from '../factory/provider-pause'
 import { readPause } from '../factory/provider-pause-store'
 
 import type { ReleaseCheckMode, FiledBefore, RoundFacts, FindingState } from './decide'
@@ -17,6 +24,18 @@ export type ReleaseSource = {
   releases(repository: string): Promise<{ tag: string; publishedAt: Date }[]>
   /** The commit a tag points at. */
   commitOf(repository: string, tag: string): Promise<string>
+}
+
+/**
+ * Where the wait after a round whose agents hit their quota is kept (#1558), as a `ProviderPause`: in `setting`, as
+ * the sandbox provider's pause is, so every process reads the same one.
+ */
+export const QUOTA_PAUSE_KEY = 'release_check.quota_pause'
+
+/** The quota wait stored, or nothing when none is stored or what is stored is not one. */
+export async function readQuotaPause(db: Database): Promise<ProviderPause | null> {
+  const [row] = await db.select().from(setting).where(eq(setting.key, QUOTA_PAUSE_KEY))
+  return parsePause(row?.value)
 }
 
 /** A pre-release tag of the factory (`pre/...`) is never a release, even when published as one. */
@@ -48,6 +67,7 @@ export async function roundFacts(
     tested: rounds.filter((r) => r.state !== 'blocked').map((r) => r.tag),
     blocked: rounds.filter((r) => r.state === 'blocked').map((r) => r.tag),
     pause: await readPause(db),
+    quotaPause: await readQuotaPause(db),
     now: env.now ?? new Date(),
     running: rounds.some((round) => round.state === 'running'),
   }

@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { dockerSandboxProvider, removeStaleSandboxes } from './docker-sandbox'
 import { prepareDeclaredPackageManager } from './package-manager'
 import { SANDBOX_TOOLCHAIN } from './sandbox-toolchain'
-import { createIsolatedSandbox, terminals, type IsolatedSandbox } from './sandbox'
+import { createIsolatedSandbox, imageEgress, terminals, type IsolatedSandbox } from './sandbox'
 
 // Runs real containers: Docker must be up. It needs the internet for the allowed domains it reaches.
 // The rule of an HTTPS echo service carries a header: the proxy attaches it over HTTPS only, from rules only the
@@ -214,7 +214,7 @@ async function listed(): Promise<string[]> {
   const { execFileSync } = await import('node:child_process')
   return execFileSync(
     'docker',
-    ['ps', '-a', '--filter', 'label=aifactory.sandbox', '--format', '{{.Names}}'],
+    ['ps', '-a', '--filter', 'label=loopfactory.sandbox', '--format', '{{.Names}}'],
     {
       encoding: 'utf8',
     },
@@ -245,6 +245,60 @@ describe.runIf(process.env.FACTORY_BROWSER_E2E === '1')('the browser image', () 
       expect(run.stdout).toContain('<title>hello</title>')
     } finally {
       await browser.stop()
+    }
+  }, 600_000)
+})
+
+// A repository set to the go image: its unit tests and linters run with the Go module proxy and checksum database
+// as the only Go domains, with no credential. Opt-in, because it builds the go image on first use.
+describe.runIf(process.env.FACTORY_GO_E2E === '1')('the go image', () => {
+  it('runs go version, go test ./... on a small module with a dependency, task and golangci-lint', async () => {
+    const go = await createIsolatedSandbox(dockerSandboxProvider(), {
+      timeoutMs: 10 * 60_000,
+      egress: [{ domain: 'github.com' }, ...imageEgress('go')],
+      cacheKey: 'factory-go-e2e',
+      image: 'go',
+    })
+    const run = (command: string) => go.backend.execute(command, { timeoutMs: 300_000 })
+    try {
+      const version = await run('go version')
+      expect(version.exitCode).toBe(0)
+      expect(version.stdout).toContain(`go${SANDBOX_TOOLCHAIN.go}`)
+
+      const setup = await run(
+        [
+          'mkdir -p /tmp/gomod && cd /tmp/gomod',
+          `printf 'module example.com/hello\\n\\ngo 1.22\\n' > go.mod`,
+          `printf 'package hello\\n\\nimport "rsc.io/quote/v4"\\n\\nfunc Hello() string { return quote.Go() }\\n' > hello.go`,
+          `printf 'package hello\\n\\nimport "testing"\\n\\nfunc TestHello(t *testing.T) {\\n\\tif Hello() == "" {\\n\\t\\tt.Fatal("empty")\\n\\t}\\n}\\n' > hello_test.go`,
+          // The dependency comes through proxy.golang.org and is checked against sum.golang.org.
+          'go mod tidy',
+        ].join(' && '),
+      )
+      expect(setup.exitCode, setup.stderr).toBe(0)
+      const test = await run('cd /tmp/gomod && go test ./...')
+      expect(test.exitCode, test.stderr).toBe(0)
+      expect(test.stdout).toContain('ok')
+
+      const lint = await run('cd /tmp/gomod && golangci-lint run ./...')
+      expect(lint.exitCode, lint.stdout + lint.stderr).toBe(0)
+      expect((await run('task --version')).stdout).toContain(SANDBOX_TOOLCHAIN.task)
+      expect((await run('golangci-lint --version')).stdout).toContain(
+        SANDBOX_TOOLCHAIN.golangciLint,
+      )
+      expect((await run('helm version --short')).stdout).toContain(`v${SANDBOX_TOOLCHAIN.helm}`)
+      const truffle = await run('trufflehog --version 2>&1')
+      expect(truffle.stdout + truffle.stderr).toContain(SANDBOX_TOOLCHAIN.trufflehog)
+      expect((await run('/usr/local/kubebuilder/bin/kube-apiserver --version')).stdout).toContain(
+        `v${SANDBOX_TOOLCHAIN.envtest}`,
+      )
+      expect((await run('helmfile --version')).stdout).toContain(SANDBOX_TOOLCHAIN.helmfile)
+      const promtool = await run('promtool --version 2>&1')
+      expect(promtool.stdout + promtool.stderr).toContain(SANDBOX_TOOLCHAIN.promtool)
+      expect((await run('untt --help')).exitCode).toBe(0)
+      expect((await run("python3 -c 'import yaml'")).exitCode).toBe(0)
+    } finally {
+      await go.stop()
     }
   }, 600_000)
 })

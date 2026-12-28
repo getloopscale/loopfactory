@@ -6,7 +6,7 @@ import {
   type SetupSentences,
 } from '../../../shared/setup-say'
 import { DOCTOR_SAY_EN, DOCTOR_TRIED_EN } from '../../../shared/doctor-say'
-import type { CalibrationSignal } from '../../../shared/panel'
+import type { CalibrationSignal, LoopTraceStatus } from '../../../shared/panel'
 
 const setupSentences: SetupSentences = SETUP_SAY_EN
 
@@ -155,6 +155,10 @@ export const en = {
     closeJourneys: 'Hide what was checked',
     question: 'The question',
     answerLabel: 'Your answer',
+    waiveDeletedTest: (path: string) =>
+      `The deletion of ${path} is wanted: withdraw the review's finding for it`,
+    changesAcceptance:
+      'This answer changes what the work must do: the review holds the work against it',
     send: 'Send answer',
     answered: 'Answer sent. The work goes on.',
     priority: 'Priority',
@@ -379,7 +383,7 @@ export const en = {
       nothingOpen: 'Nothing open.',
       noMetrics: 'No indicator has a point for this repository yet.',
       usual: (value: string) => `usual ${value}`,
-      outOfBand: 'out of its band',
+      outOfBand: 'Out of its band',
       costByRole: 'Cost by role',
       costByRoleLede: 'Every repository together, over everything recorded.',
       runs: (count: number) => `${count} passes`,
@@ -492,7 +496,7 @@ export const en = {
       review: 'Returned: changes requested',
       other: 'Returned from Delivered',
     },
-    returnedWhen: (label: string, when: string) => `${label} · ${when}`,
+    returnedWhen: (label: string, when: string) => `${label}, ${when}`,
     merge: {
       merging: (n: number) => `${n} merging`,
       opening_pr: (n: number) => `${n} opening the pull request`,
@@ -510,7 +514,7 @@ export const en = {
     orderLabel: 'Order',
     order: { newest: 'Newest', oldest: 'Oldest', cost: 'Highest cost' },
     summary: (active: number, needYou: number) =>
-      `${active} active ${active === 1 ? 'task' : 'tasks'} · ${needYou} ${needYou === 1 ? 'needs' : 'need'} you`,
+      `${active} active ${active === 1 ? 'task' : 'tasks'}, ${needYou} ${needYou === 1 ? 'needs' : 'need'} you`,
     noMatch: 'No task matches the filters.',
     origin: {
       person: 'opened by a person',
@@ -538,8 +542,8 @@ export const en = {
       on_track: 'On track',
       at_risk: 'At risk',
       overdue: 'Overdue',
-      running: (time: string, status: string) => `Lead time ${time} · ${status}`,
-      delivered: (time: string, status: string) => `Delivered in ${time} · ${status}`,
+      running: (time: string, status: string) => `Lead time ${time}, ${status}`,
+      delivered: (time: string, status: string) => `Delivered in ${time}, ${status}`,
     },
     steps: {
       planning: 'planning',
@@ -590,31 +594,31 @@ export const en = {
     attention: 'Needs a person',
   },
   stages: {
-    intake: 'queued',
-    sandbox: 'starting sandbox',
-    plan: 'planning',
-    build: 'building',
-    push: 'pushing',
-    verify: 'running checks',
-    review: 'in review',
-    waiting: 'waiting for you',
-    merge: 'merging',
-    pr: 'opening pull request',
-    done: 'pull request open',
-    released: 'released',
-    handoff: 'handed to a person',
-    failed: 'failed',
-    cancelled: 'cancelled',
-    alreadyResolved: 'already resolved',
-    integrated: 'integrated',
-    waitingForChecks: 'waiting for CI',
-    awaitingMerge: 'approved, awaiting merge',
-    waitingForLimit: 'waiting for the limit',
-    willRetry: 'will retry',
-    waitingForIssue: 'waiting for another issue',
-    waitingForBase: 'waiting for the base to pass',
-    passed: 'passed',
-    checkFailed: 'failed',
+    intake: 'Queued',
+    sandbox: 'Starting sandbox',
+    plan: 'Planning',
+    build: 'Building',
+    push: 'Pushing',
+    verify: 'Running checks',
+    review: 'In review',
+    waiting: 'Waiting for you',
+    merge: 'Merging',
+    pr: 'Opening pull request',
+    done: 'Pull request open',
+    released: 'Released',
+    handoff: 'Handed to a person',
+    failed: 'Failed',
+    cancelled: 'Cancelled',
+    alreadyResolved: 'Already resolved',
+    integrated: 'Integrated',
+    waitingForChecks: 'Waiting for CI',
+    awaitingMerge: 'Approved, awaiting merge',
+    waitingForLimit: 'Waiting for the limit',
+    willRetry: 'Will retry',
+    waitingForIssue: 'Waiting for another issue',
+    waitingForBase: 'Waiting for the base to pass',
+    passed: 'Passed',
+    checkFailed: 'Failed',
   },
   time: {
     secondsAgo: (n: number) => `${n}s ago`,
@@ -657,6 +661,11 @@ export const en = {
       reviews: 'Reviews',
     },
     loading: 'Loading…',
+    notFound: {
+      title: (id: number) => `Task #${id} not found`,
+      body: 'It may have been removed, or the link is old or mistyped.',
+      back: 'Back to the inbox',
+    },
     attempts: (n: number) => `${n} of 3 attempts`,
     preRelease: (tag: string) => `Pre-release ${tag}`,
     release: (tag: string) => `Release ${tag}`,
@@ -672,7 +681,7 @@ export const en = {
     issueClosedAtRelease: 'Issue closed at release',
     issueUpdateFailed: 'Issue update failed',
     issueCommentPosted: 'Comment posted on the issue',
-    deliveryMeta: (sha: string, actor: string, when: string) => `on ${sha} by ${actor} · ${when}`,
+    deliveryMeta: (sha: string, actor: string, when: string) => `on ${sha} by ${actor}, ${when}`,
     timeline: 'Timeline',
     timelineView: {
       where: 'Where the time went',
@@ -705,8 +714,9 @@ export const en = {
     artifactOmitted: (reason: string) => `Not kept: ${reason}`,
     evidence: 'Evidence',
     noChecks: 'No checks have run yet.',
-    evidenceMeta: (sha: string, exit: number, secs: string) =>
-      `on ${sha} · exit ${exit} · ${secs} s`,
+    noChecksAsked:
+      'No check has run: the agent stopped to ask before its work was checked. The checks run after your answer.',
+    evidenceMeta: (sha: string, exit: number, secs: string) => `on ${sha}, exit ${exit}, ${secs} s`,
     testProof: 'Test proof',
     testProofOutcome: {
       proven: 'Proven: the tests fail on the base',
@@ -714,7 +724,7 @@ export const en = {
       no_tests: 'No test file changed',
       not_run: 'Not run',
     },
-    testProofMeta: (sha: string, files: number) => `on ${sha} · ${files} test files`,
+    testProofMeta: (sha: string, files: number) => `on ${sha}, ${files} test files`,
     output: 'Output',
     reviews: 'Reviews',
     securityReviews: 'Security review',
@@ -724,6 +734,16 @@ export const en = {
     notReviewed: 'Not reviewed yet.',
     reviewLine: (round: number, verdict: string) => `Attempt ${round}: ${verdict}`,
     reviewedOn: (reviewer: string, sha: string) => `${reviewer} on ${sha}`,
+    failedChecks: 'Checks that failed',
+    failedCheckMeta: (exit: number) => `exit ${exit}`,
+    failedCheckTimedOut: 'stopped at its time limit',
+    failedCheckNext: {
+      waiting:
+        'Next: answer the question below. The checks run again on what the agent does after it.',
+      handoff: 'Next: the factory stopped with this check red. Decide with the actions above.',
+      failed: 'Next: the run ended with this check red. Retry it, or change the issue.',
+    },
+    openEvidence: 'See every check in Evidence',
   },
   conversation: {
     goesTo: (role: string) => `your messages go to the ${role}, not to this agent`,
@@ -789,8 +809,8 @@ export const en = {
     failedSteps: (n: number) => `${n} failed`,
     worked: (time: string) => `worked for ${time}`,
     pass: (who: string, engine: string | null) =>
-      engine ? `${who} started · ${engine}` : `${who} started`,
-    doing: (what: string, time: string) => `${what} · ${time}`,
+      engine ? `${who} started with ${engine}` : `${who} started`,
+    doing: (what: string, time: string) => `${what}, ${time}`,
     working: 'working',
     running: (tool: string, target: string) =>
       target ? `running ${tool} ${target}` : `running ${tool}`,
@@ -838,6 +858,8 @@ export const en = {
     heading: 'What do you want to do?',
     waitingForChecks:
       "GitHub merges this pull request once the repository's required checks pass, and the factory finishes the integration then. A check that fails sends the work back to the agent.",
+    waitingForMerge:
+      'This repository keeps its own merge: the pull request is open and ready, and the factory merges, promotes and tags nothing. Once someone merges it, the task is integrated and its issue closed. A required check that fails sends the work back to the agent.',
     waitingOnBase: (checks: string, branch: string) =>
       `This task waits for ${checks} to pass on the integration branch ${branch}: the checks it failed fail there too, so they are not the task's. The factory goes on once the branch passes them.`,
     releaseWaitBefore: 'The release pull request',
@@ -863,6 +885,8 @@ export const en = {
     askChanges: 'Ask for changes',
     changesPlaceholder: 'What should change? The agent continues from the branch it pushed.',
     sendBack: 'Send back',
+    waiveAcceptance: (id: string, statement: string) =>
+      `Accept the work without ${id}: ${statement}`,
     sentBack: 'Sent back to the agent.',
     sendBackWaiting: 'A send-back waits for its run to start. Withdraw it to correct the note.',
     withdraw: 'Withdraw send-back',
@@ -1032,8 +1056,8 @@ export const en = {
       search: 'Search repositories',
       none: 'No repository matches.',
       empty: 'The App reaches no repository yet. Install it on GitHub and choose the repositories.',
-      private: 'private',
-      public: 'public',
+      private: 'Private',
+      public: 'Public',
       pick: 'Turn on',
       picking: 'Turning on…',
       chosen: (name: string) => `${name} is turned on.`,
@@ -1129,10 +1153,10 @@ export const en = {
     noneTitle: 'The App reaches no repository yet',
     noneDescription:
       'Install it on GitHub and choose the repositories it may work in, then refresh.',
-    private: 'private',
-    public: 'public',
+    private: 'Private',
+    public: 'Public',
     noAccess: 'App has no access',
-    enabled: 'enabled',
+    enabled: 'Enabled',
     enable: 'Enable',
     disable: 'Disable',
     settings: {
@@ -1141,8 +1165,9 @@ export const en = {
       sandboxImage: 'Sandbox image',
       imageDefault: 'Default',
       imageBrowser: 'With a headless browser',
+      imageGo: 'With Go, task and golangci-lint',
       sandboxImageHelp:
-        'The browser image has Chromium at /usr/bin/chromium for checks that drive one. Add ` @artifacts dir/` at the end of a check line to keep the files it writes there.',
+        'The browser image has Chromium at /usr/bin/chromium for checks that drive one. The Go image has Go, task and golangci-lint, and fetches modules through proxy.golang.org. Add ` @artifacts dir/` at the end of a check line to keep the files it writes there.',
       checksPlaceholder: 'Empty runs npm test. For example: unit: pnpm test',
       integrationChecks: 'Integration checks, one per line as name: command',
       integrationChecksPlaceholder: 'Empty runs none. For example: e2e: pnpm test:e2e',
@@ -1180,6 +1205,13 @@ export const en = {
       ask: 'Let the agent ask me questions on the issue when something is unclear',
       reviewPulls:
         'Review pull requests the factory did not open, when their author can write to the repository (a comment, never an approval)',
+      commitAuthor: 'Commit author',
+      commitAuthorName: 'Commit author name',
+      commitAuthorEmail: 'Commit author email',
+      commitAuthorNamePlaceholder: 'The App (the default)',
+      commitAuthorEmailPlaceholder: 'owner@example.com',
+      commitAuthorHelp:
+        "The author of every commit the factory makes in this repository: the builder's, the merge agent's and its own merges, with no Co-authored-by or other trailer. The GitHub App stays the committer, so GitHub shows the commit as authored by this person and committed by the App. The factory does not sign its commits, so GitHub shows no Verified badge on them, as on its other commits. Merges GitHub makes itself through a pull request keep the App as author. Leave both empty to keep the App as author.",
       builder: 'Builder',
       reviewer: 'Reviewer',
       release: 'Release',
@@ -1188,6 +1220,11 @@ export const en = {
       manual: 'Only me, from the panel',
       trial: 'Record what an agent would do',
       auto: 'An agent may release',
+      delivery: 'Delivery',
+      integrate: 'The factory merges, pre-releases and releases',
+      pullRequest: 'Open the pull request and stop: someone else merges it',
+      deliveryAssistContext:
+        'How the factory delivers approved work in this repository. Answer with exactly one word: `integrate` when the factory merges its own pull request, promotes it to develop with a pre-release tag and releases it, or `pull_request` when it only opens the pull request against the integration branch, marks it ready and waits, because a person or a merge queue run by someone else merges it. With `pull_request` the factory never merges, promotes or tags; a required check that fails still sends the work back, and the task is integrated and its issue closed once someone merges.',
       save: 'Save settings',
     },
   },
@@ -1223,12 +1260,12 @@ export const en = {
     title: 'Setup',
     checkAgain: 'Check again',
     loading: 'Loading…',
-    status: { ok: 'ready', warn: 'check', missing: 'needed' },
+    status: { ok: 'Ready', warn: 'Check', missing: 'Needed' },
     readyTitle: 'Ready to build',
     readyDescription: 'Open Requests to describe the work and follow it until it goes live.',
     planTheWork: 'Plan the work',
     notReadyTitle: 'Not ready yet',
-    notReadyDescription: 'Fix the lines marked needed, then check again.',
+    notReadyDescription: 'Fix the lines marked Needed, then check again.',
     sampleTitle: 'See one task go end to end',
     sampleDescription:
       'Before anything is connected, watch a recorded run of a real task, from the issue to the release.',
@@ -1259,9 +1296,9 @@ export const en = {
       retry: 'Retry notification status',
       allRequests: 'Notify me about every request',
       label: 'Notifications on this device',
-      off: 'off',
-      on: 'on',
-      notConfigured: 'not configured',
+      off: 'Off',
+      on: 'On',
+      notConfigured: 'Not configured',
       unsupported:
         'This browser cannot receive notifications. Install the panel and open it over HTTPS.',
       notConfiguredHelp:
@@ -1325,6 +1362,12 @@ export const en = {
     setupUnknown: 'Setup has not said yet whether the factory is ready to take work.',
     since: (when: string) => `since ${when}`,
     task: (id: number) => `Task ${id}`,
+    snapshot: (id: string) => `Snapshot ${id}`,
+    confirmSnapshot: (id: string) => `Delete snapshot ${id}? It cannot be recovered.`,
+    /** What kind of problem a finding is, instead of the raw `stalled` or `orphaned`. */
+    findingKind: { stalled: 'stalled', orphaned: 'orphaned' },
+    /** A finding's detail as the supervisor wrote it, which is already English. */
+    findingDetail: (detail: string) => detail,
     kind: {
       run: 'A run stopped moving',
       queued_run: 'A task is queued and nothing will run it',
@@ -1438,8 +1481,8 @@ export const en = {
       'A class of defect the reviewer blocked on three or more tasks of this repository in 30 days. The factory writes a note for the next builder; you can also propose it as a rule, which opens a pull request on the knowledge repository for you to merge.',
     none: 'No pattern yet.',
     tasks: (count: number) => `${count} tasks`,
-    noted: 'note written',
-    notNoted: 'no note (trial)',
+    noted: 'Note written',
+    notNoted: 'No note (trial)',
     before: 'Tasks it blocked in the 30 days before the note',
     after: 'and in the 30 days after',
     measuring: 'Measured 30 days after the note.',
@@ -1601,8 +1644,8 @@ export const en = {
     modelOf: (role: string) => `Model of the ${role}`,
     agentDefault: "Agent's default",
     automatic: 'Automatic',
-    runsWith: (engine: string, model: string) => `Runs with ${engine} · ${model}`,
-    lastModel: (model?: string) => `Last reported model · ${model ?? 'unknown'}`,
+    runsWith: (engine: string, model: string) => `Runs with ${engine}, ${model}`,
+    lastModel: (model?: string) => `Last reported model: ${model ?? 'unknown'}`,
     automaticEngine: (engine: string) => `Automatic (${engine})`,
     automaticModel: (model: string) => `Automatic (${model})`,
     modelUnavailable: (engine: string, model: string) =>
@@ -1830,7 +1873,7 @@ export const en = {
     approveTask: {
       title: 'Approve the pull request',
       request: (id: string) =>
-        `Approve the PR of task ${id}, at the commit it is on now. This merges nothing and releases nothing.`,
+        `Approve the PR of task ${id}, at the commit it is on now. A handed-over task then goes to the integration branch; nothing is released.`,
     },
     updateRepository: {
       title: 'Save settings',
@@ -1890,6 +1933,7 @@ export const en = {
       harness: 'Builder agent',
       reviewer: 'Reviewer',
       releaseMode: 'Release',
+      delivery: 'Delivery',
       yes: 'yes',
       no: 'no',
       theDefault: 'the default',
@@ -1900,6 +1944,10 @@ export const en = {
         manual: 'only a person releases',
         trial: 'only records what it would do',
         auto: 'an agent may release',
+      } as Record<string, string>,
+      deliveries: {
+        integrate: 'the factory merges and releases',
+        pull_request: 'opens the pull request and stops',
       } as Record<string, string>,
     },
   },
@@ -1960,7 +2008,7 @@ export const en = {
     title: 'Plan',
     none: 'No plan was written for this task.',
     by: (harness: string, sha: string) => `by ${harness} on ${sha}`,
-    latestOf: (n: number) => ` · the latest of ${n}`,
+    latestOf: (n: number) => `, the latest of ${n}`,
     acceptance: 'Acceptance',
     files: 'Files',
     noFile: 'No file: the builder expected the code to already do what the issue asks.',
@@ -1988,9 +2036,9 @@ export const en = {
     persona: 'Persona',
     never: 'It never',
     effects: {
-      reads: 'only reads',
-      asks: 'changes something, asks for your OK',
-      sandbox: 'acts only inside the sandbox',
+      reads: 'Only reads',
+      asks: 'Changes something, asks for your OK',
+      sandbox: 'Acts only inside the sandbox',
     },
     instructions: 'Instructions',
     instructionsOf: 'Agent instructions',
@@ -2284,7 +2332,7 @@ export const en = {
     evidenceCount: (pieces: number, shots: number) =>
       pieces === 0
         ? 'no evidence'
-        : `${pieces} ${pieces === 1 ? 'piece' : 'pieces'} of evidence · ${shots} ${shots === 1 ? 'screenshot' : 'screenshots'}`,
+        : `${pieces} ${pieces === 1 ? 'piece' : 'pieces'} of evidence, ${shots} ${shots === 1 ? 'screenshot' : 'screenshots'}`,
     noEvidence: 'No evidence was kept for this item.',
     notRunYet: 'This journey has not run yet, so there is nothing to show.',
     did: 'Did',
@@ -2306,7 +2354,7 @@ export const en = {
       journeys: number
       findings: number
     }) =>
-      `${r.tag} · ${r.mode} · ${r.state} · started ${r.started} · ${r.ended} of ${r.journeys} journeys ended · ${r.findings} ${r.findings === 1 ? 'finding' : 'findings'}`,
+      `${r.tag}, ${r.mode}, ${r.state}, started ${r.started}, ${r.ended} of ${r.journeys} journeys ended, ${r.findings} ${r.findings === 1 ? 'finding' : 'findings'}`,
     lanes: {
       planned: 'Planned',
       running: 'Running',
@@ -2497,7 +2545,7 @@ export const en = {
     noProposals:
       'Nothing was proposed yet. A proposal opens when ten verdicts of one scorer and agent fail, or three have waited a week.',
     proposalLine: (o: { scorer: string; role: string; verdicts: number; when: string }) =>
-      `${o.scorer} · ${o.role} · ${o.verdicts} ${o.verdicts === 1 ? 'verdict' : 'verdicts'} · ${o.when}`,
+      `${o.scorer}, ${o.role}, ${o.verdicts} ${o.verdicts === 1 ? 'verdict' : 'verdicts'}, ${o.when}`,
     outcomes: {
       proposed: 'Proposed',
       skipped: 'Skipped',
@@ -2537,6 +2585,13 @@ export const en = {
       existing: (n: number) => `A scorer of this name already waits in #${n}.`,
       pullRequest: (n: number) => `Pull request #${n}`,
       pendingTitle: 'Waiting for your review',
+      pendingFailed: {
+        title: 'Could not load the scorers waiting for your review',
+        body: 'GitHub did not answer. The evaluators above are not affected. Try again in a moment.',
+        detail: (error: string) => `Error: ${error}`,
+        retry: 'Try again',
+        retrying: 'Trying again',
+      },
       refusals: {
         empty: () => 'Fill in the field marked.',
         invalid: () => 'The name needs at least two letters or digits.',
@@ -2578,6 +2633,35 @@ export const en = {
       runOf: (name: string) => `Run the calibration of ${name}`,
       threshold: (max: string) =>
         `A judge that passes more than ${max} of the passes you failed is not calibrated.`,
+      looptrace: {
+        title: 'Calibration in LoopTrace',
+        about:
+          'Every verdict also goes to LoopTrace, which compares it with what became of the pass: released counts as good work, sent back, reverted, a red CI or a release check finding as bad. No one labels anything. When LoopTrace answers, a judge files only if both calibrations pass; when it cannot be reached, the calibration above decides alone.',
+        limits: (kappa: string, abstention: string, pairs: number) =>
+          `It also needs a kappa of at least ${kappa}, abstentions under ${abstention} and at least ${pairs} pairs.`,
+        scorer: 'Scorer',
+        status: 'Status',
+        agreement: 'Agreement',
+        kappaHead: 'Kappa',
+        falsePass: 'False pass rate',
+        abstention: 'Abstentions',
+        pairs: 'Pairs',
+        asked: 'Asked',
+        kappa: (value: number, error: number | null) =>
+          error === null ? value.toFixed(2) : `${value.toFixed(2)} ± ${error.toFixed(2)}`,
+        unreached: (reason: string) => `No answer since: ${reason}`,
+        statuses: {
+          never: 'Not asked yet',
+          unreached: 'LoopTrace not reached: the calibration above decides',
+          refused: 'Not calibrated: the LoopTrace evaluator is not the factory’s',
+          other_judge: 'Not calibrated: LoopTrace calibrated another judge',
+          insufficient: 'Not calibrated: not enough pairs to tell',
+          abstains: 'Not calibrated: abstains too often',
+          above_threshold: 'Not calibrated: too many false passes',
+          low_agreement: 'Not calibrated: agreement too low',
+          calibrated: 'Calibrated',
+        } satisfies Record<LoopTraceStatus | 'never', string>,
+      },
       candidatesTitle: 'Passes to label',
       candidatesAbout:
         'Settled passes of the last 30 days and every pass you labelled. A pass that went badly comes first.',
@@ -2589,7 +2673,7 @@ export const en = {
         out_of_time: 'ran out of time',
       } satisfies Record<CalibrationSignal, string>,
       passLine: (o: { role: string; repository: string; issue: number; attempt: number }) =>
-        `${o.role} · ${o.repository}#${o.issue} · attempt ${o.attempt}`,
+        `${o.role}, ${o.repository}#${o.issue}, attempt ${o.attempt}`,
       labelOf: (scorer: string, run: number) => `Your label of pass ${run} for ${scorer}`,
       unlabelled: 'Not labelled',
       labelledBy: (by: string, when: string) => `labelled by ${by} ${when}`,
@@ -2640,7 +2724,7 @@ export const en = {
       running: 'Running',
       done: (when: string) => `Done ${when}`,
       requestLine: (o: { scorer: string; from: string; to: string; sample: number }) =>
-        `${o.scorer} · ${o.from} to ${o.to} · ${o.sample}%`,
+        `${o.scorer}, ${o.from} to ${o.to}, ${o.sample}%`,
     },
     rules: {
       pick: 'Pick a scorer on the left to read how it judges.',
@@ -2680,8 +2764,7 @@ export const en = {
     anyRole: 'Any role',
     from: 'From',
     to: 'To',
-    off: (variable: string) =>
-      `History search is off. Set ${variable} to the address of Looptrace to turn it on.`,
+    off: 'History search is not set up. Ask your administrator to turn it on.',
     unavailable: 'Looptrace did not answer, so the search could not run.',
     empty: 'Nothing found.',
     attempt: (n: number) => `attempt ${n}`,
@@ -2709,6 +2792,7 @@ export const en = {
       `${provider} refuses the key of the assistants that run on it, so they fail until it is replaced.`,
     queueIdle: 'No worker takes the queued runs',
     queueIdleAction: 'Check that the workers are running. Health has the details.',
+    checkFailed: 'failed',
   },
   code: {
     heading: 'Code Mode',
@@ -2924,10 +3008,10 @@ export const en = {
     earlier: 'Earlier plans',
     none: 'No plan yet.',
     status: {
-      planning: 'planning',
-      ready: 'ready to review',
-      failed: 'failed',
-      created: 'issues created',
+      planning: 'Planning',
+      ready: 'Ready to review',
+      failed: 'Failed',
+      created: 'Issues created',
     },
     back: '← Plans',
     loading: 'Loading…',
@@ -2945,7 +3029,7 @@ export const en = {
     remove: 'Remove',
     descriptionOf: (n: number) => `Description of issue ${n}`,
     issueLink: (n: number) => `Issue #${n}`,
-    started: 'started',
+    started: 'Started',
     startThis: 'Start this one',
     startedIssue: (n: number) => `Started issue #${n}.`,
     saveChanges: 'Save changes',

@@ -17,7 +17,7 @@ vi.mock('../factory/job-backend', () => ({ jobBackend: () => ({ enqueue }) }))
 let server: Server
 let received: { url: string; body: string }[]
 let status = 200
-let endpoint: string
+let base: string
 
 beforeAll(async () => {
   getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
@@ -27,7 +27,7 @@ afterAll(() => getStorageManager().dispose())
 
 beforeEach(async () => {
   enqueue.mockClear()
-  delete process.env.FACTORY_TRACE_ENDPOINT
+  delete process.env.FACTORY_TRACE_BASE_URL
   delete process.env.FACTORY_TRACE_TOKEN
   received = []
   status = 200
@@ -44,7 +44,7 @@ beforeEach(async () => {
     })
   })
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
-  endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/traces`
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/lens`
 })
 
 afterEach(async () => {
@@ -115,7 +115,7 @@ const withEvent = (taskId: number) =>
 
 describe('trace export', () => {
   it('queues a recorded pass when the endpoint is set, and the job posts it', async () => {
-    process.env.FACTORY_TRACE_ENDPOINT = endpoint
+    process.env.FACTORY_TRACE_BASE_URL = base
     const t = await aTask()
     await withEvent(t.id)
     const id = await recordPass(getDb(), { ...pass(t.id), eventFrom: 1, eventTo: 1 })
@@ -123,7 +123,7 @@ describe('trace export', () => {
     expect(enqueue.mock.calls[0]![0]).toMatchObject({ name: 'export-trace', input: { runId: id } })
     await runQueued()
     expect(received).toHaveLength(1)
-    expect(received[0]!.url).toBe('/v1/traces')
+    expect(received[0]!.url).toBe('/v1/lens/traces')
     expect(received[0]!.body).toContain('task:' + t.id)
     expect(received[0]!.body).toContain('"hi"')
   })
@@ -137,7 +137,7 @@ describe('trace export', () => {
   })
 
   it('records the pass and queues no job when the endpoint is refused', async () => {
-    process.env.FACTORY_TRACE_ENDPOINT = 'http://example.com/v1/traces'
+    process.env.FACTORY_TRACE_BASE_URL = 'http://example.com/v1/lens'
     const t = await aTask()
     const id = await recordPass(getDb(), pass(t.id))
     expect(enqueue).not.toHaveBeenCalled()
@@ -146,7 +146,7 @@ describe('trace export', () => {
   })
 
   it('fails the job and leaves the task and the pass as they are when the server answers 500', async () => {
-    process.env.FACTORY_TRACE_ENDPOINT = endpoint
+    process.env.FACTORY_TRACE_BASE_URL = base
     const db = getDb()
     const t = await aTask()
     await withEvent(t.id)

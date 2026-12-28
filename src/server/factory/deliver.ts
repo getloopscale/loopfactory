@@ -230,6 +230,7 @@ export async function release(
   if (!row) throw new ReleaseRefused(`task ${taskId} does not exist`)
   const allowed = outcome(row, 'release')
   if (allowed.kind !== 'action') throw new ReleaseRefused(allowed.reason)
+  if (await keepsTheMerge(deps.db, row.repository)) throw new ReleaseRefused(KEEPS_THE_MERGE)
   // Integrated work with a commit is released; so is work resolved with no change, by its resolving commit.
   const resolvedAnchor = isResolvedAnchor(row)
   const pre = resolvedAnchor ? undefined : await latestPreRelease(deps.db, taskId)
@@ -337,13 +338,27 @@ export async function release(
       method: 'merge',
     })
   } catch (error) {
-    // Given back only while nothing recorded the release: a catch-up that saw the commit on the release
-    // branch may have released the task meanwhile.
-    await deps.db
-      .update(task)
-      .set({ stage: 'done' })
-      .where(and(eq(task.id, taskId), claimedUnrecorded))
-    throw new ReleaseRefused(`GitHub did not merge it: ${errorMessage(error)}`)
+    // A failed merge may still have landed: GitHub can answer a server error to a merge it carried out, and
+    // the retry of that release is then refused as not mergeable. The release branch tells, and a promotion it
+    // already holds is finished, never refused and left without its tag.
+    let landed: { sha: string } | undefined
+    let unread = ''
+    try {
+      landed = await mergedDespite(deps, row.repository, token, target, sha)
+    } catch (readError) {
+      unread = `; reading ${target} to tell whether it merged failed: ${errorMessage(readError)}`
+    }
+    if (landed) {
+      merged = landed
+    } else {
+      // Given back only while nothing recorded the release: a catch-up that saw the commit on the release
+      // branch may have released the task meanwhile.
+      await deps.db
+        .update(task)
+        .set({ stage: 'done' })
+        .where(and(eq(task.id, taskId), claimedUnrecorded))
+      throw new ReleaseRefused(`GitHub did not merge it: ${errorMessage(error)}${unread}`)
+    }
   }
   return completeRelease(deps, {
     row,
@@ -356,6 +371,22 @@ export async function release(
     changesets: usesChangesets,
     ...options,
   })
+}
+
+/**
+ * The merge of a promotion whose call failed but that landed all the same: the head of the release branch,
+ * when it holds the promoted head. Undefined when it does not, so the release is refused as before.
+ */
+async function mergedDespite(
+  deps: Pick<DeliverDeps, 'api'>,
+  repository: string,
+  token: string,
+  target: string,
+  sha: string,
+): Promise<{ sha: string } | undefined> {
+  const [head] = await deps.api.recentCommits(repository, token, target, 1)
+  if (!head) return undefined
+  return (await deps.api.contains(repository, token, head, sha)) ? { sha: head } : undefined
 }
 
 /** Work that finished with no change, resolved at a commit of the integration branch: it has no pre-release. */
@@ -608,6 +639,19 @@ async function refuseWhilePublishing(
     ? `Version Packages #${waiting.versionPullRequest}`
     : 'its Version Packages pull request'
   throw new ReleaseRefused(`a publication of ${repo} still waits for ${what} to publish`)
+}
+
+/** Why a repository that keeps the merge gets no release from the factory (#1550). */
+export const KEEPS_THE_MERGE =
+  'this repository keeps its own merge (delivery: pull request), so the factory promotes, tags and releases nothing there'
+
+/** Whether the repository's delivery is `pull_request`: the factory opens pull requests there and nothing more (#1550). */
+async function keepsTheMerge(db: Database, fullName: string): Promise<boolean> {
+  const [saved] = await db
+    .select({ delivery: repository.delivery })
+    .from(repository)
+    .where(sql`lower(${repository.fullName}) = lower(${fullName})`)
+  return saved?.delivery === 'pull_request'
 }
 
 /** Whether the workflow a pushed tag starts is what publishes the repository (`repository.publish_mode`). */
