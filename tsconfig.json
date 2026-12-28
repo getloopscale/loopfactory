@@ -18,7 +18,7 @@
     "src/app/**/*.tsx",
     "src/server/**/*.ts",
     "src/shared/**/*.ts",
-    ".loopzero/**/*.d.ts",
+    "node_modules/.loopzero/*.d.ts",
     "types/**/*.d.ts"
   ]
 }

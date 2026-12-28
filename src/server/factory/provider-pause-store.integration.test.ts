@@ -395,6 +395,7 @@ describe('an E2B account change', () => {
       traceId: 'recovery',
       attempt: delivery.attempts,
       signal: new AbortController().signal,
+      jobId: 'test-job',
       extendLease: async () => {},
       queue: undefined as never,
     })

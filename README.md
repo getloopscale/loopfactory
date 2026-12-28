@@ -47,7 +47,7 @@ it on its own repositories, this one included. Built with
 
 ## Before you start
 
-You need Node 22.12 or later, pnpm 12 (`corepack enable` gives you the version the repository pins)
+You need Node 22.19 or later, pnpm 12 (`corepack enable` gives you the version the repository pins)
 and Docker for the local Postgres.
 
 The panel runs with none of the accounts below, and its Setup page says which one is missing. A

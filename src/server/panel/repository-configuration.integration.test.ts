@@ -182,6 +182,7 @@ it('recovers an expired evaluation lease without accepting evidence from the int
     traceId: 'recovery',
     attempt: delivery.attempts,
     signal: new AbortController().signal,
+    jobId: 'test-job',
     extendLease: async () => {},
     queue: undefined as never,
   })

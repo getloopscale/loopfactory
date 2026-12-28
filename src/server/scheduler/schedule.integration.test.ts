@@ -905,6 +905,7 @@ describe('the readiness of a run a worker took before any pass saw it queued (#7
           traceId: 'paused',
           attempt: lease.attempts,
           signal: new AbortController().signal,
+          jobId: 'test-job',
           extendLease: async () => {},
         })
         await jobBackend().ack(lease.jobId, lease)

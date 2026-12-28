@@ -6506,6 +6506,7 @@ describe('run-task delivery for a newly opened factory issue', () => {
         traceId: 'opened',
         attempt: lease.attempts,
         signal: new AbortController().signal,
+        jobId: 'test-job',
         extendLease: async () => {},
       })
       await jobBackend().ack(lease.jobId, lease)
