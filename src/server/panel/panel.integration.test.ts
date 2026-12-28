@@ -192,6 +192,24 @@ describe('listTasks', () => {
     expect(card.attempts).toBe(1)
   })
 
+  it('counts the attempts the timeline labels, not each run of the checks', async () => {
+    const id = await seed('released', {}, [
+      { stage: 'intake' },
+      { stage: 'verify', detail: { attempt: 3 } },
+      { stage: 'failed' },
+      { stage: 'intake', detail: { decision: 'retry' } },
+      { stage: 'verify', detail: { sha: '7c64cdc', attempt: 1 } },
+      { stage: 'verify', detail: { sha: '71cd01f', attempt: 1 } },
+      { stage: 'verify', detail: { sha: 'aaaaaaa', attempt: 'x' } },
+      { stage: 'verify', detail: { sha: '6bb6ece', attempt: 2 } },
+      { stage: 'done' },
+    ])
+
+    const card = (await listTasks(getDb())).find((c) => c.id === id)!
+
+    expect(card.attempts).toBe(2)
+  })
+
   it("counts a task's attempts and automatic retries from its own events, whatever other tasks did later", async () => {
     // The environment failed this task three times, each followed by an automatic retry.
     const first = await seed('failed', {}, [

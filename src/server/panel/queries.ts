@@ -169,6 +169,10 @@ function nextRun(
 async function cards(db: Database, rows: TaskRow[]): Promise<TaskCard[]> {
   if (rows.length === 0) return []
   const ids = rows.map((r) => r.id)
+  // A verify event of the current run. The checks can run more than once in an attempt (an integration
+  // merge or a fix round checks again), so the attempts are the highest one those events name, as the
+  // timeline labels them (#1651); events from before the attempt was stored count one each.
+  const currentRunVerify = sql`${OUTER.stage} = 'verify' and ${OUTER.id} > coalesce((select max(i.id) from stage_event i where i.task_id = ${OUTER.taskId} and i.stage = 'intake' and (i.detail->>'kept') is distinct from 'true' and (i.detail->>'withdrawn') is distinct from 'true'), 0)`
   const activity = await db
     .select({
       taskId: stageEvent.taskId,
@@ -178,7 +182,7 @@ async function cards(db: Database, rows: TaskRow[]): Promise<TaskCard[]> {
       // Only the current run's: a retry starts again at attempt 1 with a new intake, so the checks of
       // the runs before it are not attempts of this one. An automatic retry that kept the work (`kept`) is the
       // same run again, so the checks before it still count.
-      verifies: sql<number>`count(*) filter (where ${OUTER.stage} = 'verify' and ${OUTER.id} > coalesce((select max(i.id) from stage_event i where i.task_id = ${OUTER.taskId} and i.stage = 'intake' and (i.detail->>'kept') is distinct from 'true' and (i.detail->>'withdrawn') is distinct from 'true'), 0))`,
+      verifies: sql<number>`coalesce(max(case when ${OUTER.detail}->>'attempt' ~ '^[0-9]+$' then (${OUTER.detail}->>'attempt')::int end) filter (where ${currentRunVerify}), count(*) filter (where ${currentRunVerify}))`,
       automatic: automaticRunsSincePerson(),
     })
     .from(stageEvent)
