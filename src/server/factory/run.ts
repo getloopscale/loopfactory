@@ -70,7 +70,7 @@ import { downloadPrivateGoModules, type ReadTokenStep } from './go-modules'
 import { deliverPreRelease, describeDelivery, type Handed } from './integration'
 import { deliveredAsPullRequest } from './await-ci'
 import type { ChangeFacts, ChangeSize } from './change-size'
-import { enterMerge } from './merge-task'
+import { enterMerge, type MergeDetail } from './merge-task'
 import { assessmentFor, assessRisk } from './risk'
 import type { RiskAssessment } from '../../shared/panel'
 import { queueEvaluation } from '../evals/evaluate-change'
@@ -3322,7 +3322,7 @@ export class Run {
     here: StoredCheck[],
     outcome: ReviewVerdict,
   ): Promise<RunResult | Reworked> {
-    const { taskId, row, branch, state } = this.c
+    const { taskId, branch, state } = this.c
     const secured = await this.secured(sha, attempt, here)
     if (secured) return secured
     const lensed = await this.lensed(sha, attempt)
@@ -3351,12 +3351,7 @@ export class Run {
         }`,
       )
     }
-    // Labels can change while the builder works. Only the current issue decides this hold.
-    const readIssue = this.c.deps.fetchIssue ?? fetchIssue
-    const issue = await readIssue(row.repository, row.issueNumber, this.c.token)
-    const labels = issueLabels.safeParse(issue.labels)
-    if (!labels.success) throw new StageFailure('Could not confirm the issue labels before merging')
-    if (labels.data.includes(NEEDS_APPROVAL)) {
+    if (await this.needsApproval()) {
       return this.handOver(sha, attempt, here, outcome, [], {
         cause: 'owner_approval',
         headline: 'The issue asks for owner approval',
@@ -3365,7 +3360,29 @@ export class Run {
       })
     }
     state.current = 'merge'
-    await enterMerge(taskId, {
+    await enterMerge(taskId, await this.mergeDetail(sha, attempt, here, outcome))
+    return { status: 'merging', branch, sha, summary: this.summary }
+  }
+
+  /** Whether the issue asks for owner approval. Labels can change while the builder works, so the current issue decides. */
+  private async needsApproval(): Promise<boolean> {
+    const { row } = this.c
+    const readIssue = this.c.deps.fetchIssue ?? fetchIssue
+    const issue = await readIssue(row.repository, row.issueNumber, this.c.token)
+    const labels = issueLabels.safeParse(issue.labels)
+    if (!labels.success) throw new StageFailure('Could not confirm the issue labels before merging')
+    return labels.data.includes(NEEDS_APPROVAL)
+  }
+
+  /** What approved work at `sha` enters `merge` with: all the pull request and the delivery need. */
+  private async mergeDetail(
+    sha: string,
+    attempt: number,
+    here: StoredCheck[],
+    outcome: ReviewVerdict,
+  ): Promise<MergeDetail> {
+    const { row, branch } = this.c
+    return {
       branch,
       sha,
       attempts: attempt,
@@ -3397,8 +3414,7 @@ export class Run {
       }),
       ...(this.changeFacts ? { change: this.changeFacts } : {}),
       ...(this.risk ? { risk: this.risk } : {}),
-    })
-    return { status: 'merging', branch, sha, summary: this.summary }
+    }
   }
 
   /**
@@ -3887,9 +3903,19 @@ export class Run {
       ...(handed ? describeDelivery(handed) : {}),
     }
     if (held?.trial) {
+      // In `auto` the evaluation integrates work that passes, as an approval would (#1482).
+      const merge =
+        deps.evaluationMode === 'auto' && !(await this.needsApproval())
+          ? await this.mergeDetail(sha, attempt, here, outcome)
+          : undefined
       await queueEvaluation(
         taskId,
-        { ...detail, cause: 'agent_configuration', integration: integrationBranch(this.c.repo) },
+        {
+          ...detail,
+          cause: 'agent_configuration',
+          integration: integrationBranch(this.c.repo),
+          ...(merge ? { merge } : {}),
+        },
         comment,
       )
       return { status: 'evaluating', branch, sha, pullRequestUrl: pull.url }

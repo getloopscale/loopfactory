@@ -50,10 +50,10 @@ const lookup: LookupTasks = async () =>
     [2, facts(2, 'o/b')],
   ])
 const trace = (session: string, run = 10) => ({
-  trace_id: traceIdOf(run),
-  session_id: session,
-  input_preview: 'in',
-  output_preview: 'out',
+  traceId: traceIdOf(run),
+  sessionId: session,
+  inputPreview: 'in',
+  outputPreview: 'out',
 })
 
 describe('searchHistory', () => {
@@ -98,6 +98,43 @@ describe('searchHistory', () => {
     if (!report.enabled) throw new Error('off')
     expect(report.results.map((r) => r.repository)).toEqual(['o/b'])
     expect(report.results[0]!.traceUrl).toBe(`http://lt/traces/${traceIdOf(20)}`)
+  })
+
+  it('reads a recorded camelCase answer of GET /v1/traces', async () => {
+    // The shape `trace-list.ts` answers at loop-trace 447dd0e7: camelCase fields, extra ones ignored.
+    reply.body = {
+      traces: [
+        {
+          traceId: traceIdOf(10),
+          sessionId: 'task:1',
+          startTime: '2026-12-28T10:00:00.000Z',
+          costUsd: 0.42,
+          inputPreview: 'o/a#101: Task 1',
+          outputPreview: 'Done.',
+          spanCount: 4,
+        },
+      ],
+      total: 1,
+    }
+    const report = await searchHistory({ q: 'ab', page: 1 }, lookup, env)
+    if (!report.enabled) throw new Error('off')
+    expect(report.results).toEqual([
+      expect.objectContaining({
+        taskId: 1,
+        runId: 10,
+        at: '2026-12-28T10:00:00.000Z',
+        costUsd: 0.42,
+        inputPreview: 'o/a#101: Task 1',
+        outputPreview: 'Done.',
+      }),
+    ])
+  })
+
+  it('rejects the old snake_case answer', async () => {
+    reply.body = { traces: [{ trace_id: traceIdOf(10), session_id: 'task:1' }] }
+    await expect(searchHistory({ q: 'ab', page: 1 }, lookup, env)).rejects.toBeInstanceOf(
+      TraceUnavailable,
+    )
   })
 
   it('rejects an answer that does not match, whole', async () => {

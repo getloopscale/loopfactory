@@ -1,5 +1,5 @@
 {
-  "id": "d25ff0f9-f42b-4f45-8720-6aca952e1842",
+  "id": "5d57cee4-61f6-42cb-8740-2fbcdba5695f",
   "prevId": "3040bf24-9c81-4722-a8c9-d995deb4982b",
   "version": "7",
   "dialect": "postgresql",
@@ -6185,13 +6185,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
-        },
-        "source": {
-          "name": "source",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'person'"
         }
       },
       "indexes": {
@@ -7203,6 +7196,71 @@
         }
       },
       "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.trace_outcome": {
+      "name": "trace_outcome",
+      "schema": "",
+      "columns": {
+        "run_id": {
+          "name": "run_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "outcome": {
+          "name": "outcome",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "score": {
+          "name": "score",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "reason": {
+          "name": "reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "at": {
+          "name": "at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "trace_outcome_run_id_agent_run_id_fk": {
+          "name": "trace_outcome_run_id_agent_run_id_fk",
+          "tableFrom": "trace_outcome",
+          "tableTo": "agent_run",
+          "columnsFrom": [
+            "run_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "trace_outcome_run_id_outcome_pk": {
+          "name": "trace_outcome_run_id_outcome_pk",
+          "columns": [
+            "run_id",
+            "outcome"
+          ]
+        }
+      },
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},

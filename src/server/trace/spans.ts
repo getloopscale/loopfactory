@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 
+import { redactSecrets } from '../factory/transcript'
+
 /**
  * Turns one finished agent pass into an OTLP JSON payload (`POST /v1/traces`). It reads nothing: the pass, its
  * task and its stored steps (already redacted and cut by `factory/transcript.ts`) come in, the payload goes out.
@@ -21,7 +23,8 @@ export type PassRun = {
   at: Date
 }
 
-export type PassTask = { id: number; repository: string; issueNumber: number }
+/** `issueTitle` is the task's stored issue title; the pass's prompt and the issue body are not kept. */
+export type PassTask = { id: number; repository: string; issueNumber: number; issueTitle?: string }
 
 export type PassEvent = {
   seq: number
@@ -32,7 +35,7 @@ export type PassEvent = {
 }
 
 type Value = string | number | boolean
-type Attributes = Record<string, Value | null | undefined>
+export type Attributes = Record<string, Value | null | undefined>
 
 /** The attribute Looptrace groups traces into sessions by (assumed: its source was not reachable). */
 export const SESSION_ATTRIBUTE = 'session.id'
@@ -49,9 +52,21 @@ export const traceIdOf = (runId: number) => hex(`aifactory:trace:${runId}`, 16)
 export const spanIdOf = (runId: number, seq: number | 'root') =>
   hex(`aifactory:span:${runId}:${seq}`, 8)
 
+/**
+ * The attributes Looptrace reads the text of a span from (`input.value`, `output.value`) and the kind of
+ * operation from (`gen_ai.operation.name`). Every text goes through `redactSecrets`, even though the stored
+ * steps were redacted when they were written.
+ */
+export const INPUT_ATTRIBUTE = 'input.value'
+export const OUTPUT_ATTRIBUTE = 'output.value'
+export const OPERATION_ATTRIBUTE = 'gen_ai.operation.name'
+
+const text = (value: string | null | undefined) =>
+  value === null || value === undefined ? null : redactSecrets(value)
+
 const nano = (at: number) => String(BigInt(Math.trunc(at)) * 1_000_000n)
 
-function attributes(values: Attributes) {
+export function attributes(values: Attributes) {
   return Object.entries(values).flatMap(([key, value]) => {
     if (value === null || value === undefined) return []
     const wrapped =
@@ -110,6 +125,9 @@ export function passToOtlp(run: PassRun, task: PassTask, events: PassEvent[]) {
   const end = run.at.getTime()
   const start = end - run.durationMs
   const session = sessionOf(task.id)
+  const sorted = [...events].filter((e) => e.kind !== 'cost').sort((a, b) => a.seq - b.seq)
+  const ended = [...sorted].reverse().find((e) => e.kind === 'message') ?? sorted[sorted.length - 1]
+  const given = `${task.repository}#${task.issueNumber}${task.issueTitle ? `: ${task.issueTitle}` : ''}`
 
   const rootSpan: Span = {
     traceId,
@@ -120,6 +138,9 @@ export function passToOtlp(run: PassRun, task: PassTask, events: PassEvent[]) {
     endTimeUnixNano: nano(end),
     attributes: attributes({
       [SESSION_ATTRIBUTE]: session,
+      [OPERATION_ATTRIBUTE]: 'invoke_agent',
+      [INPUT_ATTRIBUTE]: text(given),
+      [OUTPUT_ATTRIBUTE]: text(ended?.content),
       'gen_ai.conversation.id': session,
       'gen_ai.system': run.harness,
       'gen_ai.request.model': run.model,
@@ -146,6 +167,7 @@ export function passToOtlp(run: PassRun, task: PassTask, events: PassEvent[]) {
     const to = Math.max(from, second ? second.at.getTime() : Math.min(next, Math.max(from, end)))
     const isError = first.kind === 'error'
     const name = first.kind === 'message' || isError ? first.kind : (first.tool ?? first.kind)
+    const isTool = first.kind !== 'message' && first.tool !== null
     return {
       traceId,
       spanId: spanIdOf(run.id, first.seq),
@@ -156,17 +178,18 @@ export function passToOtlp(run: PassRun, task: PassTask, events: PassEvent[]) {
       endTimeUnixNano: nano(to),
       attributes: attributes({
         [SESSION_ATTRIBUTE]: session,
+        [OPERATION_ATTRIBUTE]: isTool ? 'execute_tool' : 'chat',
         'factory.event.kind': first.kind,
         'factory.event.seq': first.seq,
         'gen_ai.tool.name': first.kind === 'message' || isError ? null : first.tool,
-        'factory.input': first.kind === 'tool_use' ? first.content : null,
-        'factory.output': second
-          ? second.content
-          : first.kind === 'tool_use'
-            ? null
-            : first.content,
+        [INPUT_ATTRIBUTE]: text(first.kind === 'tool_use' ? first.content : null),
+        [OUTPUT_ATTRIBUTE]: text(
+          second ? second.content : first.kind === 'tool_use' ? null : first.content,
+        ),
       }),
-      status: isError ? { code: 2, message: first.content.slice(0, 200) } : { code: 1 },
+      status: isError
+        ? { code: 2, message: redactSecrets(first.content).slice(0, 200) }
+        : { code: 1 },
     }
   })
 
