@@ -1,12 +1,15 @@
 import { completeDays, type Point } from './bands'
+import { breachCount } from './binomial'
 import { compareWeek } from './comparison'
 import {
   CONFIGURATION_WATCH,
   METRIC_NAMES,
   METRICS,
+  OUTCOME_MONITOR,
   type ConfigurationWatchConfig,
   type MetricName,
   type MetricSpec,
+  type OutcomeMonitorConfig,
 } from './config'
 import type { Observation } from './history'
 import { ALL_REPOSITORIES, dailySeries } from './series'
@@ -110,4 +113,72 @@ export function configurationRegression(
   }
   if (regressions.length > 0) return { kind: 'regressed', regressions }
   return now >= watchEnds(integratedAt, config) ? { kind: 'clear', compared } : { kind: 'waiting' }
+}
+
+/** What a breach of a watch's LoopTrace monitor is decided over (#1669). */
+export type MonitorBreachFacts = {
+  watch: { status: 'watching' | 'reverting' | 'reverted' | 'clear'; integratedAt: Date }
+  /** When LoopTrace sent the breach (`webhook-timestamp`), already checked against the clock. */
+  sentAt: Date
+  /** The window the factory created the monitor with, and the count of bad passes in it that breaches. */
+  windowSize: number
+  breachCount: number
+  /** The breaching traces the breach names that are passes recorded after the integration. */
+  breachingAfter: number
+}
+
+export type MonitorBreachDecision =
+  | { kind: 'revert'; share: number }
+  | { kind: 'ignore'; reason: 'watch_closed' | 'outside_window' | 'before_integration' }
+
+/**
+ * Whether a breach of a watch's monitor reverts its integration. LoopTrace's window holds the last passes of every
+ * kind, and right after an integration most of them ran before it, so the breach counts only when the breaching
+ * passes recorded after the integration reach the breach count of the whole window on their own. A watch that is no
+ * longer watching, or a breach sent outside its days, reverts nothing.
+ */
+export function decideMonitorBreach(
+  facts: MonitorBreachFacts,
+  config: ConfigurationWatchConfig = CONFIGURATION_WATCH,
+): MonitorBreachDecision {
+  if (facts.watch.status !== 'watching') return { kind: 'ignore', reason: 'watch_closed' }
+  if (
+    facts.sentAt < facts.watch.integratedAt ||
+    facts.sentAt >= watchEnds(facts.watch.integratedAt, config)
+  ) {
+    return { kind: 'ignore', reason: 'outside_window' }
+  }
+  if (facts.breachingAfter < facts.breachCount)
+    return { kind: 'ignore', reason: 'before_integration' }
+  return { kind: 'revert', share: facts.breachingAfter / facts.windowSize }
+}
+
+/** The threshold of a watch's monitor, with what it was set from (#1669). */
+export type OutcomeMonitorThreshold = {
+  windowSize: number
+  /** k: the count of bad passes among the last `windowSize` that breaches. */
+  breachCount: number
+  /** p0: the bad rate the window is compared with. */
+  baselineRate: number
+  /** The outcomes p0 was read from; fewer than `minOutcomes` means p0 is `fallbackRate`. */
+  baselineOutcomes: number
+}
+
+/**
+ * The threshold of a watch's monitor from the outcomes of the days before its integration: p0 their bad rate, or
+ * `fallbackRate` when there are fewer than `minOutcomes`, and k the smallest count a window at p0 reaches with a
+ * chance of at most `alpha`.
+ */
+export function outcomeMonitorThreshold(
+  before: { bad: number; total: number },
+  config: OutcomeMonitorConfig = OUTCOME_MONITOR,
+): OutcomeMonitorThreshold {
+  const baselineRate =
+    before.total >= config.minOutcomes ? before.bad / before.total : config.fallbackRate
+  return {
+    windowSize: config.windowSize,
+    breachCount: breachCount(config.windowSize, baselineRate, config.alpha),
+    baselineRate,
+    baselineOutcomes: before.total,
+  }
 }

@@ -32,6 +32,11 @@ export type TraceRoute = {
     /** Fields the factory reads that LoopTrace's document does not describe. */
     undocumented?: readonly string[]
   }
+  /** What the factory sends as the JSON body: the fields of the OpenAPI component LoopTrace takes it as. */
+  sends?: {
+    component: string
+    fields: readonly string[]
+  }
 }
 
 export const TRACE_ROUTES = {
@@ -130,6 +135,49 @@ export const TRACE_ROUTES = {
         'verdict',
       ],
     },
+  },
+  /** Creates or puts back the evaluator of a scorer (`evaluators.ts`); LoopTrace upserts it by name. */
+  evaluator: {
+    method: 'POST',
+    path: '/evaluators',
+    reads: {
+      component: 'EvaluatorRecord',
+      at: [],
+      fields: ['id', 'name', 'kind', 'enabled', 'autoEnabled'],
+    },
+  },
+  /** A calibration of a scorer's verdicts against the outcome of each pass (#1670). */
+  calibrate: {
+    method: 'POST',
+    path: '/evaluators/{id}/calibrations',
+    sends: {
+      component: 'CalibrationRequestBody',
+      fields: ['from', 'to', 'groundTruth', 'mapping', 'judgeLabels', 'truthResolution'],
+    },
+    reads: {
+      component: 'CalibrationRecord',
+      at: [],
+      fields: [
+        'id',
+        'evaluatorId',
+        'judgeModel',
+        'promptHash',
+        'n',
+        'abstained',
+        'agreement',
+        'kappa',
+        'kappaStandardError',
+        'falsePassRate',
+        'abstentionRate',
+        'truncated',
+      ],
+    },
+  },
+  /** Creates the monitor of a configuration watch, with its webhook (#1669). */
+  createMonitor: {
+    method: 'POST',
+    path: '/monitors',
+    reads: { component: 'CreatedMonitorRecord', at: [], fields: ['id'] },
   },
 } as const satisfies Record<string, TraceRoute>
 

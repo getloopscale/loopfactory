@@ -452,6 +452,18 @@ reads that file, not a convention.
   files. A person's label always wins: `saveLabel` replaces an outcome row, and the outcome never overwrites a
   person's. A run copies every person's label and the newest outcome ones, `CALIBRATION_SET_MAX` in all; the
   candidates keep only a person's labels.
+  With tracing on, LoopTrace calibrates each judge too (#1670). `recordVerdict` (`trace/verdict-store.ts`) queues an
+  `export-trace` with `verdict` in the transaction that records a judged verdict, and the job sends one new span on
+  the pass's trace with `eval.<scorer>.label`, `abstain` for the label that could not tell (`trace/verdict.ts`). Each
+  hour `askLoopTrace` (`scoring/looptrace-store.ts`) puts back one evaluator per scorer in LoopTrace, a `rule` that is
+  off and never runs on its own (`evaluatorBody` in `trace/evaluators.ts`; LoopTrace upserts it by name), and asks for
+  its calibration against `eval.outcome.label` (`released` is pass, every other outcome fail), from after the last
+  pass another judge gave a verdict on (`calibrationPeriod`), since the evaluator is not tied to a model or a prompt.
+  Every request is a `scorer_looptrace_calibration` row: `answered`, `refused` (the evaluator is not the factory's)
+  or `unreached` with why. `looptrace-calibration.ts` is pure: `loopTraceStatus` holds an answer to `MIN_PAIRS`, the
+  owner's `falsePassMax`, `KAPPA_MIN` and `ABSTENTION_MAX`, and `trustedWith` never loosens: when LoopTrace answered
+  the judge as it is now, both calibrations must pass; when it was never reached for it, or tracing is off, the
+  factory's decides alone. An `unreached` request never replaces an answer LoopTrace gave the same judge.
 - **A release opens a release check round, and a round merges nothing.** The `release-check` cron (`FACTORY_RELEASE_CHECK_MODE`: `off`,
   `trial` by default, `auto`) opens one round for the newest release of the factory's own repository that has none,
   only when `FACTORY_RELEASE_CHECK_STAGING_URL` and `FACTORY_RELEASE_CHECK_STAGING_TOKEN` name a staging panel and
