@@ -238,6 +238,7 @@ it.each(['anthropic', 'openrouter', 'openai', 'vercel'] as const)(
           traceId: 'recovery',
           attempt: lease.attempts,
           signal: new AbortController().signal,
+          jobId: 'test-job',
           extendLease: async () => {},
           queue: undefined as never,
         })
@@ -289,6 +290,7 @@ it('never activates a failed request later if it stopped before rename', async (
       traceId: 'recovery',
       attempt: 1,
       signal: new AbortController().signal,
+      jobId: 'test-job',
       extendLease: async () => {},
       queue: undefined as never,
     })
