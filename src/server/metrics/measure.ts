@@ -31,6 +31,7 @@ import {
   observe,
   personDecisions,
   type DecisionRow,
+  type Observation,
   type TaskHistory,
 } from './history'
 import { REPEAT_DAYS, repeatTouches } from './repeat-touch'
@@ -220,7 +221,8 @@ async function savePoints(db: Database, series: Series[]): Promise<number> {
 const where = (repository: string) =>
   repository === ALL_REPOSITORIES ? 'all repositories' : repository
 
-function format(value: number, unit: MetricSpec['unit']): string {
+/** A value of an indicator as a person reads it, in its unit. */
+export function format(value: number, unit: MetricSpec['unit']): string {
   if (unit === 'share') return `${(value * 100).toFixed(1)}%`
   if (unit === 'usd') return `US$ ${value.toFixed(2)}`
   return `${value.toFixed(1)} ${unit}`
@@ -348,6 +350,27 @@ async function signal(
 }
 
 /**
+ * Every observation of the indicators between `since` and `now`: what the tasks active since then measure, the
+ * repeat touches of their deliveries and a person's decisions. The configuration watch reads the same (#1657).
+ */
+export async function loadObservations(
+  db: Database,
+  since: Date,
+  now: Date,
+): Promise<Observation[]> {
+  const [histories, decisions] = await Promise.all([
+    // The repeat touches look back past the window, so the histories start earlier than the points do.
+    loadHistories(db, new Date(since.getTime() - REPEAT_DAYS * DAY_MS)),
+    loadDecisions(db, since),
+  ])
+  return [
+    ...histories.flatMap(observe),
+    ...repeatTouches(histories.flatMap(deliveriesOf)),
+    ...personDecisions(decisions),
+  ].filter((o) => o.at >= since && o.at <= now)
+}
+
+/**
  * One pass of the factory measuring itself: the indicators of every task active in the window, saved as daily
  * points, the control bands read on each series, and, given a baseline date, each series' last week against
  * the weeks before it. Detection involves no model.
@@ -357,16 +380,7 @@ export async function measure(deps: MeasureDeps): Promise<MeasureResult> {
   const metrics = deps.metrics ?? METRICS
   const now = (deps.now ?? (() => new Date()))()
   const since = firstDay(now, config)
-  const [histories, decisions] = await Promise.all([
-    // The repeat touches look back past the window, so the histories start earlier than the points do.
-    loadHistories(deps.db, new Date(since.getTime() - REPEAT_DAYS * DAY_MS)),
-    loadDecisions(deps.db, since),
-  ])
-  const observations = [
-    ...histories.flatMap(observe),
-    ...repeatTouches(histories.flatMap(deliveriesOf)),
-    ...personDecisions(decisions),
-  ].filter((o) => o.at >= since && o.at <= now)
+  const observations = await loadObservations(deps.db, since, now)
   const series = dailySeries(observations, metrics)
   const points = await savePoints(deps.db, series)
   const result: MeasureResult = {
