@@ -1,4 +1,4 @@
-import { Button } from '@getloopscale/ui'
+import { Button, Textarea } from '@getloopscale/ui'
 import { useState } from 'react'
 import type { AgentRole } from '../../../shared/panel'
 import type { Instructions } from '../../../shared/repository-configuration'
@@ -39,8 +39,8 @@ function Editor({ view, save, busy, edit, role }: EditorProps & { role: AgentRol
       )}
       <label className="block">
         {c.addition}: {role}
-        <textarea
-          className="mt-2 block min-h-32 w-full rounded-lg border border-border bg-card p-3"
+        <Textarea
+          className="mt-2 block min-h-32"
           maxLength={8000}
           value={text}
           onChange={(e) => update(e.target.value)}

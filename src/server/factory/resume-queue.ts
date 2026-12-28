@@ -114,6 +114,15 @@ export const inTransactionForRun: ActionDeps['inTransaction'] = async (work) => 
           )
           return (removed.rowCount ?? 0) > 0
         },
+        // The owner's approval of a handed-over commit queues its `merge-task` with the stage it enters (#1685).
+        async (input, key) => {
+          await jobBackend().enqueueInTransaction(client, {
+            name: 'merge-task',
+            input,
+            idempotencyKey: key,
+            ...AHEAD_OF_RUNS,
+          })
+        },
       ),
     )
   } finally {

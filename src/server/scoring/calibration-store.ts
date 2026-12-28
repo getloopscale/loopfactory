@@ -12,6 +12,7 @@ import {
 import { loadPass } from '../trace/record'
 
 import {
+  CALIBRATION_SET_MAX,
   agreementOf,
   candidateOrder,
   labelProblem,
@@ -27,7 +28,15 @@ import {
 } from './calibration'
 import { SETTLE_MS } from './decide'
 import { judgeMessage } from './evidence'
-import { SCORED_ROLES, SCORERS, isScoredRole, scorerOf, type ScorerKey } from './scorers'
+import {
+  SCORED_ROLES,
+  SCORERS,
+  failed,
+  isScoredRole,
+  labelOf,
+  scorerOf,
+  type ScorerKey,
+} from './scorers'
 
 /** The calibration's reads and writes (#1235); what they mean is decided in `calibration.ts`. */
 
@@ -53,7 +62,7 @@ export class NothingLabelled extends Error {
   }
 }
 
-/** Stores a person's label of a pass for a scorer, over the one it had. */
+/** Stores a person's label of a pass for a scorer, over the one it had, an outcome label among them. */
 export async function saveLabel(
   db: Database,
   input: { runId: number; scorer: string; label: string; by: string; now?: Date },
@@ -82,14 +91,19 @@ export async function saveLabel(
       label: input.label,
       labelledBy: input.by,
       labelledAt: at,
+      source: 'person',
     })
     .onConflictDoUpdate({
       target: [scorerCalibrationLabel.runId, scorerCalibrationLabel.scorer],
-      set: { label: input.label, labelledBy: input.by, labelledAt: at },
+      // A person's label replaces an outcome label of the same pass (#1659).
+      set: { label: input.label, labelledBy: input.by, labelledAt: at, source: 'person' },
     })
 }
 
-/** Takes a pass out of a scorer's labelled set. A run already queued keeps the copy it took. */
+/**
+ * Takes a pass out of a scorer's labelled set. A run already queued keeps the copy it took, and the pass's outcome
+ * label, if it has one, comes back on a later pass of the cron.
+ */
 export async function removeLabel(db: Database, runId: number, scorer: string): Promise<void> {
   await db
     .delete(scorerCalibrationLabel)
@@ -121,7 +135,11 @@ export async function candidates(
   now = new Date(),
   read = CANDIDATES_READ,
 ): Promise<Candidate[]> {
-  const labelled = await db.select().from(scorerCalibrationLabel)
+  // Only a person's labels: outcome labels (#1659) are many and change on their own, so they are not kept here.
+  const labelled = await db
+    .select()
+    .from(scorerCalibrationLabel)
+    .where(eq(scorerCalibrationLabel.source, 'person'))
   const labelledIds = [...new Set(labelled.map((l) => l.runId))]
   const columns = {
     runId: agentRun.id,
@@ -222,7 +240,8 @@ export async function candidates(
 
 /**
  * Queues a calibration run of a scorer: the labelled set as it is now is copied into its entries, so a label
- * changed while it runs does not change what it measures.
+ * changed while it runs does not change what it measures. Every person's label is copied, then the newest outcome
+ * labels (#1659) up to `CALIBRATION_SET_MAX` entries in all; a judge measures both the same way.
  */
 export async function requestCalibration(
   db: Database,
@@ -234,11 +253,19 @@ export async function requestCalibration(
         runId: scorerCalibrationLabel.runId,
         label: scorerCalibrationLabel.label,
         role: agentRun.role,
+        source: scorerCalibrationLabel.source,
       })
       .from(scorerCalibrationLabel)
       .innerJoin(agentRun, eq(agentRun.id, scorerCalibrationLabel.runId))
       .where(eq(scorerCalibrationLabel.scorer, input.scorer))
+      .orderBy(desc(scorerCalibrationLabel.runId))
     if (labels.length === 0) throw new NothingLabelled(input.scorer)
+    const people = labels.filter((l) => l.source === 'person')
+    const outcomes = labels
+      .filter((l) => l.source === 'outcome')
+      .slice(0, Math.max(0, CALIBRATION_SET_MAX - people.length))
+    // Judged oldest pass first, as the set was before outcome labels.
+    const set = [...people, ...outcomes].sort((a, b) => a.runId - b.runId)
     const [run] = await tx
       .insert(scorerCalibration)
       .values({
@@ -250,7 +277,7 @@ export async function requestCalibration(
       })
       .returning({ id: scorerCalibration.id })
     await tx.insert(scorerCalibrationResult).values(
-      labels.map((l) => ({
+      set.map((l) => ({
         calibrationId: run!.id,
         runId: l.runId,
         role: l.role,
@@ -336,13 +363,29 @@ export async function latestCalibrations(db: Database): Promise<Map<ScorerKey, L
   return out
 }
 
-/** How many passes each scorer has a person's label for. */
+/** How many passes each scorer has a label for, a person's or an outcome's (#1659). */
 export async function labelCounts(db: Database): Promise<Map<string, number>> {
-  const rows = await db
-    .select({ scorer: scorerCalibrationLabel.scorer })
-    .from(scorerCalibrationLabel)
   const counts = new Map<string, number>()
-  for (const row of rows) counts.set(row.scorer, (counts.get(row.scorer) ?? 0) + 1)
+  for (const [scorer, tally] of await labelTallies(db)) counts.set(scorer, tally.labels)
+  return counts
+}
+
+/** How many passes each scorer has a label for, and how many of those labels are failures. */
+export async function labelTallies(
+  db: Database,
+): Promise<Map<string, { labels: number; failing: number }>> {
+  const rows = await db
+    .select({ scorer: scorerCalibrationLabel.scorer, label: scorerCalibrationLabel.label })
+    .from(scorerCalibrationLabel)
+  const counts = new Map<string, { labels: number; failing: number }>()
+  for (const row of rows) {
+    const scorer = scorerOf(row.scorer)
+    const label = scorer ? labelOf(scorer, row.label) : undefined
+    const count = counts.get(row.scorer) ?? { labels: 0, failing: 0 }
+    count.labels++
+    if (label && failed(label)) count.failing++
+    counts.set(row.scorer, count)
+  }
   return counts
 }
 
@@ -356,11 +399,12 @@ export async function runningCalibrations(db: Database): Promise<Set<string>> {
 }
 
 /**
- * Queues a run for every scorer whose judge changed model or instructions since its last run, when it has a
- * labelled set: its failures stay untrusted until the set is judged again by the judge as it is now.
+ * Queues a run for every scorer with no run for its judge as it is now (`rerunDue`): one whose judge changed model
+ * or instructions since its last run, when it has a labelled set, since its failures stay untrusted until the set is
+ * judged again; and one never calibrated, once its labels, outcome ones among them (#1659), are enough.
  */
 export async function queueStale(db: Database, current: CurrentJudge, now: Date): Promise<number> {
-  const counts = await labelCounts(db)
+  const counts = await labelTallies(db)
   let queued = 0
   for (const scorer of SCORERS) {
     const [latest] = await db
@@ -370,7 +414,8 @@ export async function queueStale(db: Database, current: CurrentJudge, now: Date)
       .orderBy(desc(scorerCalibration.id))
       .limit(1)
     const judge = current(scorer.key)
-    if (!rerunDue({ labels: counts.get(scorer.key) ?? 0, latest, current: judge })) continue
+    const count = counts.get(scorer.key) ?? { labels: 0, failing: 0 }
+    if (!rerunDue({ ...count, latest, current: judge })) continue
     await requestCalibration(db, { scorer: scorer.key, ...judge, by: 'stale', now })
     queued++
   }

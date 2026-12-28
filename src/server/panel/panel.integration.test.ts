@@ -874,6 +874,8 @@ describe('the Delivered column', () => {
 
 describe('actions', () => {
   const queued: { input: object; key: string }[] = []
+  /** The `merge-task` jobs an approval queued in its transaction. */
+  const merges: { input: object; key: string }[] = []
   const resumed: { input: object; key: string }[] = []
   const snapshotsDeleted: string[] = []
   let api = new FakeGithub()
@@ -895,6 +897,7 @@ describe('actions', () => {
             if (at >= 0) queued.splice(at, 1)
             return at >= 0
           },
+          async (input, key) => void merges.push({ input, key }),
         ),
       ),
   })
@@ -998,6 +1001,102 @@ describe('actions', () => {
     const running = await seed('build')
     await expect(approve(approveDeps(), running)).rejects.toThrow(ActionRefused)
     await expect(approve(approveDeps(), 999)).rejects.toThrow(/does not exist/)
+  })
+
+  describe('approving a handed-over commit (#1685)', () => {
+    const pullRequestUrl = 'https://github.com/paulo/app/pull/7'
+    const handedOver = (detail: object = {}, fields: Partial<typeof task.$inferInsert> = {}) =>
+      seed('handoff', { headSha: 'h1', pullRequestUrl, costUsd: 1.5, ...fields }, [
+        {
+          stage: 'handoff',
+          detail: {
+            branch: 'factory/77',
+            sha: 'h1',
+            reason: 'The reviews did not converge',
+            cause: 'review_plateau',
+            pullRequestUrl,
+            attempts: 3,
+            costUsd: 1.25,
+            change: { files: 2, lines: 10 },
+            ...detail,
+          },
+        },
+      ])
+    const stageOf = async (id: number) =>
+      (await getDb().select({ stage: task.stage }).from(task).where(eq(task.id, id)))[0].stage
+    const mergeEvents = (id: number) =>
+      getDb()
+        .select({ detail: stageEvent.detail })
+        .from(stageEvent)
+        .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'merge')))
+
+    it('enters merge for that commit, queues merge-task for it, and refuses a second approval', async () => {
+      const id = await handedOver()
+      const approved = await approve(deps(), id, 'h1')
+      expect(approved).toMatchObject({ sha: 'h1' })
+
+      expect(await stageOf(id)).toBe('merge')
+      const [event, ...more] = await mergeEvents(id)
+      expect(more).toEqual([])
+      expect(event.detail).toMatchObject({
+        branch: 'factory/77',
+        sha: 'h1',
+        attempts: 3,
+        costUsd: 1.25,
+        approvedBy: 'owner',
+        issueTitle: expect.stringMatching(/^Issue \d+$/),
+        title: expect.stringContaining('Issue'),
+        change: { files: 2, lines: 10 },
+      })
+      expect(merges).toEqual([
+        { input: { taskId: id, sha: 'h1' }, key: expect.stringMatching(/^merge-\d+$/) },
+      ])
+      expect(queued).toEqual([])
+      expect(await getDb().select().from(decision).where(eq(decision.taskId, id))).toMatchObject([
+        { id: approved.decisionId, kind: 'approve', sha: 'h1' },
+      ])
+
+      await expect(approve(deps(), id, 'h1')).rejects.toThrow(
+        'the reviewer approved this work and the factory is merging it now: wait until it is delivered',
+      )
+      expect(merges).toHaveLength(1)
+      expect(await mergeEvents(id)).toHaveLength(1)
+    })
+
+    it('refuses to approve a head that moved, naming both commits', async () => {
+      const id = await handedOver()
+      await expect(approve(deps(), id, 'h0')).rejects.toThrow(
+        "the task's head moved from h0, the commit you saw, to h1: read it again before approving",
+      )
+      // A head that moved after the handoff is not the commit that was handed over.
+      const moved = await handedOver({}, { headSha: 'h2' })
+      await expect(approve(deps(), moved)).rejects.toThrow(
+        "the commit handed over was h1, but the task's head is h2",
+      )
+      for (const task of [id, moved]) expect(await stageOf(task)).toBe('handoff')
+      expect(merges).toEqual([])
+      expect(await getDb().select().from(decision)).toEqual([])
+    })
+
+    it('refuses to approve work held for agent configuration (#1482)', async () => {
+      const id = await handedOver({ cause: 'agent_configuration' })
+      await expect(approve(deps(), id, 'h1')).rejects.toThrow(
+        /never integrates on its own .*merge the pull request yourself/,
+      )
+      expect(await stageOf(id)).toBe('handoff')
+      expect(merges).toEqual([])
+      expect(await getDb().select().from(decision)).toEqual([])
+    })
+
+    it('refuses to approve a handoff whose change touches the quality gates', async () => {
+      const id = await handedOver({}, { repository: 'getloopscale/loopfactory' })
+      api
+        .repo('getloopscale/loopfactory')
+        .compare('workspace', 'h1', [{ path: '.github/workflows/ci.yml', status: 'modified' }])
+      await expect(approve(deps(), id, 'h1')).rejects.toThrow(/never integrates on its own/)
+      expect(await stageOf(id)).toBe('handoff')
+      expect(merges).toEqual([])
+    })
   })
 
   // Each case seeds a task in every stage, several times over: more than the default five seconds on a busy machine.

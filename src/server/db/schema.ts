@@ -634,6 +634,57 @@ export const configurationWatch = pgTable(
 )
 
 /**
+ * The LoopTrace monitor of a configuration watch (#1669): one per watch, over the outcome verdicts of the factory's
+ * passes, whose breach LoopTrace delivers to the factory's webhook. The row is written before LoopTrace is asked,
+ * with the secret the factory generated, so a pass that fails leaves the same secret for the next one; `monitorId`
+ * is set once LoopTrace created the monitor. The secret is kept sealed (`sealSecret` in `trace/monitor-webhook.ts`).
+ */
+export const configurationWatchMonitor = pgTable('configuration_watch_monitor', {
+  watchId: integer('watch_id')
+    .primaryKey()
+    .references(() => configurationWatch.id, { onDelete: 'cascade' }),
+  monitorId: text('monitor_id').unique(),
+  sealedSecret: text('sealed_secret').notNull(),
+  /** The window n, and k, the count of bad passes in it that breaches (`breachCount` in `metrics/binomial.ts`). */
+  windowSize: integer('window_size').notNull(),
+  breachCount: integer('breach_count').notNull(),
+  /** k / n, as LoopTrace's `rateThreshold`. */
+  rateThreshold: real('rate_threshold').notNull(),
+  /** p0, the bad rate of the passes in the days before the integration, and how many outcomes it was read from. */
+  baselineRate: real('baseline_rate').notNull(),
+  baselineOutcomes: integer('baseline_outcomes').notNull(),
+  /** Why LoopTrace has no monitor for the watch yet, from the last pass that asked. */
+  error: text('error'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
+/**
+ * Each signed delivery of a watch's monitor (#1669), once: `webhook-id` is the key, so a replay is refused. A
+ * delivery for a monitor the factory does not know is not recorded, since nothing proved who sent it.
+ */
+export const monitorDelivery = pgTable('monitor_delivery', {
+  webhookId: text('webhook_id').primaryKey(),
+  monitorId: text('monitor_id').notNull(),
+  watchId: integer('watch_id')
+    .notNull()
+    .references(() => configurationWatch.id, { onDelete: 'cascade' }),
+  /** `received` until the delivery was decided. */
+  outcome: text('outcome', {
+    enum: [
+      'received',
+      'reverted',
+      'watch_closed',
+      'outside_window',
+      'before_integration',
+      'not_a_breach',
+    ],
+  }).notNull(),
+  detail: text('detail'),
+  sentAt: timestamp('sent_at', { withTimezone: true }).notNull(),
+  receivedAt: timestamp('received_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
+/**
  * One execution of an agent: a build pass, a rework, a pass that continued after an answer, or a
  * review. It is what a task's cost is made of, so a cost can be said per execution, per agent and per
  * role. `costUsd` is empty when the agent reports no cost and none can be estimated.
@@ -1772,8 +1823,10 @@ export const scorerBackfill = pgTable(
 )
 
 /**
- * A person's label of one pass for one scorer (#1235), from the scorer's own judged labels: the calibration set a
- * judge is compared with. One per pass and scorer; a new label replaces the old one, with who gave it and when.
+ * A label of one pass for one scorer (#1235), from the scorer's own judged labels: the calibration set a judge is
+ * compared with. One per pass and scorer; a new label replaces the old one, with who gave it and when. `source` is
+ * `person` for the owner's label and `outcome` for one read from what happened to the pass afterwards (#1659); a
+ * person's label always wins over an outcome one.
  */
 export const scorerCalibrationLabel = pgTable(
   'scorer_calibration_label',
@@ -1786,6 +1839,9 @@ export const scorerCalibrationLabel = pgTable(
     label: text('label').notNull(),
     labelledBy: text('labelled_by').notNull(),
     labelledAt: timestamp('labelled_at', { withTimezone: true }).notNull().defaultNow(),
+    source: text('source', { enum: ['person', 'outcome'] })
+      .notNull()
+      .default('person'),
   },
   (t) => [uniqueIndex('scorer_calibration_label_run_scorer').on(t.runId, t.scorer)],
 )
@@ -1833,6 +1889,45 @@ export const scorerCalibrationResult = pgTable(
     judgedAt: timestamp('judged_at', { withTimezone: true }),
   },
   (t) => [uniqueIndex('scorer_calibration_result_entry').on(t.calibrationId, t.runId)],
+)
+
+/** What became of one request for a scorer's calibration in LoopTrace (#1670). */
+export const LOOPTRACE_CALIBRATION_OUTCOMES = ['answered', 'refused', 'unreached'] as const
+
+/**
+ * One request of the `self-improve` cron for a scorer's calibration in LoopTrace (#1670): its verdicts, sent as
+ * `eval.<scorer>.label`, against the outcome of each pass, over `from_at` to `to_at`, for the judge on
+ * `judge_model` with the instructions whose hash is `fingerprint`. `answered` keeps LoopTrace's figures,
+ * `refused` an answer the factory does not trust (the evaluator runs on its own) and `unreached` why LoopTrace
+ * gave none. `judge_model_seen` and `prompt_hash_seen` are what LoopTrace says it calibrated, null for the rule
+ * evaluator the factory keeps there.
+ */
+export const scorerLooptraceCalibration = pgTable(
+  'scorer_looptrace_calibration',
+  {
+    id: serial('id').primaryKey(),
+    scorer: text('scorer').notNull(),
+    judgeModel: text('judge_model').notNull(),
+    fingerprint: text('fingerprint').notNull(),
+    outcome: text('outcome', { enum: LOOPTRACE_CALIBRATION_OUTCOMES }).notNull(),
+    reason: text('reason').notNull(),
+    fromAt: timestamp('from_at', { withTimezone: true }).notNull(),
+    toAt: timestamp('to_at', { withTimezone: true }).notNull(),
+    evaluatorId: text('evaluator_id'),
+    looptraceId: text('looptrace_id'),
+    judgeModelSeen: text('judge_model_seen'),
+    promptHashSeen: text('prompt_hash_seen'),
+    n: integer('n'),
+    abstained: integer('abstained'),
+    agreement: real('agreement'),
+    kappa: real('kappa'),
+    kappaStandardError: real('kappa_standard_error'),
+    falsePassRate: real('false_pass_rate'),
+    abstentionRate: real('abstention_rate'),
+    truncated: boolean('truncated'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('scorer_looptrace_calibration_scorer').on(t.scorer, t.id)],
 )
 
 export const PROPOSAL_OUTCOMES = ['proposed', 'skipped', 'error'] as const

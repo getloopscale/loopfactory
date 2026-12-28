@@ -1,3 +1,4 @@
+import { Checkbox } from 'loopzero-ui/checkbox'
 import { Alert, Badge, Button, Input, Textarea } from '@getloopscale/ui'
 import { ArrowDown, ArrowUp, ListTree, Target } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
@@ -234,12 +235,11 @@ export default function RequestPlan({ id }: { id: number }) {
                     <li key={e.key} className="px-4 py-3 text-sm">
                       <div className={`space-y-2 ${READABLE}`}>
                         <div className="flex items-center gap-2">
-                          <input
-                            type="checkbox"
+                          <Checkbox
                             aria-label={t.plans.include(index + 1)}
                             checked={e.selected}
                             disabled={e.locked || plan.confirmed}
-                            onChange={(ev) => change(e.key, { selected: ev.target.checked })}
+                            onCheckedChange={(on) => change(e.key, { selected: on === true })}
                           />
                           <Input
                             aria-label={t.plans.titleOf(index + 1)}

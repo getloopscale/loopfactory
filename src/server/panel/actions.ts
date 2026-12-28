@@ -1,5 +1,5 @@
 import { issueRef } from '../factory/item-ref'
-import { and, desc, eq, inArray, isNull, notLike, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
 import {
@@ -8,7 +8,6 @@ import {
   finding,
   question,
   repository,
-  review,
   stageEvent,
   task,
   watch,
@@ -28,9 +27,11 @@ import { storedSession } from '../factory/agent-session'
 import { fileOnce } from '../coordinator/file-once'
 import { clearFinding } from '../factory/findings'
 import { acceptHandoffMerge, deliveredAsPullRequest } from '../factory/await-ci'
-import { LENS_PREFIX } from '../factory/lens-review'
-import { enterMergeFrom, mergeDetailFromHandoff } from '../factory/merge-task'
 import type { IssuesApi } from '../github/issues-api'
+import { writeMerge, type MergeDetail, type MergeJobInput } from '../factory/merge-task'
+import { heldFor } from '../factory/run'
+import { itemIdentifier, squashTitle } from '../factory/run-support'
+import { heldForEvaluation, heldForReview } from '../evals/cases'
 import {
   outcome,
   stagesWhere,
@@ -91,6 +92,8 @@ export type ActionDeps = {
       ) => Promise<void>,
       /** Removes the run queued under `key` if no worker has taken it; answers whether it did. */
       dequeueRun?: (key: string) => Promise<boolean>,
+      /** Queues `merge-task` for approved work in this transaction (the approval of a handed-over commit, #1685). */
+      enqueueMerge?: (input: MergeJobInput, key: string) => Promise<void>,
     ) => Promise<T>,
   ) => Promise<T>
 }
@@ -428,73 +431,142 @@ function mustAllow(row: Facts, event: TransitionEvent, only?: Action) {
   }
 }
 
-/** What approving needs: the database, and how a handed-over task is taken to `merge` (a fake in tests). */
-export type ApproveDeps = Pick<ActionDeps, 'db'> & { enterMerge?: typeof enterMergeFrom }
-
 /**
  * Approves the commit the pull request is at. The approval names that commit: if the branch moves
- * (a rework, a new push), it no longer covers it. Merging is a later step and reads this.
- *
- * A handed-over task waits for exactly this decision (#1591): its approval takes it to `merge`, and the
- * `merge-task` job marks its draft pull request ready and integrates it. The approval, the stage and the job
- * commit together, and only while the task is still handed over at the commit the owner approved.
+ * (a rework, a new push), it no longer covers it. `seen` is the commit the person approved: a head that moved
+ * since is refused, naming both. A handed-over commit is taken to the integration branch in the same transaction
+ * (#1685): the task enters `merge` pinned to it and `merge-task` is queued, as a run's approval does
+ * (`Run.approved`). Work the factory never integrates on its own stays with the person (#1482).
  */
-export async function approve(deps: ApproveDeps, taskId: number) {
+export async function approve(deps: ActionDeps, taskId: number, seen?: string) {
   const row = await load(deps.db, taskId)
   mustAllow(row, 'approve')
   // Only a task with a commit is approved.
   const sha = row.headSha!
-  if (row.stage === 'handoff') return approveHandoff(deps, row, sha)
-  const [made] = await deps.db
-    .insert(decision)
-    .values({ taskId, kind: 'approve', sha, note: '' })
-    .returning({ id: decision.id })
-  return { decisionId: made.id, sha }
+  refuseMovedHead(seen, sha)
+  if (row.stage !== 'handoff') {
+    const [made] = await deps.db
+      .insert(decision)
+      .values({ taskId, kind: 'approve', sha, note: '' })
+      .returning({ id: decision.id })
+    return { decisionId: made.id, sha }
+  }
+  await refuseHeldWork(deps, row, sha)
+  return deps.inTransaction(async (tx, _enqueueRun, _dequeueRun, enqueueMerge) => {
+    if (!enqueueMerge)
+      throw new Error('approving a handed-over commit needs a way to queue its merge')
+    // Under the task's lock: a send-back, a cancel or a second approval meanwhile is seen here.
+    const [locked] = await tx.select().from(task).where(eq(task.id, taskId)).for('update')
+    if (!locked) throw new ActionRefused(`task ${taskId} does not exist`)
+    mustAllow(locked, 'approve')
+    if (locked.stage !== 'handoff') throw new ActionRefused('this task is no longer handed over')
+    refuseMovedHead(sha, locked.headSha!)
+    const handoff = await latestHandoff(tx, taskId)
+    if (handoff.sha !== undefined && handoff.sha !== sha) {
+      throw new ActionRefused(
+        `the commit handed over was ${handoff.sha}, but the task's head is ${sha}: send it back or approve it again once it is handed over`,
+      )
+    }
+    if (handoff.cause === 'agent_configuration') throw new ActionRefused(HELD_WORK)
+    const [made] = await tx
+      .insert(decision)
+      .values({ taskId, kind: 'approve', sha, note: '' })
+      .returning({ id: decision.id })
+    await writeMerge(tx, enqueueMerge, taskId, handoffMergeDetail(locked, handoff, sha))
+    return { decisionId: made.id, sha }
+  })
 }
 
-async function approveHandoff(deps: ApproveDeps, row: typeof task.$inferSelect, sha: string) {
-  const taskId = row.id
-  const [handoff] = await deps.db
+const HELD_WORK =
+  'this work changes what the factory never integrates on its own (the agent configuration or the quality gates): merge the pull request yourself, and the factory takes it to the release'
+
+/** Refuses an approval of `seen` when the task's head is `head` now. */
+function refuseMovedHead(seen: string | undefined, head: string) {
+  if (seen !== undefined && seen !== head) {
+    throw new ActionRefused(
+      `the task's head moved from ${seen}, the commit you saw, to ${head}: read it again before approving`,
+    )
+  }
+}
+
+/** What the latest `handoff` of the task recorded, as far as an approval reads it. */
+type Handoff = {
+  sha?: string
+  branch?: string
+  cause?: string
+  reason?: string
+  attempts?: number
+  costUsd?: number
+  change?: MergeDetail['change']
+  risk?: MergeDetail['risk']
+}
+
+async function latestHandoff(db: Database, taskId: number): Promise<Handoff> {
+  const [event] = await db
     .select({ detail: stageEvent.detail })
     .from(stageEvent)
     .where(and(eq(stageEvent.taskId, taskId), eq(stageEvent.stage, 'handoff')))
     .orderBy(desc(stageEvent.id))
     .limit(1)
-  const [reviewed] = await deps.db
-    .select({ reviewer: review.reviewer })
-    .from(review)
-    .where(and(eq(review.taskId, taskId), notLike(review.reviewer, `${LENS_PREFIX}%`)))
-    .orderBy(desc(review.id))
-    .limit(1)
-  const detail = mergeDetailFromHandoff({
-    row,
-    sha,
-    handoff: handoff?.detail as Parameters<typeof mergeDetailFromHandoff>[0]['handoff'],
-    reviewer: reviewed?.reviewer,
-  })
-  let decisionId: number | undefined
-  const enterMerge = deps.enterMerge ?? enterMergeFrom
-  const entered = await enterMerge(taskId, detail, async (tx) => {
-    const [now] = await tx
-      .select({ stage: task.stage, headSha: task.headSha })
-      .from(task)
-      .where(eq(task.id, taskId))
-      .for('update')
-    // The page was read before a send-back, a new push or a cancel: that is not what the owner approved.
-    if (now?.stage !== 'handoff' || now.headSha !== sha) return false
-    const [made] = await tx
-      .insert(decision)
-      .values({ taskId, kind: 'approve', sha, note: '' })
-      .returning({ id: decision.id })
-    decisionId = made.id
-    return true
-  })
-  if (!entered || decisionId === undefined) {
+  return (event?.detail ?? {}) as Handoff
+}
+
+/**
+ * The hold of a run's approval (`heldFor`, #139) over what the handed-over commit changes against the integration
+ * branch: whatever the cause of the handoff, agent configuration or a quality gate is not integrated by an approval.
+ * A change GitHub does not list refuses too, rather than integrating what nobody checked.
+ */
+async function refuseHeldWork(deps: ActionDeps, row: typeof task.$inferSelect, sha: string) {
+  const [config] = await deps.db
+    .select({ baseBranch: repository.baseBranch })
+    .from(repository)
+    .where(eq(repository.fullName, row.repository))
+  const base = integrationBranch(config ?? {})
+  let paths: string[]
+  try {
+    const { token } = await deps.github.installationToken(row.repository)
+    const changed = await deps.api.changedFiles(row.repository, token, base, sha)
+    paths = changed.flatMap((f) => (f.previousPath ? [f.path, f.previousPath] : [f.path]))
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error)
     throw new ActionRefused(
-      'the task changed since this page was read: it is no longer handed over at this commit',
+      `GitHub did not list what ${sha} changes against ${base}, so it is not approved: ${why}. Try again in a moment.`,
     )
   }
-  return { decisionId, sha, merging: true }
+  const held = heldFor(
+    heldForEvaluation(row.repository, paths),
+    heldForReview(row.repository, paths),
+  )
+  if (held) throw new ActionRefused(HELD_WORK)
+}
+
+/**
+ * What an approved handed-over commit enters `merge` with. The handoff kept the branch, the cost and the size of
+ * the change; the title is the one a run gives the squash commit. The pull request is the draft the handoff left,
+ * which `merge-task` finds open and marks ready, so its body stays as the run wrote it.
+ */
+function handoffMergeDetail(
+  row: typeof task.$inferSelect,
+  handoff: Handoff,
+  sha: string,
+): MergeDetail {
+  const summary = `Approved by the owner at ${sha} after it was handed over${
+    handoff.reason ? `: ${handoff.reason}` : ''
+  }`
+  return {
+    branch: handoff.branch ?? `factory/${row.issueNumber}`,
+    sha,
+    attempts: handoff.attempts ?? 0,
+    costUsd: handoff.costUsd ?? row.costUsd,
+    agentSummary: summary,
+    reviewer: 'owner',
+    approvedBy: 'owner',
+    title: squashTitle(row.issueTitle, row.issueNumber, itemIdentifier(row)),
+    issueTitle: row.issueTitle,
+    pullRequestBody: summary,
+    ...(handoff.change ? { change: handoff.change } : {}),
+    ...(handoff.risk ? { risk: handoff.risk } : {}),
+  }
 }
 
 /** Answer the exact question the owner saw, keeping the builder's checkout and remaining rework budget. */

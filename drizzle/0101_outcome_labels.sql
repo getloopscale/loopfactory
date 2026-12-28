@@ -1,0 +1,1 @@
+ALTER TABLE "scorer_calibration_label" ADD COLUMN "source" text DEFAULT 'person' NOT NULL;

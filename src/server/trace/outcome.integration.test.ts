@@ -7,7 +7,17 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
-import { agentRun, ingress, stageEvent, task } from '../db/schema'
+import { CHECKS_FEEDBACK_OPENING } from '../factory/ci-wait'
+import {
+  agentRun,
+  delivery,
+  ingress,
+  releaseCheckFinding,
+  releaseCheckRound,
+  stageEvent,
+  task,
+  watch,
+} from '../db/schema'
 import { settleOutcome, settleOutcomes } from './outcome-store'
 import { spanIdOf, traceIdOf } from './spans'
 
@@ -21,7 +31,7 @@ vi.mock('../factory/job-backend', () => ({ jobBackend: () => ({ enqueueInTransac
 
 let server: Server
 let received: string[]
-let endpoint: string
+let base: string
 
 beforeAll(async () => {
   getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
@@ -34,7 +44,7 @@ beforeEach(async () => {
   enqueueInTransaction.mockClear()
   received = []
   await getPool().query(
-    'truncate table trace_outcome, stage_event, agent_event, agent_run, task, ingress restart identity cascade',
+    'truncate table trace_outcome, release_check_finding, release_check_round, delivery, watch, stage_event, agent_event, agent_run, task, ingress restart identity cascade',
   )
   server = createServer((req, res) => {
     let body = ''
@@ -46,22 +56,22 @@ beforeEach(async () => {
     })
   })
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
-  endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/traces`
-  process.env.FACTORY_TRACE_ENDPOINT = endpoint
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/lens`
+  process.env.FACTORY_TRACE_BASE_URL = base
 })
 
 afterEach(async () => {
-  delete process.env.FACTORY_TRACE_ENDPOINT
+  delete process.env.FACTORY_TRACE_BASE_URL
   await new Promise((ok) => server.close(ok))
 })
 
 const minute = (m: number) => new Date(Date.UTC(2026, 11, 28, 9, m))
 
-async function aTask() {
+async function aTask(issueNumber = 1663) {
   const [i] = await getDb()
     .insert(ingress)
     .values({
-      deliveryId: 'd-outcome',
+      deliveryId: `d-outcome-${issueNumber}`,
       event: 'issues',
       payload: {},
       outcome: 'task_created',
@@ -74,7 +84,7 @@ async function aTask() {
     .values({
       ingressId: i!.id,
       repository: 'o/outcome',
-      issueNumber: 1663,
+      issueNumber,
       issueTitle: 't',
       issueBody: '',
     } as never)
@@ -90,7 +100,7 @@ async function aPass(taskId: number, role: 'builder' | 'reviewer', at: Date) {
   return row!.id
 }
 
-const stage = (taskId: number, s: 'intake' | 'released', at: Date, detail?: unknown) =>
+const stage = (taskId: number, s: 'intake' | 'released' | 'handoff', at: Date, detail?: unknown) =>
   getDb()
     .insert(stageEvent)
     .values({ taskId, stage: s, detail: detail ?? null, at })
@@ -191,7 +201,7 @@ describe('task outcome to Looptrace', () => {
   })
 
   it('claims and queues nothing without a trace endpoint', async () => {
-    delete process.env.FACTORY_TRACE_ENDPOINT
+    delete process.env.FACTORY_TRACE_BASE_URL
     const t = await aTask()
     await aPass(t.id, 'builder', minute(1))
     await stage(t.id, 'released', minute(5))
@@ -199,4 +209,154 @@ describe('task outcome to Looptrace', () => {
     expect(queued).toEqual([])
     expect((await getPool().query('select * from trace_outcome')).rows).toEqual([])
   })
+
+  it('a reverted merge queues one reverted outcome for the last builder pass, once', async () => {
+    const t = await aTask()
+    await aPass(t.id, 'builder', minute(1))
+    const last = await aPass(t.id, 'builder', minute(2))
+    await aPass(t.id, 'reviewer', minute(3))
+    await revert(t.id, minute(8))
+
+    expect(await settleOutcomes(getDb(), minute(10))).toEqual({ outcomes: 1, queued: 1 })
+    expect(queued.map((q) => q.input)).toEqual([{ runId: last, outcome: 'reverted' }])
+    expect(await settleOutcomes(getDb(), minute(11))).toEqual({ outcomes: 1, queued: 0 })
+    expect(queued).toHaveLength(1)
+
+    await runQueued()
+    const [span] = sentSpans()
+    expect(span!.traceId).toBe(traceIdOf(last))
+    expect(attr(span!, 'eval.outcome.label')).toBe('reverted')
+    expect(attr(span!, 'eval.outcome.score')).toBe('0')
+    expect(attr(span!, 'eval.outcome.explanation')).toBe(
+      'merge abcdef1 (pull request #7) reverted by https://github.com/o/outcome/pull/8',
+    )
+  })
+
+  it('a released task that is later reverted gets both outcomes on the same pass trace', async () => {
+    const t = await aTask()
+    const builder = await aPass(t.id, 'builder', minute(1))
+    await stage(t.id, 'released', minute(5))
+    expect((await settleOutcomes(getDb(), minute(6))).queued).toBe(1)
+    await revert(t.id, minute(8))
+
+    expect(await settleOutcomes(getDb(), minute(10))).toEqual({ outcomes: 2, queued: 1 })
+    expect(queued.map((q) => q.input)).toEqual([
+      { runId: builder, outcome: 'released' },
+      { runId: builder, outcome: 'reverted' },
+    ])
+    const rows = await getPool().query('select run_id, outcome from trace_outcome order by outcome')
+    expect(rows.rows).toEqual([
+      { run_id: builder, outcome: 'released' },
+      { run_id: builder, outcome: 'reverted' },
+    ])
+    await runQueued()
+    const spans = sentSpans()
+    expect(spans.map((s) => s.traceId)).toEqual([traceIdOf(builder), traceIdOf(builder)])
+    expect(spans.map((s) => attr(s, 'eval.outcome.label'))).toEqual(['released', 'reverted'])
+  })
+
+  it('a send-back for a failed required check gets one ci_red outcome', async () => {
+    const t = await aTask()
+    const builder = await aPass(t.id, 'builder', minute(1))
+    await stage(t.id, 'intake', minute(3), {
+      decision: 'request_changes',
+      automatic: true,
+      note: `${CHECKS_FEEDBACK_OPENING}abc1234, so the pull request was not merged. Fix what they report:\n- test: https://ci/1`,
+    })
+
+    expect(await settleOutcomes(getDb(), minute(10))).toEqual({ outcomes: 2, queued: 2 })
+    expect(queued.map((q) => q.input)).toEqual([
+      { runId: builder, outcome: 'sent_back' },
+      { runId: builder, outcome: 'ci_red' },
+    ])
+    expect((await settleOutcomes(getDb(), minute(11))).queued).toBe(0)
+    await runQueued()
+    const span = sentSpans().find((s) => attr(s, 'eval.outcome.label') === 'ci_red')!
+    expect(attr(span, 'eval.outcome.score')).toBe('0')
+    expect(attr(span, 'eval.outcome.explanation')).toBe('required check failed: test')
+  })
+
+  it('a reproduced finding on a release of only that task gets one release_check_found outcome', async () => {
+    const t = await aTask()
+    const builder = await aPass(t.id, 'builder', minute(1))
+    await release(t.id, 'v1.0.0', minute(5))
+    await finding('v1.0.0', minute(8))
+
+    expect(await settleOutcomes(getDb(), minute(10))).toEqual({ outcomes: 1, queued: 1 })
+    expect(queued.map((q) => q.input)).toEqual([{ runId: builder, outcome: 'release_check_found' }])
+    expect((await settleOutcomes(getDb(), minute(11))).queued).toBe(0)
+    await runQueued()
+    const [span] = sentSpans()
+    expect(attr(span!, 'eval.outcome.score')).toBe('0')
+    expect(attr(span!, 'eval.outcome.explanation')).toBe(
+      'release check finding #1 on v1.0.0: the page is blank',
+    )
+  })
+
+  it('a reproduced finding on a release of several tasks gets none', async () => {
+    const one = await aTask(1)
+    const two = await aTask(2)
+    await aPass(one.id, 'builder', minute(1))
+    await aPass(two.id, 'builder', minute(2))
+    await release(one.id, 'v1.0.0', minute(5))
+    await release(two.id, 'v1.0.0', minute(5))
+    await finding('v1.0.0', minute(8))
+
+    expect(await settleOutcomes(getDb(), minute(10))).toEqual({ outcomes: 0, queued: 0 })
+    expect(queued).toEqual([])
+  })
 })
+
+const revert = (taskId: number, at: Date) =>
+  getDb()
+    .insert(watch)
+    .values({
+      taskId,
+      repository: 'o/outcome',
+      sha: 'abcdef1234567',
+      pullRequestNumber: 7,
+      status: 'red',
+      revertUrl: 'https://github.com/o/outcome/pull/8',
+      startedAt: minute(6),
+      endedAt: at,
+    })
+
+const release = (taskId: number, tag: string, at: Date) =>
+  getDb()
+    .insert(delivery)
+    .values({
+      taskId,
+      kind: 'release',
+      tag,
+      url: `https://r/${tag}`,
+      sha: `sha-${tag}`,
+      actor: 'factory',
+      at,
+    })
+
+async function finding(tag: string, at: Date) {
+  const [round] = await getDb()
+    .insert(releaseCheckRound)
+    .values({
+      repository: 'o/outcome',
+      tag,
+      sha: `sha-${tag}`,
+      mode: 'auto',
+      state: 'found',
+      startedAt: at,
+    })
+    .returning({ id: releaseCheckRound.id })
+  await getDb().insert(releaseCheckFinding).values({
+    roundId: round!.id,
+    source: 'release',
+    title: 'the page is blank',
+    severity: 'high',
+    steps: 's',
+    expected: 'e',
+    actual: 'a',
+    state: 'reproduced',
+    signature: 'sig',
+    createdAt: at,
+    updatedAt: at,
+  })
+}

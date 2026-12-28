@@ -687,6 +687,27 @@
       "when": 1798461237330,
       "tag": "0100_trace_outcome",
       "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1798461695886,
+      "tag": "0101_outcome_labels",
+      "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1798467207323,
+      "tag": "0102_looptrace_calibration",
+      "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1798469687486,
+      "tag": "0103_configuration_watch_monitor",
+      "breakpoints": true
     }
   ]
 }

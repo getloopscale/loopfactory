@@ -1,3 +1,4 @@
+import { NativeSelect } from 'loopzero-ui/native-select'
 import { ArrowUp, ChevronRight, MessagesSquare, SquareTerminal } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { FOLLOWING, follows } from './chat/FollowScroll'
@@ -393,8 +394,8 @@ function Composer({
       <div className="rounded-xl border border-border bg-background focus-within:border-foreground/40">
         <label className="block">
           <span className="sr-only">{t.conversation.label}</span>
-          {/* A plain textarea: the library's has a fill and corners of its own, which drew a box inside this one. */}
-          <textarea
+          {/* The card around the box has the border and the focus of both. */}
+          <Textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={enterSends(() => {
@@ -402,20 +403,20 @@ function Composer({
             })}
             rows={1}
             placeholder={t.conversation.placeholder}
-            className="field-sizing-content block max-h-[40vh] min-h-6 w-full resize-none bg-transparent px-3 pt-2.5 pb-1 text-sm leading-6 text-foreground outline-none [scrollbar-width:thin] placeholder:text-muted-foreground"
+            className="field-sizing-content max-h-[40vh] min-h-10 resize-none border-0 bg-transparent focus-visible:ring-0 focus-visible:ring-offset-0"
           />
         </label>
         <div className="flex items-center gap-2 px-2 pb-2">
           {liveRole ? null : (
-            <select
+            <NativeSelect
               aria-label={t.conversation.mode}
               value={sendMode}
               onChange={(e) => setMode(e.target.value as 'ask' | 'guide')}
-              className="h-7 rounded-md border border-border bg-card px-1.5 text-xs text-foreground"
+              className="w-auto"
             >
               <option value="ask">{t.conversation.ask}</option>
               {mayGuide ? <option value="guide">{t.conversation.guide}</option> : null}
-            </select>
+            </NativeSelect>
           )}
           <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
             {liveRole ? (

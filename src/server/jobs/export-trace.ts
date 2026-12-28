@@ -8,17 +8,35 @@ import { exportTrace } from '../trace/export'
 import { OUTCOME_LABELS, outcomeToOtlp } from '../trace/outcome'
 import { loadPass } from '../trace/record'
 import { passToOtlp } from '../trace/spans'
+import { verdictPayloadOf } from '../trace/verdict-store'
 
 export default defineJob('export-trace', {
   input: z.object({
     runId: z.number().int().positive(),
     // An outcome of the pass's task, sent as one new span on the pass's trace (`trace/outcome.ts`).
     outcome: z.enum(OUTCOME_LABELS).optional(),
+    // A scorer's verdict on the pass, sent as one new span on its trace (`trace/verdict.ts`, #1670).
+    verdict: z.number().int().positive().optional(),
   }),
   // The receiver may be down: a failed post is retried by the queue. The ids are stable, so a retry that
   // follows a post that did arrive sends the same span ids again, never a new span.
   maxAttempts: 5,
   async handler({ input }) {
+    if (input.verdict) {
+      const payload = await verdictPayloadOf(getDb(), input.verdict)
+      // A verdict deleted since, or one that holds no label of the judge: nothing to send.
+      if (!payload) return
+      const sent = await exportTrace(payload)
+      console.log(
+        JSON.stringify({
+          event: 'trace_verdict_exported',
+          runId: input.runId,
+          verdict: input.verdict,
+          sent,
+        }),
+      )
+      return
+    }
     if (input.outcome) {
       const [row] = await getDb()
         .select({

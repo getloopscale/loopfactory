@@ -1,3 +1,4 @@
+import { NativeSelect } from 'loopzero-ui/native-select'
 import { Hand } from 'lucide-react'
 import { useState } from 'react'
 
@@ -178,23 +179,25 @@ function ActionForms({ detail, onDone }: { detail: TaskDetail; onDone: () => voi
           <Button
             size="sm"
             disabled={busy || task.approved}
-            onClick={() => void run('approve', undefined, t.taskActions.approvedMessage)}
+            onClick={() =>
+              void run('approve', { sha: task.headSha ?? undefined }, t.taskActions.approvedMessage)
+            }
           >
             {task.approved ? t.taskActions.approved : t.taskActions.approve}
           </Button>
         ) : null}
         {canRelease ? (
           <span className="flex items-center gap-1">
-            <select
+            <NativeSelect
               aria-label={t.taskActions.versionBump}
               value={bump}
               onChange={(e) => setBump(e.target.value as typeof bump)}
-              className="h-8 rounded-lg border border-border bg-card px-2 text-sm text-foreground"
+              className="w-auto"
             >
               <option value="patch">{t.taskActions.patch}</option>
               <option value="minor">{t.taskActions.minor}</option>
               <option value="major">{t.taskActions.major}</option>
-            </select>
+            </NativeSelect>
             <Button
               size="sm"
               variant="accent"

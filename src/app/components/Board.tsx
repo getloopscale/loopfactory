@@ -1,4 +1,4 @@
-import { Tooltip } from '@getloopscale/ui'
+import { Table, Tooltip } from '@getloopscale/ui'
 import { Bot, FlaskConical as FlaskIcon, ListTodo, User } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router'
@@ -33,7 +33,7 @@ import { CiSummary } from './Ci'
 import { AgentIcon } from './cockpit/AgentIcon'
 import { ItemId } from './ui/ItemId'
 import { LANE_WIDTH, LaneSheet } from './ui/Lane'
-import { Surface, TABLE, type Tone } from './ui/Surface'
+import { Surface, type Tone } from './ui/Surface'
 
 /** The board's address with a task open in the side panel. */
 export const openTask = (id: number) => ({ pathname: '/engineering', search: `?task=${id}` })
@@ -600,23 +600,23 @@ export function TaskList({ tasks }: { tasks: TaskCard[] }) {
   return (
     <Surface title={<>{t.board.tasks}</>} icon={ListTodo} count={tasks.length}>
       <div className="overflow-x-auto">
-        <table aria-label={t.board.tasks} className={TABLE.table}>
-          <thead className={TABLE.head}>
-            <tr>
-              <th className={TABLE.th}>{t.board.task}</th>
-              <th className={TABLE.th}>{t.board.repository}</th>
-              <th className={TABLE.th}>{t.board.stage}</th>
-              <th className={`${TABLE.th} text-right`}>{t.board.cost}</th>
-              <th className={`${TABLE.th} text-right`}>{t.board.updated}</th>
-            </tr>
-          </thead>
-          <tbody>
+        <Table aria-label={t.board.tasks}>
+          <Table.Header>
+            <Table.Row>
+              <Table.HeaderCell>{t.board.task}</Table.HeaderCell>
+              <Table.HeaderCell>{t.board.repository}</Table.HeaderCell>
+              <Table.HeaderCell>{t.board.stage}</Table.HeaderCell>
+              <Table.HeaderCell align="right">{t.board.cost}</Table.HeaderCell>
+              <Table.HeaderCell align="right">{t.board.updated}</Table.HeaderCell>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body>
             {tasks.map((task) => {
               // The checks have no agent; any other task shows the one on it, or the last one.
               const seen = task.working?.step === 'checks' ? null : (task.working ?? task.lastAgent)
               return (
-                <tr key={task.id} className={TABLE.row}>
-                  <td className={TABLE.td}>
+                <Table.Row key={task.id}>
+                  <Table.Cell>
                     <span className="flex min-w-0 items-center gap-3">
                       {seen ? (
                         <AgentIcon agent={seen.agent} live={!!task.working} />
@@ -643,11 +643,11 @@ export function TaskList({ tasks }: { tasks: TaskCard[] }) {
                         ) : null}
                       </span>
                     </span>
-                  </td>
-                  <td className={`${TABLE.td} font-mono text-xs text-muted-foreground`}>
+                  </Table.Cell>
+                  <Table.Cell className="font-mono text-xs text-muted-foreground">
                     {task.repository}
-                  </td>
-                  <td className={TABLE.td}>
+                  </Table.Cell>
+                  <Table.Cell>
                     <StageBadge
                       stage={task.stage}
                       integrated={task.integrated}
@@ -655,18 +655,21 @@ export function TaskList({ tasks }: { tasks: TaskCard[] }) {
                       resolved={task.resolved}
                       retryable={task.retryable}
                     />
-                  </td>
-                  <td className={TABLE.number}>{money(task.costUsd)}</td>
-                  <td
-                    className={`${TABLE.td} whitespace-nowrap text-right text-xs text-muted-foreground`}
+                  </Table.Cell>
+                  <Table.Cell align="right" numeric>
+                    {money(task.costUsd)}
+                  </Table.Cell>
+                  <Table.Cell
+                    align="right"
+                    className="whitespace-nowrap text-xs text-muted-foreground"
                   >
                     {ago(task.updatedAt, Date.now(), t.time)}
-                  </td>
-                </tr>
+                  </Table.Cell>
+                </Table.Row>
               )
             })}
-          </tbody>
-        </table>
+          </Table.Body>
+        </Table>
       </div>
     </Surface>
   )

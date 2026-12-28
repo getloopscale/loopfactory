@@ -53,6 +53,7 @@ import { compareWithBaseline, failedForEnvironment, summarize, type Baseline } f
 import { deliveredCandidates, toCase } from './extract'
 import { candidate, measured, evaluationInputs, type EvaluationInputs } from './configuration-check'
 import { judgeCase } from './judge-case'
+import { pairedExperiment } from './looptrace-experiment'
 import { runCase } from './run-case'
 import {
   E2B_USD_PER_MS,
@@ -386,6 +387,7 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
       let pinned = proposal?.inputs
       let deploy: Parameters<typeof runCases>[3]
       let initial = true
+      let drawnCases: EvalCase[] = []
       return checkWithRecord(testStartedAt, {
         candidate: !!proposal,
         baseline,
@@ -416,6 +418,7 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
         runQuick: async (startedAt) => {
           const seed = env.EVALS_SEED || newSeed()
           const drawn = await heldOutCases(quick, seed, Number(env.EVALS_HELD_OUT ?? 3))
+          drawnCases = drawn
           const { results, skipped } = await runCases(
             [...quick, ...drawn],
             startedAt,
@@ -434,6 +437,18 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
             ...(heldOut ? { heldOut } : {}),
           }
         },
+        // Each check is a paired experiment in LoopTrace; only an `inferior` verdict refuses (#1668).
+        paired: (ran) =>
+          pairedExperiment({
+            env,
+            fixed: proposal?.quick ?? readJson<EvalCase[]>(CASES),
+            heldOut: drawnCases,
+            baseline,
+            candidate: proposal
+              ? `revision ${revision} ${proposal.digest.slice(0, 12)}`
+              : git('rev-parse', 'HEAD'),
+            run: ran,
+          }),
         runJudge: async () => {
           const failures: string[] = []
           for (const issue of blockedIssues)

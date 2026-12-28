@@ -3,6 +3,7 @@ import { desc, eq, gte } from 'drizzle-orm'
 import type {
   CalibrationRunView,
   ImprovementProposalView,
+  LoopTraceCalibrationView,
   ScorerCalibrationView,
   ScorerDay,
   ScorerRateView,
@@ -33,6 +34,13 @@ import {
   type JudgeablePass,
 } from '../scoring/decide'
 import { RATE_WINDOW_MS, judgeable } from '../scoring/facts'
+import {
+  ABSTENTION_MAX,
+  KAPPA_MIN,
+  MIN_PAIRS,
+  loopTraceStatus,
+} from '../scoring/looptrace-calibration'
+import { answerOf, loopTraceStandings, type LoopTraceStanding } from '../scoring/looptrace-store'
 import { instructionsFingerprint } from '../scoring/judge'
 import {
   PASSING_SCORE,
@@ -152,9 +160,36 @@ const runView = (run: LatestCalibration): CalibrationRunView => ({
   ...run.agreement,
 })
 
+/** A judge's standing in LoopTrace (#1670) as the page shows it: the answer that decides, and a later miss. */
+export function loopTraceView(
+  standing: LoopTraceStanding,
+  falsePassMax: number,
+): LoopTraceCalibrationView {
+  const { deciding, newest } = standing
+  return {
+    status: loopTraceStatus(answerOf(deciding), falsePassMax),
+    at: deciding.createdAt.toISOString(),
+    from: deciding.fromAt.toISOString(),
+    to: deciding.toAt.toISOString(),
+    n: deciding.n,
+    abstained: deciding.abstained,
+    agreement: deciding.agreement,
+    kappa: deciding.kappa,
+    kappaStandardError: deciding.kappaStandardError,
+    falsePassRate: deciding.falsePassRate,
+    abstentionRate: deciding.abstentionRate,
+    reason: deciding.reason,
+    unreached:
+      newest.id !== deciding.id
+        ? { at: newest.createdAt.toISOString(), reason: newest.reason }
+        : null,
+  }
+}
+
 /**
  * Each scorer's calibration (#1235): its last completed run, where it stands against the judge it has now and the
- * owner's threshold, how many passes a person labelled for it and whether a run waits.
+ * owner's threshold, how many passes a person labelled for it and whether a run waits, and its judge's
+ * calibration in LoopTrace against the outcome (#1670).
  */
 export function calibrationsOf(input: {
   latest: ReadonlyMap<string, LatestCalibration>
@@ -162,10 +197,12 @@ export function calibrationsOf(input: {
   running: ReadonlySet<string>
   current: (scorer: ScorerKey) => { judgeModel: string; fingerprint: string }
   falsePassMax: number
+  looptrace?: ReadonlyMap<string, LoopTraceStanding>
   scorers?: readonly Scorer[]
 }): ScorerCalibrationView[] {
   return (input.scorers ?? SCORERS).map((scorer) => {
     const last = input.latest.get(scorer.key)
+    const standing = input.looptrace?.get(scorer.key)
     return {
       scorer: scorer.key,
       title: scorer.title,
@@ -173,6 +210,7 @@ export function calibrationsOf(input: {
       labelled: input.labelled.get(scorer.key) ?? 0,
       running: input.running.has(scorer.key),
       last: last ? runView(last) : null,
+      looptrace: standing ? loopTraceView(standing, input.falsePassMax) : null,
     }
   })
 }
@@ -248,15 +286,17 @@ export async function selfImprovementBoard(
     .orderBy(desc(scorerBackfill.id))
     .limit(20)
   const model = modelOf(set.settings, process.env)
+  const current = (scorer: ScorerKey) => ({
+    judgeModel: model(scorer),
+    fingerprint: instructionsFingerprint(scorer),
+  })
   const calibration = calibrationsOf({
     latest: await latestCalibrations(db),
     labelled: await labelCounts(db),
     running: await runningCalibrations(db),
-    current: (scorer) => ({
-      judgeModel: model(scorer),
-      fingerprint: instructionsFingerprint(scorer),
-    }),
+    current,
     falsePassMax: set.settings.falsePassMax,
+    looptrace: await loopTraceStandings(db, current),
   })
   return {
     mode: set.settings.mode,
@@ -317,6 +357,10 @@ export async function selfImprovementBoard(
       createdAt: b.createdAt.toISOString(),
       doneAt: b.doneAt?.toISOString() ?? null,
     })),
-    calibration: { falsePassMax: set.settings.falsePassMax, scorers: calibration },
+    calibration: {
+      falsePassMax: set.settings.falsePassMax,
+      looptrace: { kappaMin: KAPPA_MIN, abstentionMax: ABSTENTION_MAX, minPairs: MIN_PAIRS },
+      scorers: calibration,
+    },
   }
 }

@@ -11,6 +11,7 @@ import { scorePasses, type ScoringDeps } from '../scoring/apply'
 import { modelScorerJudges } from '../scoring/judge'
 import { modelOf, rateOf } from '../scoring/settings'
 import { readSettings } from '../scoring/settings-store'
+import { loopTraceJudges } from '../trace/evaluators'
 import { settleOutcomes } from '../trace/outcome-store'
 
 /**
@@ -21,7 +22,8 @@ import { settleOutcomes } from '../trace/outcome-store'
  * `FACTORY_SCORER_SAMPLE` and `FACTORY_SCORER_MODEL` for what nobody saved. An hourly schedule lost a whole
  * hour to one skipped tick; this one loses ten minutes. In `trial`, the default, the judges run and no issue is filed. In `auto`
  * the proposal is an issue on the factory's own repository, only for a scorer whose judge a person's labels
- * calibrated (#1235); the calibration runs the owner asked for, or a change of a judge queued, are judged first.
+ * calibrated (#1235) and, with tracing on, whose calibration in LoopTrace against the outcome of each pass is within
+ * its limits too (#1670); the calibration runs the owner asked for, or a change of a judge queued, are judged first.
  * It opens no pull request and merges nothing. Each pass first sends the outcomes of tasks to Looptrace
  * (`trace/outcome-store.ts`).
  */
@@ -57,6 +59,8 @@ export default defineCron('self-improve', {
           judge: modelScorerJudges(model),
           modelOf: model,
           falsePassMax: settings.falsePassMax,
+          // Each verdict goes to LoopTrace, and each judge is calibrated there against the outcome (#1670).
+          looptrace: loopTraceJudges(),
           repository: FACTORY_REPOSITORY,
           readIssue: async (repository, number) =>
             fetchIssue(repository, number, await token(repository)),

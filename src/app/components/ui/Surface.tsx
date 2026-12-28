@@ -370,13 +370,3 @@ export function Stats({
     </dl>
   )
 }
-
-/** The classes of a table inside a block, so every table of the panel has the same rhythm. */
-export const TABLE = {
-  table: 'w-full text-left text-sm',
-  head: 'border-b border-border font-mono text-[11px] uppercase tracking-wider text-muted-foreground',
-  th: 'px-4 py-2 font-normal',
-  row: 'border-b border-border last:border-b-0 hover:bg-muted/40',
-  td: 'px-4 py-2',
-  number: 'px-4 py-2 text-right font-mono tabular-nums',
-}

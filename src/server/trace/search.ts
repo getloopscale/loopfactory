@@ -5,7 +5,14 @@ import type { Database } from '../db'
 import { agentRun, task } from '../db/schema'
 import type { HistoryReport, HistoryResult } from '../../shared/panel'
 
-import { traceEndpoint, type TraceEnv } from './export'
+import {
+  BASE_VARIABLE,
+  traceBase,
+  traceHeaders,
+  traceUrl,
+  TRACE_ROUTES,
+  type TraceEnv,
+} from './contract'
 import { traceIdOf } from './spans'
 
 export const PAGE_SIZE = 20
@@ -24,24 +31,20 @@ export type HistoryQuery = {
 export class TraceUnavailable extends Error {}
 
 /**
- * Looptrace's `GET /v1/traces` answer, in camelCase (`trace-list.ts` at loop-trace `447dd0e7`): `traces`, each
- * with the trace and session ids and the previews. `startTime`, `outputPreview` and `costUsd` are read when
- * present (their names are inferred, not checked against its source); a missing one falls back to the factory's
- * own facts. An answer that does not match is rejected whole.
+ * One trace of LoopTrace's `GET /v1/traces` answer, as `trace-list.ts` gives it at loop-trace `f83fa740`, with only
+ * the fields `TRACE_ROUTES.list` declares. `startTimeUnixNano` is a string of nanoseconds. Other fields are
+ * ignored; an answer that does not match is rejected whole.
  */
-const answerSchema = z.object({
-  traces: z.array(
-    z.object({
-      traceId: z.string(),
-      sessionId: z.string().nullish(),
-      startTime: z.string().nullish(),
-      costUsd: z.number().nullish(),
-      inputPreview: z.string().nullish(),
-      outputPreview: z.string().nullish(),
-    }),
-  ),
+export const listItemSchema = z.object({
+  traceId: z.string(),
+  sessionId: z.string().nullish(),
+  startTimeUnixNano: z.string().regex(/^\d+$/).nullish(),
+  costUsd: z.number().nullish(),
+  inputPreview: z.string().nullish(),
+  outputPreview: z.string().nullish(),
 })
-type Trace = z.infer<typeof answerSchema>['traces'][number]
+const answerSchema = z.object({ traces: z.array(listItemSchema) })
+type Trace = z.infer<typeof listItemSchema>
 
 export type TaskFacts = {
   taskId: number
@@ -89,7 +92,7 @@ const taskOf = (session: string | null | undefined): number | undefined => {
 }
 
 async function readPage(
-  url: string,
+  base: string,
   query: HistoryQuery,
   offset: number,
   env: TraceEnv,
@@ -103,11 +106,11 @@ async function readPage(
   })
   if (query.from) params.set('from', query.from)
   if (query.to) params.set('to', query.to)
-  const token = env.FACTORY_TRACE_TOKEN?.trim()
   let response: Response
   try {
-    response = await send(`${url}?${params}`, {
-      headers: token ? { authorization: `Bearer ${token}` } : {},
+    response = await send(`${traceUrl(base, TRACE_ROUTES.list)}?${params}`, {
+      method: TRACE_ROUTES.list.method,
+      headers: traceHeaders(env),
       signal: AbortSignal.timeout(15_000),
     })
   } catch (error) {
@@ -120,10 +123,17 @@ async function readPage(
   return parsed.data.traces
 }
 
+/** The console page of a trace, under `FACTORY_TRACE_UI_URL` (the console's address). */
 const traceLink = (id: string, env: TraceEnv): string | null => {
-  const base = env.FACTORY_TRACE_UI_URL?.trim()
-  return base ? `${base.replace(/\/+$/, '')}/traces/${encodeURIComponent(id)}` : null
+  const ui = env.FACTORY_TRACE_UI_URL?.trim()
+  return ui
+    ? `${ui.replace(/\/+$/, '')}/observability/traces?trace=${encodeURIComponent(id)}`
+    : null
 }
+
+/** An ISO time from a string of nanoseconds since the epoch. */
+const isoOfNanos = (nanos: string): string =>
+  new Date(Number(BigInt(nanos) / 1_000_000n)).toISOString()
 
 /**
  * Searches Looptrace for the passes whose content matches, in its order, as the tasks they belong to. A trace
@@ -136,10 +146,10 @@ export async function searchHistory(
   env: TraceEnv = process.env,
   send: typeof fetch = fetch,
 ): Promise<HistoryReport> {
-  const url = traceEndpoint(env)
-  if (!url) return { enabled: false, variable: 'FACTORY_TRACE_ENDPOINT' }
+  const base = traceBase(env)
+  if (!base) return { enabled: false, variable: BASE_VARIABLE }
   const results: HistoryResult[] = []
-  const traces = await readPage(url, query, (query.page - 1) * PAGE_SIZE, env, send)
+  const traces = await readPage(base, query, (query.page - 1) * PAGE_SIZE, env, send)
   {
     const facts = await lookup(
       [...new Set(traces.map((t) => taskOf(t.sessionId)))].filter(
@@ -161,7 +171,7 @@ export async function searchHistory(
         runId: run?.id ?? null,
         role: run?.role ?? null,
         attempt: run?.attempt ?? null,
-        at: trace.startTime ?? run?.at ?? null,
+        at: trace.startTimeUnixNano ? isoOfNanos(trace.startTimeUnixNano) : (run?.at ?? null),
         costUsd: trace.costUsd ?? run?.costUsd ?? null,
         inputPreview: trace.inputPreview ?? '',
         outputPreview: trace.outputPreview ?? '',
@@ -187,21 +197,45 @@ export async function searchPasses(
   return report.enabled ? { ...report, results: report.results.slice(0, SEARCH_LIMIT) } : report
 }
 
-/** The OTLP JSON of one trace, or undefined when search is off or Looptrace does not have it. Reads only. */
+/** A node of the span tree `GET /v1/traces/:id` answers: the fields `TRACE_ROUTES.detail` declares. */
+export type TraceNode = {
+  name: string
+  inputValue?: string
+  outputValue?: string
+  attributes?: Record<string, unknown>
+  children: TraceNode[]
+}
+
+const nodeSchema: z.ZodType<TraceNode> = z.lazy(() =>
+  z.object({
+    name: z.string(),
+    inputValue: z.string().optional(),
+    outputValue: z.string().optional(),
+    attributes: z.record(z.string(), z.unknown()).optional(),
+    children: z.array(nodeSchema),
+  }),
+)
+
+/**
+ * The span tree of one trace, or undefined when search is off or LoopTrace does not have it. Reads only. An
+ * answer that is not a span tree throws `TraceUnavailable`.
+ */
 export async function fetchTrace(
   traceId: string,
   env: TraceEnv = process.env,
   send: typeof fetch = fetch,
-): Promise<unknown | undefined> {
-  const base = traceEndpoint(env)
+): Promise<TraceNode | undefined> {
+  const base = traceBase(env)
   if (!base) return undefined
-  const token = env.FACTORY_TRACE_TOKEN?.trim()
-  const response = await send(`${base.replace(/\/+$/, '')}/${encodeURIComponent(traceId)}`, {
-    method: 'GET',
-    headers: token ? { authorization: `Bearer ${token}` } : {},
+  const response = await send(traceUrl(base, TRACE_ROUTES.detail, { traceId }), {
+    method: TRACE_ROUTES.detail.method,
+    headers: traceHeaders(env),
     signal: AbortSignal.timeout(15_000),
   })
   if (response.status === 404) return undefined
   if (!response.ok) throw new Error(`the trace endpoint answered ${response.status}`)
-  return response.json()
+  const parsed = nodeSchema.safeParse(await response.json().catch(() => undefined))
+  if (!parsed.success)
+    throw new TraceUnavailable('Looptrace answered something that is not a span tree')
+  return parsed.data
 }

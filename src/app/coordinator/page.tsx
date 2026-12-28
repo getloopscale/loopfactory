@@ -1,3 +1,5 @@
+import { Button } from '@getloopscale/ui'
+import { NativeSelect } from 'loopzero-ui/native-select'
 import { Zap } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
@@ -77,10 +79,10 @@ export default function CoordinatorPage() {
             actions={
               <label className="flex items-center gap-2 text-sm">
                 {t.coordinator.filter}
-                <select
+                <NativeSelect
                   value={outcome}
                   onChange={(e) => setOutcome(e.target.value)}
-                  className="rounded-md border border-border bg-background px-2 py-1"
+                  className="w-auto"
                 >
                   <option value="">{t.coordinator.all}</option>
                   {OUTCOMES.map((o) => (
@@ -88,7 +90,7 @@ export default function CoordinatorPage() {
                       {t.coordinator.outcomes[o]}
                     </option>
                   ))}
-                </select>
+                </NativeSelect>
               </label>
             }
           />
@@ -106,13 +108,9 @@ export default function CoordinatorPage() {
                 <CoordinatorActions actions={rows} withTask />
                 {more ? (
                   <div className="border-t border-border px-4 py-2.5">
-                    <button
-                      type="button"
-                      onClick={loadMore}
-                      className="rounded-md border border-border px-3 py-1 text-sm"
-                    >
+                    <Button variant="secondary" size="sm" type="button" onClick={loadMore}>
                       {t.coordinator.loadMore}
-                    </button>
+                    </Button>
                   </div>
                 ) : null}
               </>

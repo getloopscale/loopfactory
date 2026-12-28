@@ -1,3 +1,5 @@
+import { RadioGroup } from 'loopzero-ui/radio-group'
+import { Checkbox } from 'loopzero-ui/checkbox'
 import { Button, Input, Textarea } from '@getloopscale/ui'
 import { useState } from 'react'
 
@@ -209,22 +211,14 @@ export function ScorerForm({
         <div className="mt-1 flex flex-wrap gap-4">
           {ROLES.map((role) => (
             <label key={role} className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={roles.includes(role)}
-                onChange={() => toggleRole(role)}
-              />
+              <Checkbox checked={roles.includes(role)} onCheckedChange={() => toggleRole(role)} />
               {t.selfImprovement.roles[role]}
             </label>
           ))}
         </div>
       </fieldset>
       <label className="flex items-center gap-2">
-        <input
-          type="checkbox"
-          checked={needsIssue}
-          onChange={(e) => setNeedsIssue(e.target.checked)}
-        />
+        <Checkbox checked={needsIssue} onCheckedChange={(on) => setNeedsIssue(on === true)} />
         {c.needsIssue}
       </label>
       <label className="block">
@@ -268,63 +262,64 @@ export function ScorerForm({
       <fieldset aria-invalid={invalid('labels')} className="space-y-2">
         <legend>{c.labels}</legend>
         <p className="text-xs text-muted-foreground">{c.labelsAbout(passing)}</p>
-        {labels.map((label, index) => (
-          <div key={index} className="flex flex-wrap items-end gap-2">
-            <label className="block">
-              <span className="text-xs">{c.labelName}</span>
-              <Input
-                aria-label={c.labelNameOf(index + 1)}
-                value={label.name}
-                maxLength={40}
-                onChange={(e) => setLabel(index, { name: e.target.value })}
-                className="mt-1 w-40"
-              />
-            </label>
-            <label className="block">
-              <span className="text-xs">{c.score}</span>
-              <Input
-                aria-label={c.scoreOf(index + 1)}
-                type="number"
-                min={0}
-                max={1}
-                step={0.05}
-                disabled={label.cannotTell}
-                value={label.cannotTell ? '' : label.score}
-                onChange={(e) => setLabel(index, { score: e.target.value })}
-                className="mt-1 w-20"
-              />
-            </label>
-            <label className="block min-w-48 flex-1">
-              <span className="text-xs">{c.meaning}</span>
-              <Input
-                aria-label={c.meaningOf(index + 1)}
-                value={label.meaning}
-                maxLength={500}
-                onChange={(e) => setLabel(index, { meaning: e.target.value })}
-                className="mt-1 w-full"
-              />
-            </label>
-            <label className="flex items-center gap-1 pb-2 text-xs">
-              <input
-                type="radio"
-                name="cannot-tell"
-                aria-label={c.cannotTellOf(index + 1)}
-                checked={label.cannotTell}
-                onChange={() => setLabel(index, { cannotTell: true })}
-              />
-              {c.cannotTell}
-            </label>
-            {labels.length > 3 ? (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => setLabels((all) => all.filter((_, i) => i !== index))}
-              >
-                {c.removeLabel}
-              </Button>
-            ) : null}
-          </div>
-        ))}
+        {/* One answer at most stands for "cannot tell", so its radios are one group across the rows. */}
+        <RadioGroup
+          aria-label={c.cannotTell}
+          value={String(labels.findIndex((label) => label.cannotTell))}
+          onValueChange={(index) => setLabel(Number(index), { cannotTell: true })}
+        >
+          {labels.map((label, index) => (
+            <div key={index} className="flex flex-wrap items-end gap-2">
+              <label className="block">
+                <span className="text-xs">{c.labelName}</span>
+                <Input
+                  aria-label={c.labelNameOf(index + 1)}
+                  value={label.name}
+                  maxLength={40}
+                  onChange={(e) => setLabel(index, { name: e.target.value })}
+                  className="mt-1 w-40"
+                />
+              </label>
+              <label className="block">
+                <span className="text-xs">{c.score}</span>
+                <Input
+                  aria-label={c.scoreOf(index + 1)}
+                  type="number"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  disabled={label.cannotTell}
+                  value={label.cannotTell ? '' : label.score}
+                  onChange={(e) => setLabel(index, { score: e.target.value })}
+                  className="mt-1 w-20"
+                />
+              </label>
+              <label className="block min-w-48 flex-1">
+                <span className="text-xs">{c.meaning}</span>
+                <Input
+                  aria-label={c.meaningOf(index + 1)}
+                  value={label.meaning}
+                  maxLength={500}
+                  onChange={(e) => setLabel(index, { meaning: e.target.value })}
+                  className="mt-1 w-full"
+                />
+              </label>
+              <label className="flex items-center gap-1 pb-2 text-xs">
+                <RadioGroup.Item value={String(index)} aria-label={c.cannotTellOf(index + 1)} />
+                {c.cannotTell}
+              </label>
+              {labels.length > 3 ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setLabels((all) => all.filter((_, i) => i !== index))}
+                >
+                  {c.removeLabel}
+                </Button>
+              ) : null}
+            </div>
+          ))}
+        </RadioGroup>
         {labels.length < 8 ? (
           <Button
             size="sm"

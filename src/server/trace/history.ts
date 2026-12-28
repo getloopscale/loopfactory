@@ -3,9 +3,9 @@ import { and, desc, eq } from 'drizzle-orm'
 import type { Database } from '../db'
 import { agentRun } from '../db/schema'
 
-import type { TraceEnv } from './export'
+import type { TraceEnv } from './contract'
 import { loadPass } from './record'
-import { fetchTrace } from './search'
+import { fetchTrace, type TraceNode } from './search'
 import { INPUT_ATTRIBUTE, OUTPUT_ATTRIBUTE, traceIdOf } from './spans'
 
 /** Characters of transcript a read returns; the note about a cut is outside it. */
@@ -36,27 +36,24 @@ export function formatSteps(steps: { label: string; content: string }[]): ReadAn
   }
 }
 
-type Attr = { key: string; value: Record<string, string | undefined> }
-type Span = { name?: string; attributes?: Attr[]; startTimeUnixNano?: string }
+const flatten = (node: TraceNode): TraceNode[] => [node, ...node.children.flatMap(flatten)]
 
-const attrOf = (span: Span, key: string) => {
-  const v = span.attributes?.find((a) => a.key === key)?.value
-  return v ? (v.stringValue ?? v.intValue) : undefined
+/** A flat attribute as LoopTrace stores it: an OTLP integer arrives as a string, a double as a number. */
+const attrOf = (node: TraceNode, key: string): string | undefined => {
+  const value = node.attributes?.[key]
+  return typeof value === 'string' || typeof value === 'number' ? String(value) : undefined
 }
 
-function stepsOfTrace(trace: unknown): { label: string; content: string }[] {
-  const resources = (trace as { resourceSpans?: { scopeSpans?: { spans?: Span[] }[] }[] })
-    ?.resourceSpans
-  const spans = (resources ?? []).flatMap((r) => (r.scopeSpans ?? []).flatMap((s) => s.spans ?? []))
-  return spans
+function stepsOfTrace(tree: TraceNode): { label: string; content: string }[] {
+  return flatten(tree)
     .filter((s) => attrOf(s, 'factory.event.seq') !== undefined)
     .sort((a, b) => Number(attrOf(a, 'factory.event.seq')) - Number(attrOf(b, 'factory.event.seq')))
     .map((s) => ({
-      label: `#${attrOf(s, 'factory.event.seq')} ${s.name ?? ''}`,
+      label: `#${attrOf(s, 'factory.event.seq')} ${s.name}`,
       // `factory.input`/`factory.output` are what a pass exported before `input.value`/`output.value` holds.
       content: [
-        attrOf(s, INPUT_ATTRIBUTE) ?? attrOf(s, 'factory.input'),
-        attrOf(s, OUTPUT_ATTRIBUTE) ?? attrOf(s, 'factory.output'),
+        s.inputValue ?? attrOf(s, INPUT_ATTRIBUTE) ?? attrOf(s, 'factory.input'),
+        s.outputValue ?? attrOf(s, OUTPUT_ATTRIBUTE) ?? attrOf(s, 'factory.output'),
       ]
         .filter((x) => x !== undefined)
         .join('\n'),

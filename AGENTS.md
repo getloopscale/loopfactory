@@ -438,7 +438,32 @@ reads that file, not a convention.
   `falsePassMax`, 20% by default, or `calibrated`). A verdict records its judge's model and fingerprint, and in `auto`
   only a failure recorded by the judge a `calibrated` run was for files an issue; any other is proposed as in `trial`.
   Every scorer still judges. A run for a judge that changed before it ended is closed as it is, and `queueStale`
-  queues a new one for every scorer with a labelled set whose last run was for another judge.
+  queues a new one for every scorer with a labelled set whose last run was for another judge, and a first one for a
+  scorer never calibrated once it has `CALIBRATION_MIN_LABELS` labelled passes, one of them failed (`rerunDue`).
+  No person needs to label anything (#1659): before it queues, the cron reads what became of each settled pass of
+  the last `CANDIDATE_DAYS` (`recordOutcomeLabels` in `outcome-store.ts`; `outcomeLabels` in `outcome.ts` is pure)
+  and keeps an outcome label in the same table, with `source = 'outcome'`. `task_compliance` fails the last builder
+  pass before a send-back that stands (not a run that only merged the base), and the last builder pass of a task whose
+  merge got a revert or whose release alone a release check found broken; it passes the builder passes of a task
+  released with an approval in its first round. `efficiency` fails a pass out of time or above its role's upper band
+  (3 deviations over the period's mean, cost or stored steps) and passes one inside both of a finished task. A
+  pass, the best judged label; a failure, the worst. An outcome not settled, or mixed (a finding on a release of
+  several tasks), is no label. `verbosity` and `rework` get none, and `verbosity` is `calibrated: false`, so it never
+  files. A person's label always wins: `saveLabel` replaces an outcome row, and the outcome never overwrites a
+  person's. A run copies every person's label and the newest outcome ones, `CALIBRATION_SET_MAX` in all; the
+  candidates keep only a person's labels.
+  With tracing on, LoopTrace calibrates each judge too (#1670). `recordVerdict` (`trace/verdict-store.ts`) queues an
+  `export-trace` with `verdict` in the transaction that records a judged verdict, and the job sends one new span on
+  the pass's trace with `eval.<scorer>.label`, `abstain` for the label that could not tell (`trace/verdict.ts`). Each
+  hour `askLoopTrace` (`scoring/looptrace-store.ts`) puts back one evaluator per scorer in LoopTrace, a `rule` that is
+  off and never runs on its own (`evaluatorBody` in `trace/evaluators.ts`; LoopTrace upserts it by name), and asks for
+  its calibration against `eval.outcome.label` (`released` is pass, every other outcome fail), from after the last
+  pass another judge gave a verdict on (`calibrationPeriod`), since the evaluator is not tied to a model or a prompt.
+  Every request is a `scorer_looptrace_calibration` row: `answered`, `refused` (the evaluator is not the factory's)
+  or `unreached` with why. `looptrace-calibration.ts` is pure: `loopTraceStatus` holds an answer to `MIN_PAIRS`, the
+  owner's `falsePassMax`, `KAPPA_MIN` and `ABSTENTION_MAX`, and `trustedWith` never loosens: when LoopTrace answered
+  the judge as it is now, both calibrations must pass; when it was never reached for it, or tracing is off, the
+  factory's decides alone. An `unreached` request never replaces an answer LoopTrace gave the same judge.
 - **A release opens a release check round, and a round merges nothing.** The `release-check` cron (`FACTORY_RELEASE_CHECK_MODE`: `off`,
   `trial` by default, `auto`) opens one round for the newest release of the factory's own repository that has none,
   only when `FACTORY_RELEASE_CHECK_STAGING_URL` and `FACTORY_RELEASE_CHECK_STAGING_TOKEN` name a staging panel and
@@ -648,9 +673,13 @@ reads that file, not a convention.
   is committed or pushed. The websocket (`ws/panel/terminal.ts`) refuses a caller who is not the owner or whose
   `Origin` is not the panel's.
 - **A finished agent pass is exported to Looptrace by the `export-trace` job, never by the run.** `recordPass`
-  (`trace/record.ts`) stores the `agent_run` row and, only when `FACTORY_TRACE_ENDPOINT` is set, queues the job under
+  (`trace/record.ts`) stores the `agent_run` row and, only when `FACTORY_TRACE_BASE_URL` is set, queues the job under
   `trace-<run id>`; `trace/spans.ts` turns the stored, redacted steps into OTLP JSON with ids derived from the run and
   `seq`, and only the job calls `trace/export.ts` (`factory/` never imports it). Looptrace is never reachable through the tunnel: the spans hold private code.
+  The factory reaches LoopTrace only as a customer of the LoopScale Console (`trace/contract.ts`): one base that ends
+  in `/v1/lens`, refused at startup otherwise, a console key as a bearer token, and every call is an entry of
+  `TRACE_ROUTES`, which `looptrace-openapi.test.ts` checks against a recorded copy of LoopTrace's `openapi.json`
+  (`src/test/recorded/`). A new call is a new entry there, and a newer LoopTrace is a newly recorded document.
   Looptrace never replaces a span it has seen, so a task's outcome reaches it as one new span per pass on the pass's
   trace (`trace/outcome.ts`, `eval.outcome.label/score/explanation`): the `self-improve` cron reads the outcomes
   that settled (`settleOutcomes` in `trace/outcome-store.ts`) and claims each pass and outcome in `trace_outcome`,

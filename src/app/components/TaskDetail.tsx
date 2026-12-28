@@ -1,3 +1,4 @@
+import { Table } from '@getloopscale/ui'
 import {
   Bot,
   CircleCheck,
@@ -34,17 +35,7 @@ import { TaskTimeline } from './TaskTimeline'
 import { TaskActions, actionsOf } from './TaskActions'
 import { useTranscript } from './Transcript'
 import { AgentIcon } from './cockpit/AgentIcon'
-import {
-  PageHeader,
-  Quiet,
-  READABLE,
-  Row,
-  RowIcon,
-  Rows,
-  STACK,
-  Surface,
-  TABLE,
-} from './ui/Surface'
+import { PageHeader, Quiet, READABLE, Row, RowIcon, Rows, STACK, Surface } from './ui/Surface'
 import { ItemId } from './ui/ItemId'
 import { ago, money, shortSha } from '../lib/format'
 import { useCopy } from '../lib/copy'
@@ -536,34 +527,34 @@ function Runs({ runs }: { runs: RunView[] }) {
   return (
     <Surface title={t.task.executions} icon={Bot} count={runs.length}>
       <div className="overflow-x-auto">
-        <table className={TABLE.table}>
-          <thead className={TABLE.head}>
-            <tr>
-              <th className={TABLE.th}>{t.task.role}</th>
-              <th className={TABLE.th}>{t.task.agent}</th>
-              <th className={TABLE.th}>{t.task.model}</th>
-              <th className={TABLE.th}>{t.skills.title}</th>
-              <th className={TABLE.th}>{t.task.attempt}</th>
-              <th className={TABLE.th}>{t.task.tokens}</th>
-              <th className={TABLE.th}>{t.task.cost}</th>
-              <th className={TABLE.th}>{t.task.time}</th>
-              <th className={TABLE.th}>{t.task.result}</th>
-            </tr>
-          </thead>
-          <tbody>
+        <Table>
+          <Table.Header>
+            <Table.Row>
+              <Table.HeaderCell>{t.task.role}</Table.HeaderCell>
+              <Table.HeaderCell>{t.task.agent}</Table.HeaderCell>
+              <Table.HeaderCell>{t.task.model}</Table.HeaderCell>
+              <Table.HeaderCell>{t.skills.title}</Table.HeaderCell>
+              <Table.HeaderCell>{t.task.attempt}</Table.HeaderCell>
+              <Table.HeaderCell>{t.task.tokens}</Table.HeaderCell>
+              <Table.HeaderCell>{t.task.cost}</Table.HeaderCell>
+              <Table.HeaderCell>{t.task.time}</Table.HeaderCell>
+              <Table.HeaderCell>{t.task.result}</Table.HeaderCell>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body>
             {runs.map((r) => (
-              <tr key={r.id} className={TABLE.row}>
-                <td className={TABLE.td}>{r.role}</td>
-                <td className={TABLE.td}>
+              <Table.Row key={r.id}>
+                <Table.Cell>{r.role}</Table.Cell>
+                <Table.Cell>
                   <span className="flex items-center gap-2 font-mono text-xs text-muted-foreground">
                     <AgentIcon agent={r.harness} size="sm" />
                     {r.harness}
                   </span>
-                </td>
-                <td className={`${TABLE.td} whitespace-nowrap font-medium`}>
+                </Table.Cell>
+                <Table.Cell className="whitespace-nowrap font-medium">
                   {modelOf(r, t.task)}
-                </td>
-                <td className={TABLE.td}>
+                </Table.Cell>
+                <Table.Cell>
                   {r.skills == null
                     ? t.skills.legacy
                     : r.skills.length === 0
@@ -579,32 +570,32 @@ function Runs({ runs }: { runs: RunView[] }) {
                             />
                           </div>
                         ))}
-                </td>
-                <td className={`${TABLE.td} font-mono tabular-nums`}>{r.attempt}</td>
-                <td className={`${TABLE.td} whitespace-nowrap font-mono tabular-nums`}>
+                </Table.Cell>
+                <Table.Cell numeric>{r.attempt}</Table.Cell>
+                <Table.Cell numeric className="whitespace-nowrap">
                   {r.tokensIn === null && r.tokensOut === null ? (
                     <span className="font-sans text-muted-foreground">{t.task.notReported}</span>
                   ) : (
                     `${r.tokensIn ?? '?'} / ${r.tokensOut ?? '?'}`
                   )}
-                </td>
-                <td className={`${TABLE.td} font-mono tabular-nums`}>
+                </Table.Cell>
+                <Table.Cell numeric>
                   {r.costUsd === null ? (
                     <span className="font-sans text-muted-foreground">{t.task.notReported}</span>
                   ) : (
                     money(r.costUsd)
                   )}
-                </td>
-                <td className={`${TABLE.td} whitespace-nowrap font-mono tabular-nums`}>
+                </Table.Cell>
+                <Table.Cell numeric className="whitespace-nowrap">
                   {t.task.seconds((r.durationMs / 1000).toFixed(1))}
-                </td>
-                <td className={`${TABLE.td} whitespace-nowrap`}>
+                </Table.Cell>
+                <Table.Cell className="whitespace-nowrap">
                   {r.quota ? t.task.outOfQuota : r.ok ? t.task.finished : t.task.failed}
-                </td>
-              </tr>
+                </Table.Cell>
+              </Table.Row>
             ))}
-          </tbody>
-        </table>
+          </Table.Body>
+        </Table>
       </div>
     </Surface>
   )
