@@ -822,6 +822,29 @@ describe('answering from the board', () => {
     ])
   })
 
+  it("makes the owner's answer that changes acceptance an owner correction, and no other answer (#1649)", async () => {
+    const { deps } = github()
+    const stored = async (id: number) =>
+      (await getDb().select().from(question).where(eq(question.taskId, id)))[0].answerReplies
+    const changed = await aTask(9, ['intake', 'build', 'waiting'])
+    const asked = await aQuestion(changed, { origin: 'agent' })
+    await expect(
+      answerRequest(deps, PM, changed, asked.id, 'Delete it.', undefined, undefined, true),
+    ).rejects.toThrow('only the owner')
+    await answerRequest(deps, OWNER, changed, asked.id, 'Delete it.', undefined, undefined, true)
+    expect(await stored(changed)).toMatchObject([
+      { source: 'board', verifiedOwner: true, requestChanges: true },
+    ])
+    const waived = await aTask(10, ['intake', 'build', 'waiting'])
+    const deleted = await aQuestion(waived, { origin: 'agent' })
+    await answerRequest(deps, OWNER, waived, deleted.id, 'Delete both.', undefined, ['a.test.ts'])
+    expect(await stored(waived)).toMatchObject([{ requestChanges: true, waives: ['a.test.ts'] }])
+    const plain = await aTask(11, ['intake', 'build', 'waiting'])
+    const ordinary = await aQuestion(plain, { origin: 'agent' })
+    await answerRequest(deps, OWNER, plain, ordinary.id, 'Keep it open.')
+    expect((await stored(plain))?.[0]).not.toHaveProperty('requestChanges')
+  })
+
   it('stores a readiness answer the way poll-answers does: the task is queued for its first run', async () => {
     const { world, deps } = github()
     await createRequest(deps, ALICE, request())

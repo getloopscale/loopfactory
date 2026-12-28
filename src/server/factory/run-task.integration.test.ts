@@ -6887,6 +6887,33 @@ describe('runTask waiting for an answer', () => {
       },
     )
 
+    it("gives the reviewer an owner's board answer that changes acceptance, through another question (#1649)", async () => {
+      const id = await seedTask()
+      const sandbox = new FakeSandbox(changed())
+      const builder = askingBuilder({ askOnResume: 1 })
+      const reviewer = approving()
+      const run = deps(sandbox, { harness: builder, reviewer })
+      await runTask(run, id)
+      expect(
+        await takeBoardAnswer(
+          inTx,
+          (await getDb().select().from(question).where(eq(question.taskId, id)))[0],
+          { text: note, by: 'owner', verifiedOwner: true, requestChanges: true },
+          new Date(),
+          60_000,
+          async () => {},
+        ),
+      ).toBe(true)
+      expect(await resumeTask(run, id)).toMatchObject({ status: 'waiting' })
+      replies(owner({ id: '902', body: 'Include the empty string.' }))
+      await poll(sandbox)
+      expect(await resumeTask(run, id)).toMatchObject({ status: 'done' })
+      expect(reviewer.prompts).toHaveLength(1)
+      expect(reviewer.prompts[0]).toContain(note)
+      expect(reviewer.prompts[0]).toContain(rule)
+      expect(reviewer.prompts[0]).not.toContain('Include the empty string.')
+    })
+
     it('does not turn an ordinary answer matching an old decision into a change request', async () => {
       const id = await seedTask()
       const sandbox = new FakeSandbox(changed())
