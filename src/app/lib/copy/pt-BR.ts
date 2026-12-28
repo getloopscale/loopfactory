@@ -1131,7 +1131,7 @@ export const ptBR: Copy = {
     approved: 'Aprovada',
     approvedMessage: 'Aprovada nesta versão.',
     handoffHelp:
-      'Aprovar registra que você aceita esta versão: não faz merge nem lançamento. Para entregar o trabalho, marque o pull request como pronto e faça o merge dele no GitHub, e a fábrica o leva até o lançamento. “Fazer merge da branch de integração” só traz a branch de integração para a branch desta tarefa: também não faz o merge do pull request.',
+      'Aprovar leva esta versão para a branch de integração: a fábrica marca o pull request como pronto e faz o merge dele lá. Não faz lançamento; o trem de lançamento ou uma pessoa lança depois. “Fazer merge da branch de integração” só traz a branch de integração para a branch desta tarefa: também não faz o merge do pull request.',
     versionBump: 'Aumento da versão',
     patch: 'correção',
     minor: 'pequena novidade',

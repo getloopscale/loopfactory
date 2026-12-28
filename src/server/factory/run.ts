@@ -3360,7 +3360,7 @@ export class Run {
         cause: 'owner_approval',
         headline: 'The issue asks for owner approval',
         reason:
-          'the issue has the needs-approval label, so the factory does not merge this pull request on its own. Approving the commit in the panel records your approval and merges nothing: to deliver the work, mark the pull request ready and merge it on GitHub, and the factory takes it to the release',
+          'the issue has the needs-approval label, so the factory does not merge this pull request on its own. Approving the commit in the panel takes it to the integration branch; it releases nothing',
       })
     }
     state.current = 'merge'

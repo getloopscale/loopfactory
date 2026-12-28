@@ -870,7 +870,7 @@ export const en = {
     approved: 'Approved',
     approvedMessage: 'Approved at this commit.',
     handoffHelp:
-      "Approving records that you accept this commit: it merges nothing and releases nothing. To deliver the work, mark the pull request ready and merge it on GitHub, and the factory takes it to the release. “Merge the integration branch” only brings the integration branch into this task's branch: it does not merge the pull request either.",
+      "Approving takes this commit to the integration branch: the factory marks the pull request ready and merges it there. It releases nothing; the release train or a person releases it later. “Merge the integration branch” only brings the integration branch into this task's branch: it does not merge the pull request either.",
     versionBump: 'Version bump',
     patch: 'patch',
     minor: 'minor',

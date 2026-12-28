@@ -884,7 +884,7 @@ describe('runTask', () => {
         {
           kind: 'handoff',
           summary: expect.stringMatching(
-            /issue.*needs-approval.*merges nothing.*merge it on GitHub/i,
+            /issue.*needs-approval.*integration branch.*releases nothing/i,
           ),
           task: { id, approved: false },
         },

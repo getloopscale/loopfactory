@@ -252,7 +252,7 @@ export const HANDOFF_DECISIONS: readonly { event: TransitionEvent; label: string
     {
       event: 'approve',
       label: 'Approve this commit',
-      does: 'you accept this commit; it merges nothing, so merge the pull request on GitHub to deliver it',
+      does: 'the factory takes this commit to the integration branch and releases nothing',
     },
     {
       event: 'request_changes',

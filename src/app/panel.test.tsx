@@ -2513,8 +2513,8 @@ describe('the task page in two languages', () => {
     render(<TaskActions detail={handoff} onDone={() => {}} />)
     const t = en.taskActions
     const help = screen.getByText(t.handoffHelp)
-    expect(help.textContent).toMatch(/merges nothing/)
-    expect(help.textContent).toMatch(/merge it on GitHub/)
+    expect(help.textContent).toMatch(/takes this commit to the integration branch/)
+    expect(help.textContent).toMatch(/releases nothing/)
     expect(t.handoffHelp).toContain(t.mergeBase)
   })
 
