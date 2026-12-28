@@ -155,6 +155,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The factory's crons no longer lose a tick when its timer fires a millisecond early. The scheduler counted the next tick from that moment and the two attempts lost the lock to each other, which dropped 883 ticks a day in production, the self-deploy passes among them. A patch of `loopzero` 0.8.0 holds the fix until a release has it (getloopscale/loopzero#214).
 - An owner's answer on the board that changes scope or acceptance (the owner ticks "This answer changes what the work must do" on the answer form, or waives a deleted test file) becomes the owner correction of the task: the resumed builder, every review and every rework get it, through later questions too, so the reviewer no longer refuses a change the owner decided as "not in the plan". Other answers stay the builder's alone (#1649)
 - A check or fix command may be up to 2000 characters, up from 500, so a `go test` that names the tests it skips fits in one check (#1646)
 - `pnpm evals:check` gives the copy of the database time in proportion to its size (five minutes, or 2 MB/s when that is longer), so a 2.2 GB database no longer times out the dump before anything is measured (#1645)
