@@ -375,6 +375,51 @@ describe('prompts', () => {
     expect(prompt).toContain('outside the plan')
   })
 
+  it("gives the reviewer the owner's answers to the task's questions as part of the plan (#1649)", () => {
+    const base = {
+      repo: 'o/r',
+      issueNumber: 1429,
+      title: 'T',
+      body: "## Factory's design decision\n\nRestore `dogfood_preflight_test.go`.",
+      branch: 'factory/1429',
+      baseSha: 'abc',
+      plan: '**Files**\n\n- `infra/dogfood.sh`',
+      acceptance: [
+        {
+          id: 'A1',
+          statement: 'dogfood_preflight_test.go is restored',
+          evidence: 'TestDogfoodPreflightUnitTestRestored',
+        },
+      ],
+    }
+    const prompt = reviewPrompt({
+      ...base,
+      ownerAnswers: [
+        {
+          question: 'Restore the test, or delete it with the script it tests?',
+          answer: '(b) delete both',
+          by: 'owner',
+        },
+      ],
+    })
+    expect(prompt).toContain("# The owner's answers")
+    expect(prompt).toContain('Question: Restore the test, or delete it with the script it tests?')
+    expect(prompt).toContain('Answer, from owner: (b) delete both')
+    expect(prompt).toContain('a design section the factory wrote into it included')
+    expect(prompt).toContain('Work that follows an answer is not outside the plan')
+    expect(prompt).toContain('A1: dogfood_preflight_test.go is restored')
+    expect(prompt).toContain("as the owner's answers below revise it")
+    expect(prompt).toContain('under the same ID, and cite the answer')
+    // The answers come after the plan they revise.
+    expect(prompt.indexOf("# The owner's answers")).toBeGreaterThan(
+      prompt.indexOf("# The builder's plan"),
+    )
+    for (const without of [reviewPrompt(base), reviewPrompt({ ...base, ownerAnswers: [] })]) {
+      expect(without).not.toContain("# The owner's answers")
+      expect(without).not.toContain("as the owner's answers below revise it")
+    }
+  })
+
   it('says when every changed file is in the plan', () => {
     const prompt = reviewPrompt({
       repo: 'o/r',
