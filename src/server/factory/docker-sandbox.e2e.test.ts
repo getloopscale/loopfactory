@@ -214,7 +214,7 @@ async function listed(): Promise<string[]> {
   const { execFileSync } = await import('node:child_process')
   return execFileSync(
     'docker',
-    ['ps', '-a', '--filter', 'label=aifactory.sandbox', '--format', '{{.Names}}'],
+    ['ps', '-a', '--filter', 'label=loopfactory.sandbox', '--format', '{{.Names}}'],
     {
       encoding: 'utf8',
     },

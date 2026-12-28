@@ -16,11 +16,11 @@ import {
 import { checkWithRecord, type QuickRun } from './suite'
 
 /**
- * LoopTrace's own OpenAPI document at loop-trace `c0f0f305` (develop, 2026-12-28), which holds #72 and #73.
+ * LoopTrace's own OpenAPI document at loop-trace `31f18d9` (develop, 2026-12-28), which holds #72 and #73.
  * The stub below answers only what this document describes, and refuses a request body it does not.
  */
 const document = JSON.parse(
-  readFileSync(join(__dirname, '../../test/recorded/looptrace-c0f0f305-2026-12-28-openapi.json'), 'utf8'),
+  readFileSync(join(__dirname, '../../test/recorded/looptrace-31f18d9-2026-12-28-openapi.json'), 'utf8'),
 ) as { components: { schemas: Record<string, Schema> } }
 
 type Schema = {

@@ -164,14 +164,15 @@ settings:
 
 patchedDependencies:
   loopzero-agents@0.7.0: 5df4a6d7930b82e23f4ee7655edad94241783250e58b6d3f5794a6f9fda57e01
+  loopzero@0.8.0: 4c2dce3185ad7f9f2778dce287b91a93f9b29e692cf08bdccc3f08e0127eadc1
 
 importers:
 
   .:
     dependencies:
       '@getloopscale/ui':
-        specifier: ^0.40.0
-        version: 0.40.0(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)
+        specifier: ^0.41.0
+        version: 0.41.0(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)
       '@vercel/sandbox':
         specifier: ^5.3.1
         version: 5.3.1
@@ -192,25 +193,25 @@ importers:
         version: 2.3.7(supports-color@7.2.0)
       loopzero:
         specifier: ^0.8.0
-        version: 0.8.0(96d4cfa30485ce18c26fb3b49e6a8710)
+        version: 0.8.0(patch_hash=4c2dce3185ad7f9f2778dce287b91a93f9b29e692cf08bdccc3f08e0127eadc1)(637febecc2de94e2e1f5173706ad0438)
       loopzero-agents:
         specifier: ^0.7.0
         version: 0.7.0(patch_hash=5df4a6d7930b82e23f4ee7655edad94241783250e58b6d3f5794a6f9fda57e01)(loopzero-http@0.1.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(reflect-metadata@0.2.2)(zod@4.6.7))(pg@8.23.1)(proper-lockfile@4.1.2)(react@19.3.1)(vitest@5.1.2)(ws@8.23.2)(zod@4.6.7)
       loopzero-auth-access:
         specifier: ^0.1.0
-        version: 0.1.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(96d4cfa30485ce18c26fb3b49e6a8710))
+        version: 0.1.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(patch_hash=4c2dce3185ad7f9f2778dce287b91a93f9b29e692cf08bdccc3f08e0127eadc1)(637febecc2de94e2e1f5173706ad0438))
       loopzero-auth-github:
         specifier: ^0.3.0
-        version: 0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(96d4cfa30485ce18c26fb3b49e6a8710))
+        version: 0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(patch_hash=4c2dce3185ad7f9f2778dce287b91a93f9b29e692cf08bdccc3f08e0127eadc1)(637febecc2de94e2e1f5173706ad0438))
       loopzero-auth-google:
         specifier: ^0.3.0
-        version: 0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(96d4cfa30485ce18c26fb3b49e6a8710))
+        version: 0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(patch_hash=4c2dce3185ad7f9f2778dce287b91a93f9b29e692cf08bdccc3f08e0127eadc1)(637febecc2de94e2e1f5173706ad0438))
       loopzero-sdk:
         specifier: ^0.6.0
         version: 0.6.0(proper-lockfile@4.1.2)(ws@8.23.2)
       loopzero-ui:
-        specifier: ^0.16.1
-        version: 0.16.1(@tailwindcss/vite@4.3.5(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1)))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(hast-util-sanitize@5.0.2)(hast-util-to-jsx-runtime@2.3.7(supports-color@7.2.0))(mdast-util-from-markdown@2.1.0(supports-color@7.2.0))(mdast-util-gfm@3.1.0(supports-color@7.2.0))(mdast-util-to-hast@13.2.2)(micromark-extension-gfm@3.0.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)(typescript@5.9.3)(unist-util-visit-parents@6.1.0)(unist-util-visit@5.2.0)(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1))(yaml@2.9.1)
+        specifier: ^0.17.0
+        version: 0.17.0(@tailwindcss/vite@4.3.5(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1)))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(hast-util-sanitize@5.0.2)(hast-util-to-jsx-runtime@2.3.7(supports-color@7.2.0))(mdast-util-from-markdown@2.1.0(supports-color@7.2.0))(mdast-util-gfm@3.1.0(supports-color@7.2.0))(mdast-util-to-hast@13.2.2)(micromark-extension-gfm@3.0.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)(typescript@5.9.3)(unist-util-visit-parents@6.1.0)(unist-util-visit@5.2.0)(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1))(yaml@2.9.1)
       lucide-react:
         specifier: ^1.16.0
         version: 1.91.0(@types/react@19.3.3)(react@19.3.1)
@@ -1000,8 +1001,8 @@ packages:
   '@floating-ui/utils@0.2.12':
     resolution: {integrity: sha512-HpCo8tmWzLVad5s2d19EhAz5zqrrQ6s69qd6moPMQvkOuSwDT1YgRfWSVuc4ennqrgv3OHppiOGMQ7oC13yIww==}
 
-  '@getloopscale/ui@0.40.0':
-    resolution: {integrity: sha512-A7ipIzf75CgQo+bC7RohmsjsSBv9ifK8C2cji6rnP9EIA7JQDsUHOY3j6X36mGkOEfF/dXaC2DpY1Jg58qj17g==}
+  '@getloopscale/ui@0.41.0':
+    resolution: {integrity: sha512-MJxkTnl0SEXlhFjTgzxrZ7GSfZeFkEQFNxQyKoi7yXhb5/5fRqAsHrnnFI1pGh6uwNxmTdPlqkCNTauuCr0Vxw==}
     engines: {node: '>=20'}
     peerDependencies:
       react: '>=18'
@@ -3502,8 +3503,8 @@ packages:
       ws:
         optional: true
 
-  loopzero-ui@0.16.1:
-    resolution: {integrity: sha512-HxZACmQ6b+cD0KQqsuHje5bdm3Y2Pl4kJbxXXuTldSNsypTG/NAwfK3cvhXr8nrwOktVgxaEhov3/hbq6N7oig==}
+  loopzero-ui@0.17.0:
+    resolution: {integrity: sha512-ViwR/e7UZVWN0naU5CywbM2g4CCgPl5Qiyjcf+aNr4tyfKQ4kQCGQJOKxx2ohAsCWJvyjAs/48vTqkFxjBAj0Q==}
     engines: {node: '>=22.19.0', pnpm: '>=10.34.1'}
     peerDependencies:
       '@tailwindcss/vite': ^4.0.0
@@ -5407,7 +5408,7 @@ snapshots:
 
   '@floating-ui/utils@0.2.12': {}
 
-  '@getloopscale/ui@0.40.0(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)':
+  '@getloopscale/ui@0.41.0(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)':
     dependencies:
       '@radix-ui/react-avatar': 1.3.4(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-checkbox': 1.4.6(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -7912,20 +7913,20 @@ snapshots:
       - unpdf
       - vitest
 
-  loopzero-auth-access@0.1.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(96d4cfa30485ce18c26fb3b49e6a8710)):
+  loopzero-auth-access@0.1.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(patch_hash=4c2dce3185ad7f9f2778dce287b91a93f9b29e692cf08bdccc3f08e0127eadc1)(637febecc2de94e2e1f5173706ad0438)):
     dependencies:
-      loopzero: 0.8.0(96d4cfa30485ce18c26fb3b49e6a8710)
+      loopzero: 0.8.0(patch_hash=4c2dce3185ad7f9f2778dce287b91a93f9b29e692cf08bdccc3f08e0127eadc1)(637febecc2de94e2e1f5173706ad0438)
       loopzero-sdk: 0.6.0(proper-lockfile@4.1.2)(ws@8.23.2)
 
-  loopzero-auth-github@0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(96d4cfa30485ce18c26fb3b49e6a8710)):
+  loopzero-auth-github@0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(patch_hash=4c2dce3185ad7f9f2778dce287b91a93f9b29e692cf08bdccc3f08e0127eadc1)(637febecc2de94e2e1f5173706ad0438)):
     dependencies:
-      loopzero: 0.8.0(96d4cfa30485ce18c26fb3b49e6a8710)
+      loopzero: 0.8.0(patch_hash=4c2dce3185ad7f9f2778dce287b91a93f9b29e692cf08bdccc3f08e0127eadc1)(637febecc2de94e2e1f5173706ad0438)
       loopzero-sdk: 0.6.0(proper-lockfile@4.1.2)(ws@8.23.2)
 
-  loopzero-auth-google@0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(96d4cfa30485ce18c26fb3b49e6a8710)):
+  loopzero-auth-google@0.3.0(loopzero-sdk@0.6.0(proper-lockfile@4.1.2)(ws@8.23.2))(loopzero@0.8.0(patch_hash=4c2dce3185ad7f9f2778dce287b91a93f9b29e692cf08bdccc3f08e0127eadc1)(637febecc2de94e2e1f5173706ad0438)):
     dependencies:
       jose: 6.3.1
-      loopzero: 0.8.0(96d4cfa30485ce18c26fb3b49e6a8710)
+      loopzero: 0.8.0(patch_hash=4c2dce3185ad7f9f2778dce287b91a93f9b29e692cf08bdccc3f08e0127eadc1)(637febecc2de94e2e1f5173706ad0438)
       loopzero-sdk: 0.6.0(proper-lockfile@4.1.2)(ws@8.23.2)
 
   loopzero-http@0.1.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(reflect-metadata@0.2.2)(zod@4.6.7):
@@ -7960,7 +7961,7 @@ snapshots:
       proper-lockfile: 4.1.2
       ws: 8.23.2
 
-  loopzero-ui@0.16.1(@tailwindcss/vite@4.3.5(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1)))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(hast-util-sanitize@5.0.2)(hast-util-to-jsx-runtime@2.3.7(supports-color@7.2.0))(mdast-util-from-markdown@2.1.0(supports-color@7.2.0))(mdast-util-gfm@3.1.0(supports-color@7.2.0))(mdast-util-to-hast@13.2.2)(micromark-extension-gfm@3.0.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)(typescript@5.9.3)(unist-util-visit-parents@6.1.0)(unist-util-visit@5.2.0)(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1))(yaml@2.9.1):
+  loopzero-ui@0.17.0(@tailwindcss/vite@4.3.5(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1)))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(hast-util-sanitize@5.0.2)(hast-util-to-jsx-runtime@2.3.7(supports-color@7.2.0))(mdast-util-from-markdown@2.1.0(supports-color@7.2.0))(mdast-util-gfm@3.1.0(supports-color@7.2.0))(mdast-util-to-hast@13.2.2)(micromark-extension-gfm@3.0.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)(typescript@5.9.3)(unist-util-visit-parents@6.1.0)(unist-util-visit@5.2.0)(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1))(yaml@2.9.1):
     dependencies:
       '@radix-ui/react-checkbox': 1.4.6(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-dialog': 1.3.6(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -8003,7 +8004,7 @@ snapshots:
       - '@types/react-dom'
       - typescript
 
-  loopzero@0.8.0(96d4cfa30485ce18c26fb3b49e6a8710):
+  loopzero@0.8.0(patch_hash=4c2dce3185ad7f9f2778dce287b91a93f9b29e692cf08bdccc3f08e0127eadc1)(637febecc2de94e2e1f5173706ad0438):
     dependencies:
       busboy: 1.6.0
       cac: 6.7.14
@@ -8025,7 +8026,7 @@ snapshots:
     optionalDependencies:
       '@vitejs/plugin-react': 4.7.0(supports-color@7.2.0)(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1))
       loopzero-sdk: 0.6.0(proper-lockfile@4.1.2)(ws@8.23.2)
-      loopzero-ui: 0.16.1(@tailwindcss/vite@4.3.5(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1)))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(hast-util-sanitize@5.0.2)(hast-util-to-jsx-runtime@2.3.7(supports-color@7.2.0))(mdast-util-from-markdown@2.1.0(supports-color@7.2.0))(mdast-util-gfm@3.1.0(supports-color@7.2.0))(mdast-util-to-hast@13.2.2)(micromark-extension-gfm@3.0.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)(typescript@5.9.3)(unist-util-visit-parents@6.1.0)(unist-util-visit@5.2.0)(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1))(yaml@2.9.1)
+      loopzero-ui: 0.17.0(@tailwindcss/vite@4.3.5(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1)))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(hast-util-sanitize@5.0.2)(hast-util-to-jsx-runtime@2.3.7(supports-color@7.2.0))(mdast-util-from-markdown@2.1.0(supports-color@7.2.0))(mdast-util-gfm@3.1.0(supports-color@7.2.0))(mdast-util-to-hast@13.2.2)(micromark-extension-gfm@3.0.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)(typescript@5.9.3)(unist-util-visit-parents@6.1.0)(unist-util-visit@5.2.0)(vite@7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1))(yaml@2.9.1)
       tsx: 4.23.16
       typescript: 5.9.3
       vite: 7.3.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1)

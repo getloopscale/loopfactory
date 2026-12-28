@@ -32,6 +32,11 @@ export type TraceRoute = {
     /** Fields the factory reads that LoopTrace's document does not describe. */
     undocumented?: readonly string[]
   }
+  /** What the factory sends as the JSON body: the fields of the OpenAPI component LoopTrace takes it as. */
+  sends?: {
+    component: string
+    fields: readonly string[]
+  }
 }
 
 export const TRACE_ROUTES = {
@@ -145,6 +150,10 @@ export const TRACE_ROUTES = {
   calibrate: {
     method: 'POST',
     path: '/evaluators/{id}/calibrations',
+    sends: {
+      component: 'CalibrationRequestBody',
+      fields: ['from', 'to', 'groundTruth', 'mapping', 'judgeLabels', 'truthResolution'],
+    },
     reads: {
       component: 'CalibrationRecord',
       at: [],

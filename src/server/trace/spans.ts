@@ -53,9 +53,9 @@ const hex = (seed: string, bytes: number) =>
     .digest('hex')
     .slice(0, bytes * 2)
 
-export const traceIdOf = (runId: number) => hex(`aifactory:trace:${runId}`, 16)
+export const traceIdOf = (runId: number) => hex(`loopfactory:trace:${runId}`, 16)
 export const spanIdOf = (runId: number, seq: number | 'root') =>
-  hex(`aifactory:span:${runId}:${seq}`, 8)
+  hex(`loopfactory:span:${runId}:${seq}`, 8)
 
 /**
  * The attributes Looptrace reads the text of a span from (`input.value`, `output.value`) and the kind of
@@ -206,8 +206,8 @@ export function passToOtlp(run: PassRun, task: PassTask, events: PassEvent[]) {
   return {
     resourceSpans: [
       {
-        resource: { attributes: attributes({ 'service.name': 'aifactory' }) },
-        scopeSpans: [{ scope: { name: 'aifactory.trace' }, spans: [rootSpan, ...children] }],
+        resource: { attributes: attributes({ 'service.name': 'loopfactory' }) },
+        scopeSpans: [{ scope: { name: 'loopfactory.trace' }, spans: [rootSpan, ...children] }],
       },
     ],
   }

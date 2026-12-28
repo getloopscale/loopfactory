@@ -482,7 +482,7 @@ describe('a plan', () => {
     })
 
     it('says it in Portuguese on a page in Portuguese', () => {
-      window.localStorage.setItem('aifactory.language', 'pt-BR')
+      window.localStorage.setItem('loopfactory.language', 'pt-BR')
       try {
         render(
           <CopyProvider>
@@ -849,7 +849,7 @@ describe('the assist of a session', () => {
   })
 
   it('says the plan revision in Portuguese on a page in Portuguese', () => {
-    window.localStorage.setItem('aifactory.language', 'pt-BR')
+    window.localStorage.setItem('loopfactory.language', 'pt-BR')
     try {
       render(
         <CopyProvider>
@@ -888,7 +888,7 @@ describe('the assist of a session', () => {
   })
 
   it('says it in Portuguese on a page in Portuguese', () => {
-    window.localStorage.setItem('aifactory.language', 'pt-BR')
+    window.localStorage.setItem('loopfactory.language', 'pt-BR')
     try {
       render(
         <CopyProvider>

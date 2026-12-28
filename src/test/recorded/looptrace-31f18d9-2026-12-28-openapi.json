@@ -1324,7 +1324,17 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CalibrationRequestBody"
+              }
+            }
+          }
+        }
       }
     },
     "/v1/evaluators/{id}/run": {
@@ -3542,6 +3552,138 @@
         ]
       }
     },
+    "/v1/sessions/{sessionId}/coherence": {
+      "get": {
+        "summary": "GET /v1/sessions/:sessionId/coherence",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failure — see details[]",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope not permitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "summary": "POST /v1/sessions/:sessionId/coherence",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failure — see details[]",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope not permitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/v1/spans/{spanId}": {
       "get": {
         "summary": "GET /v1/spans/:spanId",
@@ -3985,6 +4127,205 @@
         ]
       }
     },
+    "/v1/traces/{traceId}/ask": {
+      "post": {
+        "summary": "POST /v1/traces/:traceId/ask",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AskCopilotResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failure — see details[]",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope not permitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "traceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/traces/{traceId}/ask/feedback": {
+      "delete": {
+        "summary": "DELETE /v1/traces/:traceId/ask/feedback",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failure — see details[]",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope not permitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "traceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "summary": "POST /v1/traces/:traceId/ask/feedback",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopilotFeedbackRecord"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failure — see details[]",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope not permitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "traceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/v1/traces/{traceId}/cost": {
       "get": {
         "summary": "GET /v1/traces/:traceId/cost",
@@ -4062,6 +4403,73 @@
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failure — see details[]",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope not permitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "traceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/traces/{traceId}/replay": {
+      "post": {
+        "summary": "POST /v1/traces/:traceId/replay",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReplayResponse"
                 }
               }
             }
@@ -6683,6 +7091,14 @@
             ],
             "additionalProperties": false
           },
+          "truthResolution": {
+            "type": "string",
+            "enum": [
+              "single",
+              "latest",
+              "worst"
+            ]
+          },
           "judgeModel": {
             "type": "string",
             "nullable": true
@@ -6779,6 +7195,35 @@
             ],
             "additionalProperties": false
           },
+          "pairedBy": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "sameSpan": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "single": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "latest": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "worst": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "sameSpan",
+              "single",
+              "latest",
+              "worst"
+            ],
+            "additionalProperties": false
+          },
           "truncated": {
             "type": "boolean"
           }
@@ -6793,6 +7238,7 @@
           "groundTruth",
           "mapping",
           "judgeLabels",
+          "truthResolution",
           "judgeModel",
           "promptHash",
           "n",
@@ -6805,6 +7251,7 @@
           "falsePassRate",
           "abstentionRate",
           "excluded",
+          "pairedBy",
           "truncated"
         ],
         "additionalProperties": false
@@ -6925,6 +7372,14 @@
                   ],
                   "additionalProperties": false
                 },
+                "truthResolution": {
+                  "type": "string",
+                  "enum": [
+                    "single",
+                    "latest",
+                    "worst"
+                  ]
+                },
                 "judgeModel": {
                   "type": "string",
                   "nullable": true
@@ -7021,6 +7476,35 @@
                   ],
                   "additionalProperties": false
                 },
+                "pairedBy": {
+                  "type": "object",
+                  "nullable": true,
+                  "properties": {
+                    "sameSpan": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "single": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "latest": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "worst": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "sameSpan",
+                    "single",
+                    "latest",
+                    "worst"
+                  ],
+                  "additionalProperties": false
+                },
                 "truncated": {
                   "type": "boolean"
                 }
@@ -7035,6 +7519,7 @@
                 "groundTruth",
                 "mapping",
                 "judgeLabels",
+                "truthResolution",
                 "judgeModel",
                 "promptHash",
                 "n",
@@ -7047,6 +7532,7 @@
                 "falsePassRate",
                 "abstentionRate",
                 "excluded",
+                "pairedBy",
                 "truncated"
               ],
               "additionalProperties": false
@@ -8507,6 +8993,146 @@
             }
           }
         },
+        "additionalProperties": false
+      },
+      "CalibrationRequestBody": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "groundTruth": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "source": {
+                    "type": "string",
+                    "enum": [
+                      "annotation"
+                    ]
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "annotatorKind": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  }
+                },
+                "required": [
+                  "source",
+                  "name"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "source": {
+                    "type": "string",
+                    "enum": [
+                      "span_evaluation"
+                    ]
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  }
+                },
+                "required": [
+                  "source",
+                  "name"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "mapping": {
+            "type": "object",
+            "properties": {
+              "pass": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "minItems": 1,
+                "maxItems": 32
+              },
+              "fail": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "minItems": 1,
+                "maxItems": 32
+              }
+            },
+            "required": [
+              "pass",
+              "fail"
+            ],
+            "additionalProperties": false
+          },
+          "judgeLabels": {
+            "type": "object",
+            "properties": {
+              "pass": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "minItems": 1,
+                "maxItems": 32
+              },
+              "fail": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "minItems": 1,
+                "maxItems": 32
+              }
+            },
+            "required": [
+              "pass",
+              "fail"
+            ],
+            "additionalProperties": false
+          },
+          "truthResolution": {
+            "type": "string",
+            "enum": [
+              "single",
+              "latest",
+              "worst"
+            ],
+            "default": "single"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "groundTruth",
+          "mapping"
+        ],
         "additionalProperties": false
       },
       "AskCopilotResponse": {

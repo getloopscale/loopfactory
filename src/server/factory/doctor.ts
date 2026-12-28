@@ -73,7 +73,7 @@ export const triedOf = (code: DoctorTried['code'], values: DoctorSayValues = {})
 export const triedText = (what: DoctorTried) => DOCTOR_TRIED_EN[what.code](what.values)
 
 /** The check run the factory reports on a commit it verified. */
-export const FACTORY_CHECK_RUN = 'aifactory/verify'
+export const FACTORY_CHECK_RUN = 'loopfactory/verify'
 
 /** Every diagnosis, in the order the report lists them. */
 export const DOCTOR_ITEMS = [

@@ -38,10 +38,10 @@ const enqueueInTransaction = vi.fn(async (_client: unknown, job: Queued) => {
 })
 vi.mock('../factory/job-backend', () => ({ jobBackend: () => ({ enqueueInTransaction }) }))
 
-/** The document the stub's answers are checked against: what LoopTrace serves at c0f0f305. */
+/** The document the stub's answers are checked against: what LoopTrace serves at 31f18d9. */
 const document = JSON.parse(
   readFileSync(
-    join(__dirname, '../../test/recorded/looptrace-c0f0f305-2026-12-28-openapi.json'),
+    join(__dirname, '../../test/recorded/looptrace-31f18d9-2026-12-28-openapi.json'),
     'utf8',
   ),
 ) as { components: { schemas: Record<string, { properties?: Record<string, unknown> }> } }
@@ -62,6 +62,7 @@ function record(over: Partial<CalibrationAnswer & Record<string, unknown>> = {})
     groundTruth: { source: 'span_evaluation', name: 'outcome' },
     mapping: { pass: ['released'], fail: ['sent_back'] },
     judgeLabels: { pass: ['efficient'], fail: ['severely_wasteful'] },
+    truthResolution: 'worst',
     judgeModel: null,
     promptHash: null,
     n: 40,
@@ -74,6 +75,7 @@ function record(over: Partial<CalibrationAnswer & Record<string, unknown>> = {})
     falsePassRate: 0.11,
     abstentionRate: 1 / 41,
     excluded: { noGroundTruth: 0, ambiguous: 0, unmappedJudge: 0, unmappedGroundTruth: 0 },
+    pairedBy: { sameSpan: 0, single: 36, latest: 0, worst: 5 },
     truncated: false,
     ...over,
   }
@@ -359,6 +361,7 @@ describe('only a judge LoopTrace calibrates against the outcome files in auto (#
         pass: ['efficient', 'minor_waste'],
         fail: ['significant_waste', 'severely_wasteful'],
       },
+      truthResolution: 'worst',
     })
     const [row] = (await rows()).filter((r) => r.scorer === 'efficiency')
     expect(row).toMatchObject({

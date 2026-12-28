@@ -3,7 +3,7 @@ import { join } from 'node:path'
 
 /**
  * A LoopTrace behind the console prefix that answers the evaluator and monitor routes the factory calls, each
- * answer checked against LoopTrace's own OpenAPI document recorded at loop-trace `c0f0f305`: a field the document
+ * answer checked against LoopTrace's own OpenAPI document recorded at loop-trace `31f18d9`: a field the document
  * does not describe, or a required one left out, throws in the test instead of passing against a shape LoopTrace
  * never answers.
  */
@@ -18,7 +18,7 @@ type Schema = {
 }
 
 const document = JSON.parse(
-  readFileSync(join(__dirname, 'recorded/looptrace-c0f0f305-2026-12-28-openapi.json'), 'utf8'),
+  readFileSync(join(__dirname, 'recorded/looptrace-31f18d9-2026-12-28-openapi.json'), 'utf8'),
 ) as { components: { schemas: Record<string, Schema> } }
 
 const resolve = (schema: Schema): Schema =>

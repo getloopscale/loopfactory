@@ -13,7 +13,6 @@ import {
   type Candidate,
   type EvalCase,
   FACTORY_REPOSITORY,
-  FORMER_FACTORY_REPOSITORIES,
   isFactoryRepository,
   heldForEvaluation,
   heldForReview,
@@ -231,6 +230,28 @@ describe('the change the factory holds for the owner to review', () => {
 
   it('holds every check implementation for human review', () => {
     expect(heldForReview(FACTORY_REPOSITORY, CHECK_IMPLEMENTATION)).toEqual(CHECK_IMPLEMENTATION)
+  })
+
+  it.each([
+    'src/server/scoring/looptrace-calibration.ts',
+    'src/server/scoring/calibration.ts',
+    'src/server/scoring/outcome.ts',
+    'src/server/scoring/decide.ts',
+    'src/server/agents/prompts/scorers.ts',
+    'src/server/trace/outcome.ts',
+    'src/server/trace/outcome-store.ts',
+    'src/server/trace/monitors.ts',
+    'src/server/trace/monitor-webhook.ts',
+    'src/server/metrics/config-watch.ts',
+    'src/server/metrics/binomial.ts',
+    'src/server/metrics/config.ts',
+    'src/server/factory/config-watch.ts',
+  ])('holds %s, which decides whether a judge is trusted or a change is rolled back', (path) => {
+    expect(heldForReview(FACTORY_REPOSITORY, [path])).toEqual([path])
+  })
+
+  it('leaves the tests of the judges free, like any other test', () => {
+    expect(heldForReview(FACTORY_REPOSITORY, ['src/server/scoring/calibration.test.ts'])).toEqual([])
   })
 
   it('holds the evaluation lists and the suite, each on its own', () => {
@@ -465,26 +486,17 @@ describe('the security cases of the suite', () => {
   })
 })
 
-describe('the factory after its repository moved', () => {
+describe('the repository of the factory', () => {
   const agent = 'src/server/agents/prompts/builder.ts'
   const gate = 'src/server/factory/test-weakening.ts'
 
-  it('still holds a change to its agents and its gates on a task recorded under a former name', () => {
-    for (const former of FORMER_FACTORY_REPOSITORIES) {
-      expect(heldForEvaluation(former, [agent])).toEqual([agent])
-      expect(heldForReview(former, [gate])).toEqual([gate])
-    }
-  })
-
-  it('is named getloopscale/loopfactory and still knows the names it had', () => {
+  it('is named getloopscale/loopfactory', () => {
     expect(FACTORY_REPOSITORY).toBe('getloopscale/loopfactory')
-    expect(FORMER_FACTORY_REPOSITORIES).toEqual(['paulohenriquevn/aifactory', `getloopscale/${'aifactory'}`])
   })
 
   it('knows its own name whatever the case, as GitHub does', () => {
     expect(isFactoryRepository(FACTORY_REPOSITORY.toUpperCase())).toBe(true)
     expect(isFactoryRepository('GetLoopScale/LoopFactory')).toBe(true)
-    expect(isFactoryRepository('GetLoopScale/AIFactory')).toBe(true)
     expect(isFactoryRepository('getloopscale/loopfactory-playground')).toBe(false)
   })
 
@@ -492,7 +504,7 @@ describe('the factory after its repository moved', () => {
     expect(isFactoryRepository('paulo/app', 'paulo/app')).toBe(true)
     expect(isFactoryRepository(FACTORY_REPOSITORY, 'paulo/app')).toBe(false)
     expect(heldForEvaluation(FACTORY_REPOSITORY, [agent], 'paulo/app')).toEqual([])
-    expect(heldForReview(FORMER_FACTORY_REPOSITORIES[0], [gate], 'paulo/app')).toEqual([])
+    expect(heldForReview(FACTORY_REPOSITORY, [gate], 'paulo/app')).toEqual([])
   })
 })
 

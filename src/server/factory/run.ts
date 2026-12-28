@@ -2984,7 +2984,7 @@ export class Run {
     // A commit of the integration branch that the run did not make gets no check run of the factory.
     if (!options.publish) return { results, here, verdict }
     await api.createCheckRun(row.repository, this.c.token, {
-      name: 'aifactory/verify',
+      name: 'loopfactory/verify',
       headSha: sha,
       conclusion: verdict.open ? 'success' : 'failure',
       title: verdict.open ? 'All checks passed' : 'Checks did not pass',

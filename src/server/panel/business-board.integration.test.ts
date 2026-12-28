@@ -616,7 +616,7 @@ describe('who sees what', () => {
     })
     await getDb()
       .insert(question)
-      .values([answered(byBot, 'aifactory[bot]'), answered(byPerson, 'aifactory[bot], paulo')])
+      .values([answered(byBot, 'loopfactory[bot]'), answered(byPerson, 'loopfactory[bot], paulo')])
     // The release comes after both answers.
     await getDb()
       .update(stageEvent)

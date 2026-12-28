@@ -189,7 +189,7 @@ describe('a note', () => {
       description: 'The tests run with pnpm vitest run, not npm test.',
       tags: ['learned'],
       status: 'draft',
-      generated: { by: `aifactory/${packageJson.version}`, at: '2026-11-06T12:00:00.000Z' },
+      generated: { by: `loopfactory/${packageJson.version}`, at: '2026-11-06T12:00:00.000Z' },
       stale_after: '2027-05-05T12:00:00.000Z',
       sources: [
         {
@@ -203,10 +203,10 @@ describe('a note', () => {
           title: 'The commit the run started from',
         },
       ],
-      aifactory: { note: 7, task: 3, kind: 'learned', scope: 'acme/app' },
+      loopfactory: { note: 7, task: 3, kind: 'learned', scope: 'acme/app' },
     })
     expect(trustTier(frontmatter)).toBe('unverified')
-    expect(PRODUCER).toBe(`aifactory/${packageJson.version}`)
+    expect(PRODUCER).toBe(`loopfactory/${packageJson.version}`)
   })
 
   it('is a review-pattern note with every task as a source, still an unverified observation', () => {
@@ -555,7 +555,7 @@ describe('what the curator writes', () => {
     expect(names.path).toMatch(/^knowledge\/projects\/acme\/app\/build-first-[0-9a-f]{8}\.md$/)
     expect(readConcept(rule).problem).toBeUndefined()
     expect(readConcept(rule).frontmatter?.type).toBe('Rule')
-    expect((readConcept(rule).frontmatter?.aifactory as { tasks: number[] }).tasks).toEqual([
+    expect((readConcept(rule).frontmatter?.loopfactory as { tasks: number[] }).tasks).toEqual([
       1, 2, 3,
     ])
   })

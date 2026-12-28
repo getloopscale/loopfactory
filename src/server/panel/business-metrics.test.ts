@@ -182,11 +182,11 @@ describe('live without a person', () => {
       liveTask(5, 6, [event('waiting', at(5, 1)), event('build', at(5, 2))], {
         questions: [{ askedAt: at(5, 1), answeredAt: at(5, 2), answeredBy: by }],
       })
-    const coordinator = answeredBy('aifactory[bot]')
+    const coordinator = answeredBy('loopfactory[bot]')
     const human = answeredBy('alice')
-    const mixed = answeredBy('aifactory[bot], alice')
+    const mixed = answeredBy('loopfactory[bot], alice')
     const board = answeredBy('person:1, on the business board')
-    expect(answeredByPerson('aifactory[bot]')).toBe(false)
+    expect(answeredByPerson('loopfactory[bot]')).toBe(false)
     expect(answeredByPerson(null)).toBe(false)
     expect(personStepped(coordinator, NOW)).toBe(false)
     expect(personStepped(human, NOW)).toBe(true)

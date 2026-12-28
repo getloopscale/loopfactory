@@ -250,6 +250,19 @@ export const QUALITY_GATES = [
   'src/server/panel/repository-configuration.ts',
   'evals/baseline.json',
   'evals/cases.json',
+  // What decides whether a judge is trusted, what a pass's real outcome was, and when an integrated change is
+  // rolled back. A change here could loosen the loop that judges the factory's own work, and no evaluation
+  // measures it, so a person reads it.
+  'src/server/scoring/',
+  'src/server/agents/prompts/scorers.ts',
+  'src/server/trace/outcome.ts',
+  'src/server/trace/outcome-store.ts',
+  'src/server/trace/monitors.ts',
+  'src/server/trace/monitor-webhook.ts',
+  'src/server/metrics/config-watch.ts',
+  'src/server/metrics/binomial.ts',
+  'src/server/metrics/config.ts',
+  'src/server/factory/config-watch.ts',
   // The setup files `vitest.config.ts` names: they run before every test of their project (#1046).
   'src/test/quiet-jsdom-css.ts',
   'src/test/jsdom-resize-observer.ts',
@@ -318,23 +331,11 @@ export function agentConfigurationChanged(changed: string[]): string[] {
 export const FACTORY_REPOSITORY = 'getloopscale/loopfactory'
 
 /**
- * The names the factory's repository had before. A task recorded under one of them is still the factory's own
- * work, so a rename never opens a way to integrate a change to the agents or the gates.
- */
-export const FORMER_FACTORY_REPOSITORIES = [
-  'paulohenriquevn/aifactory',
-  // Renamed on 2026-12-15 (#1172). Written in two pieces so that `git grep` finds the whole name only in history.
-  ['getloopscale', 'aifactory'].join('/'),
-]
-
-/**
- * Whether `repository` is the factory's own. With no `own` it is the factory's name now or any name it had;
- * a fork names its `own`, and then only that one counts. GitHub compares names without case, and so does this.
+ * Whether `repository` is the factory's own. A fork names its `own`, and then only that one
+ * counts. GitHub compares names without case, and so does this.
  */
 export function isFactoryRepository(repository: string, own?: string): boolean {
-  const name = repository.toLowerCase()
-  if (own !== undefined) return name === own.toLowerCase()
-  return [FACTORY_REPOSITORY, ...FORMER_FACTORY_REPOSITORIES].some((n) => n.toLowerCase() === name)
+  return repository.toLowerCase() === (own ?? FACTORY_REPOSITORY).toLowerCase()
 }
 
 /**

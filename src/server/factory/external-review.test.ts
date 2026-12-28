@@ -445,7 +445,7 @@ describe('reviewBody from untrusted text', () => {
       },
       checks: [],
     })
-    expect(body.match(/<!-- aifactory-external-review -->/g)).toHaveLength(1)
+    expect(body.match(/<!-- loopfactory-external-review -->/g)).toHaveLength(1)
     expect(body).not.toMatch(/@(?!\u200b)\w/)
     expect(body).not.toContain('<img')
     expect(body).toContain('&lt;img')

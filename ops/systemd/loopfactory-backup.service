@@ -1,5 +1,5 @@
 [Unit]
-Description=aifactory database backup
+Description=loopfactory database backup
 
 [Service]
 Type=oneshot

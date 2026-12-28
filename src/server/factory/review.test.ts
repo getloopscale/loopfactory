@@ -1373,10 +1373,10 @@ describe('the manifest keys a gate or pnpm reads (#977)', () => {
   it.each(['prettier', 'jscpd', 'eslintConfig', 'pnpm', 'overrides', 'packageManager'])(
     'names "%s" when it changes, is added or is removed',
     (key) => {
-      const base = { name: 'aifactory', [key]: { a: 1 } }
+      const base = { name: 'loopfactory', [key]: { a: 1 } }
       expect(changedGateKeys(manifest(base), manifest({ ...base, [key]: { a: 2 } }))).toEqual([key])
-      expect(changedGateKeys(manifest({ name: 'aifactory' }), manifest(base))).toEqual([key])
-      expect(changedGateKeys(manifest(base), manifest({ name: 'aifactory' }))).toEqual([key])
+      expect(changedGateKeys(manifest({ name: 'loopfactory' }), manifest(base))).toEqual([key])
+      expect(changedGateKeys(manifest(base), manifest({ name: 'loopfactory' }))).toEqual([key])
     },
   )
 

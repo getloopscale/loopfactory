@@ -35,7 +35,7 @@ describe('passToOtlp', () => {
   it('carries the root attributes, the session and one child per step', () => {
     const payload = passToOtlp(run, task, events)
     expect(payload.resourceSpans[0]!.resource.attributes).toEqual([
-      { key: 'service.name', value: { stringValue: 'aifactory' } },
+      { key: 'service.name', value: { stringValue: 'loopfactory' } },
     ])
     const [root, ...children] = spans(payload)
     expect(root!.name).toBe('builder pass')

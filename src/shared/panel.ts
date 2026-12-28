@@ -60,12 +60,12 @@ export const COLUMNS: { id: Column }[] = [
 export type Retryable = 'quota' | 'environment' | 'blocked' | 'base' | 'deploy' | null
 
 /**
- * The sandbox provider has no template of the factory's (E2B answers `404: template 'aifactory-sandbox:4' not
+ * The sandbox provider has no template of the factory's (E2B answers `404: template 'loopfactory-sandbox:4' not
  * found`). Bound to the factory's own template name, so an application failure that says a template of its own
  * is missing is not taken for it.
  */
 export const SANDBOX_TEMPLATE_MISSING =
-  /\b404: template 'aifactory-sandbox(?:-browser)?(?::[^']*)?' not found/i
+  /\b404: template 'loopfactory-sandbox(?:-browser)?(?::[^']*)?' not found/i
 
 /**
  * The sandbox provider refusing every new sandbox until someone pays: E2B answers `403: team is blocked:

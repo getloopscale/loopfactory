@@ -4,7 +4,7 @@ import { failingChecks, runChecks, type CheckResult, type CheckSpec } from './ev
 import { must } from './run-support'
 
 /** Where the failing checks run on the base, beside the work's checkout. */
-export const BASE_DIR = '/tmp/aifactory-base'
+export const BASE_DIR = '/tmp/loopfactory-base'
 
 /** What a run needs to run its checks on the commit it started from. */
 export type BaseRun = { repoDir: string; baseSha: string; checks: CheckSpec[]; timeoutMs: number }
