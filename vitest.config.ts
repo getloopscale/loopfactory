@@ -20,6 +20,7 @@ export default defineConfig({
             'src/**/*.integration.test.ts',
             'src/**/*.e2e.test.ts',
             'src/**/*.evals.test.ts',
+            'src/**/*.looptrace.test.ts',
           ],
           setupFiles: [
             'src/test/quiet-jsdom-css.ts',
@@ -34,6 +35,18 @@ export default defineConfig({
           include: ['src/**/*.integration.test.ts'],
           // Never the factory's own database: these suites truncate their tables.
           setupFiles: ['src/test/use-test-database.ts', 'src/test/no-real-docker.ts'],
+        },
+      },
+      {
+        // A real LoopTrace, the published image run with Docker (`src/test/real-looptrace.ts`), and the same
+        // Postgres as the integration suite. Only GitHub is a fake. Needs Docker and DATABASE_URL, and fails
+        // without either.
+        test: {
+          name: 'looptrace',
+          include: ['src/**/*.looptrace.test.ts'],
+          testTimeout: 360_000,
+          hookTimeout: 300_000,
+          setupFiles: ['src/test/use-test-database.ts'],
         },
       },
       {
