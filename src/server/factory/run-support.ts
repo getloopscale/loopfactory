@@ -252,7 +252,7 @@ export const HANDOFF_DECISIONS: readonly { event: TransitionEvent; label: string
     {
       event: 'approve',
       label: 'Approve this commit',
-      does: 'the factory takes this commit to the integration branch',
+      does: 'the factory takes this commit to the integration branch and releases nothing',
     },
     {
       event: 'request_changes',
