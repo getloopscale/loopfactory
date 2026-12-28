@@ -1,3 +1,5 @@
+import { NativeSelect } from 'loopzero-ui/native-select'
+import { Checkbox } from 'loopzero-ui/checkbox'
 import { Link, useSearchParams, useNavigate } from 'react-router'
 import RequestPlan from './RequestPlan'
 import { Button, Input, Textarea } from '@getloopscale/ui'
@@ -273,18 +275,18 @@ export function Measures({
       title={m.title}
       lede={current ? m.counts(metrics.live, metrics.open) : undefined}
       action={
-        <select
+        <NativeSelect
           aria-label={m.period}
           value={period}
           onChange={(e) => onPeriod(Number(e.target.value) as MetricPeriod)}
-          className="h-8 rounded-lg border border-border bg-card px-2 text-sm text-foreground"
+          className="w-auto"
         >
           {METRIC_PERIODS.map((days) => (
             <option key={days} value={days}>
               {m.lastDays(days)}
             </option>
           ))}
-        </select>
+        </NativeSelect>
       }
     >
       {current ? (
@@ -686,13 +688,10 @@ function Answer({
           />
           {(question.waivable ?? []).map((path) => (
             <label key={path} className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={waived.includes(path)}
-                onChange={(e) =>
-                  setWaived((now) =>
-                    e.target.checked ? [...now, path] : now.filter((p) => p !== path),
-                  )
+                onCheckedChange={(on) =>
+                  setWaived((now) => (on === true ? [...now, path] : now.filter((p) => p !== path)))
                 }
               />
               {t.requests.waiveDeletedTest(path)}
@@ -700,10 +699,9 @@ function Answer({
           ))}
           {owner ? (
             <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={changesAcceptance}
-                onChange={(e) => setChangesAcceptance(e.target.checked)}
+                onCheckedChange={(on) => setChangesAcceptance(on === true)}
               />
               {t.requests.changesAcceptance}
             </label>
@@ -761,7 +759,7 @@ function Priority({
   return (
     <label className="flex items-center gap-2 text-xs">
       <span className="text-muted-foreground">{t.requests.priority}</span>
-      <select
+      <NativeSelect
         aria-label={t.requests.priority}
         value={shown ?? ''}
         disabled={pending !== undefined}
@@ -783,7 +781,7 @@ function Priority({
             )
             .finally(() => setPending(undefined))
         }}
-        className="h-7 rounded-md border border-border bg-card px-1 text-xs text-foreground"
+        className="w-auto"
       >
         {shown === null ? <option value="">{t.requests.noPriority}</option> : null}
         {/* A priority a label gives outside the ones a PM picks from (priority:0, priority:7) is shown as it is. */}
@@ -795,7 +793,7 @@ function Priority({
             {p}
           </option>
         ))}
-      </select>
+      </NativeSelect>
       {error ? (
         <span role="alert" className="text-destructive">
           {error}
@@ -892,40 +890,36 @@ export function NewRequest({
     <Surface title={f.title} padded>
       <p className="text-sm text-foreground">{f.scrollHint}</p>
       <label className="flex items-center gap-2 text-sm">
-        <input
-          type="checkbox"
-          checked={large}
-          onChange={(e) => chooseLargeRequest(e.target.checked)}
-        />
+        <Checkbox checked={large} onCheckedChange={(on) => chooseLargeRequest(on === true)} />
         {t.requests.large}
       </label>
       <label className="block text-sm">
         <span className="text-foreground">{f.repository}</span>
-        <select
+        <NativeSelect
           aria-label={f.repository}
           value={repository}
           onChange={(e) => edit(setRepository)(e.target.value)}
-          className="mt-1 h-9 w-full rounded-lg border border-border bg-card px-2 text-sm text-foreground"
+          className="mt-1"
         >
           {repositories.map((r) => (
             <option key={r}>{r}</option>
           ))}
-        </select>
+        </NativeSelect>
       </label>
       <label className="block text-sm">
         <span className="text-foreground">{f.kind}</span>
-        <select
+        <NativeSelect
           aria-label={f.kind}
           value={kind}
           onChange={(e) => edit(setKind)(e.target.value as RequestKind)}
-          className="mt-1 h-9 w-full rounded-lg border border-border bg-card px-2 text-sm text-foreground"
+          className="mt-1"
         >
           {REQUEST_KINDS.map((k) => (
             <option key={k} value={k}>
               {f.kinds[k]}
             </option>
           ))}
-        </select>
+        </NativeSelect>
       </label>
       <label className="block text-sm">
         <span className="text-foreground">{f.titleField}</span>

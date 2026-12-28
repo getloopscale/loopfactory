@@ -1,3 +1,4 @@
+import { Button } from '@getloopscale/ui'
 import { CircleQuestionMark, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useLocation } from 'react-router'
@@ -53,14 +54,15 @@ export function GuidePanel() {
           <h2 className="truncate text-[15px] font-medium">{guide.name}</h2>
           <p className="truncate text-xs text-foreground/55">{t.guide.subtitle}</p>
         </div>
-        <button
+        <Button
+          variant="ghost"
+          size="icon"
           type="button"
           aria-label={t.guide.close}
           onClick={() => setOpen(false)}
-          className="rounded-lg p-2 text-foreground/80 hover:bg-muted/60"
         >
           <X className="size-[18px]" />
-        </button>
+        </Button>
       </header>
       {started.map((id) => (
         <GuideThread

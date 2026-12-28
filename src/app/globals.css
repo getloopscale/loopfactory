@@ -38,7 +38,13 @@ body {
 
 /* On a phone every control a finger uses is at least 40 pixels high, and nothing makes a page scroll sideways. */
 [data-width='compact']
-  :is(button, [role='tab'], [role='button'], select, input:not([type='checkbox'], [type='radio'])),
+  :is(button, [role='tab'], [role='button'], select, input):not(
+    [type='checkbox'],
+    [type='radio'],
+    [role='checkbox'],
+    [role='radio'],
+    [role='switch']
+  ),
 [data-width='compact'] a[class*='rounded'] {
   min-height: 40px;
 }

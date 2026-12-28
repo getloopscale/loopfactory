@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { Button } from '@getloopscale/ui'
+import { Button, Table } from '@getloopscale/ui'
 import {
   CircleDollarSign,
   KeyRound,
@@ -32,7 +32,6 @@ import {
   Rows,
   Stats,
   Surface,
-  TABLE,
   type Tone,
   Workbench,
 } from '../components/ui/Surface'
@@ -371,30 +370,32 @@ export default function HealthPage() {
               />
               {data.cost.groups.length > 0 ? (
                 <div className="overflow-x-auto border-t border-border">
-                  <table className={TABLE.table}>
-                    <thead className={TABLE.head}>
-                      <tr>
-                        <th className={TABLE.th}>{h.cost.agent}</th>
-                        <th className={TABLE.th}>{h.cost.role}</th>
-                        <th className={`${TABLE.th} text-right`}>{h.cost.runs}</th>
-                        <th className={`${TABLE.th} text-right`}>{h.cost.cost}</th>
-                        <th className={`${TABLE.th} text-right`}>{h.cost.averageTime}</th>
-                        <th className={`${TABLE.th} text-right`}>{h.cost.failed}</th>
-                        <th className={`${TABLE.th} text-right`}>{h.cost.quota}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
+                  <Table>
+                    <Table.Header>
+                      <Table.Row>
+                        <Table.HeaderCell>{h.cost.agent}</Table.HeaderCell>
+                        <Table.HeaderCell>{h.cost.role}</Table.HeaderCell>
+                        <Table.HeaderCell align="right">{h.cost.runs}</Table.HeaderCell>
+                        <Table.HeaderCell align="right">{h.cost.cost}</Table.HeaderCell>
+                        <Table.HeaderCell align="right">{h.cost.averageTime}</Table.HeaderCell>
+                        <Table.HeaderCell align="right">{h.cost.failed}</Table.HeaderCell>
+                        <Table.HeaderCell align="right">{h.cost.quota}</Table.HeaderCell>
+                      </Table.Row>
+                    </Table.Header>
+                    <Table.Body>
                       {data.cost.groups.map((g) => (
-                        <tr key={`${g.harness}-${g.role}`} className={TABLE.row}>
-                          <td className={TABLE.td}>
+                        <Table.Row key={`${g.harness}-${g.role}`}>
+                          <Table.Cell>
                             <span className="flex items-center gap-2">
                               <AgentIcon agent={g.harness} size="sm" />
                               <span className="font-medium">{g.harness}</span>
                             </span>
-                          </td>
-                          <td className={TABLE.td}>{g.role}</td>
-                          <td className={TABLE.number}>{g.runs}</td>
-                          <td className={TABLE.number}>
+                          </Table.Cell>
+                          <Table.Cell>{g.role}</Table.Cell>
+                          <Table.Cell align="right" numeric>
+                            {g.runs}
+                          </Table.Cell>
+                          <Table.Cell align="right" numeric>
                             {g.reportedRuns === 0 ? (
                               <span className="text-muted-foreground">{h.cost.notReported}</span>
                             ) : (
@@ -406,14 +407,20 @@ export default function HealthPage() {
                                 {h.cost.partlyReported(g.reportedRuns, g.runs)}
                               </span>
                             ) : null}
-                          </td>
-                          <td className={TABLE.number}>{seconds(g.avgDurationMs)}</td>
-                          <td className={TABLE.number}>{g.failed}</td>
-                          <td className={TABLE.number}>{g.quota}</td>
-                        </tr>
+                          </Table.Cell>
+                          <Table.Cell align="right" numeric>
+                            {seconds(g.avgDurationMs)}
+                          </Table.Cell>
+                          <Table.Cell align="right" numeric>
+                            {g.failed}
+                          </Table.Cell>
+                          <Table.Cell align="right" numeric>
+                            {g.quota}
+                          </Table.Cell>
+                        </Table.Row>
                       ))}
-                    </tbody>
-                  </table>
+                    </Table.Body>
+                  </Table>
                 </div>
               ) : (
                 <div className="border-t border-border">

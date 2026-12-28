@@ -1,3 +1,5 @@
+import { NativeSelect } from 'loopzero-ui/native-select'
+import { Checkbox } from 'loopzero-ui/checkbox'
 import { Button, Dialog, Input, Textarea } from '@getloopscale/ui'
 import { useState } from 'react'
 
@@ -102,14 +104,14 @@ export function NewJob({
             <>
               <label className="block">
                 <span className="text-foreground">{t.newJob.repository}</span>
-                <select
+                <NativeSelect
                   aria-label={t.newJob.repository}
                   value={chosen}
                   onChange={(e) => {
                     setRepository(e.target.value)
                     onRepositoryChange?.(e.target.value)
                   }}
-                  className="mt-1 h-9 w-full rounded-lg border border-border bg-card px-2 text-sm text-foreground"
+                  className="mt-1"
                 >
                   {draft !== undefined && !defaultToFirst && (
                     <option value="">{t.newJob.chooseRepository}</option>
@@ -117,7 +119,7 @@ export function NewJob({
                   {enabled.map((r) => (
                     <option key={r.fullName}>{r.fullName}</option>
                   ))}
-                </select>
+                </NativeSelect>
               </label>
               <label className="block">
                 <span className="text-foreground">{t.newJob.titleField}</span>
@@ -149,18 +151,13 @@ export function NewJob({
                 }}
               />
               <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={start}
-                  onChange={(e) => setStart(e.target.checked)}
-                />
+                <Checkbox checked={start} onCheckedChange={(on) => setStart(on === true)} />
                 <span className="text-foreground">{t.newJob.startNow}</span>
               </label>
               <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={needsApproval}
-                  onChange={(e) => setNeedsApproval(e.target.checked)}
+                  onCheckedChange={(on) => setNeedsApproval(on === true)}
                 />
                 <span className="text-foreground">{t.newJob.needsApproval}</span>
               </label>

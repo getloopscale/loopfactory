@@ -1,4 +1,6 @@
-import { Button, Input } from '@getloopscale/ui'
+import { NativeSelect } from 'loopzero-ui/native-select'
+import { Checkbox } from 'loopzero-ui/checkbox'
+import { Button, Input, Table } from '@getloopscale/ui'
 import { useState } from 'react'
 import { MetaLine } from 'loopzero-ui/meta-line'
 import { skillIdPrefix, skillRoles, type SkillsView, type SourceSpec } from '../../../shared/skills'
@@ -6,7 +8,7 @@ import { post } from '../../lib/api'
 import { useCopy } from '../../lib/copy'
 import { useResource } from '../../lib/live'
 import { Assist } from '../Assist'
-import { PageHeader, Surface, TABLE } from '../ui/Surface'
+import { PageHeader, Surface } from '../ui/Surface'
 
 const endpoint = '/api/panel/skills'
 const initial: SourceSpec = { repository: '', ref: 'main', path: '', allowHooks: false }
@@ -105,10 +107,9 @@ export function Skills({ back }: { back: () => void }) {
                 })}
               </div>
               <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={source.allowHooks}
-                  onChange={(e) => edit({ ...source, allowHooks: e.target.checked })}
+                  onCheckedChange={(on) => edit({ ...source, allowHooks: on === true })}
                 />
                 {c.hooks}
               </label>
@@ -124,43 +125,43 @@ export function Skills({ back }: { back: () => void }) {
             <div className="flex flex-wrap items-center gap-3">
               <label>
                 {t.configuration.repository}{' '}
-                <select
+                <NativeSelect
                   value={data.repository}
                   disabled={busy}
                   onChange={(e) => select(e.target.value)}
+                  className="w-auto"
                 >
                   {data.repositories.map((name) => (
                     <option key={name}>{name}</option>
                   ))}
-                </select>
+                </NativeSelect>
               </label>
               <label>
                 {c.scope}{' '}
-                <select
+                <NativeSelect
                   value={global ? '*' : 'repo'}
                   onChange={(e) => setGlobal(e.target.value === '*')}
+                  className="w-auto"
                 >
                   <option value="*">{c.global}</option>
                   {data.repository && <option value="repo">{data.repository}</option>}
-                </select>
+                </NativeSelect>
               </label>
               {data.evaluation && <span>{t.configuration.states[data.evaluation]}</span>}
             </div>
             {data.checkoutUnavailable && <p role="alert">{c.unavailable}</p>}
             <div className="overflow-x-auto">
-              <table className={TABLE.table}>
-                <thead className={TABLE.head}>
-                  <tr>
-                    <th className={TABLE.th}>{c.title}</th>
+              <Table>
+                <Table.Header>
+                  <Table.Row>
+                    <Table.HeaderCell>{c.title}</Table.HeaderCell>
                     {skillRoles.map((role) => (
-                      <th className={TABLE.th} key={role}>
-                        {t.engine.roleName[role]}
-                      </th>
+                      <Table.HeaderCell key={role}>{t.engine.roleName[role]}</Table.HeaderCell>
                     ))}
-                    <th className={TABLE.th}>{t.configuration.effective}</th>
-                  </tr>
-                </thead>
-                <tbody>
+                    <Table.HeaderCell>{t.configuration.effective}</Table.HeaderCell>
+                  </Table.Row>
+                </Table.Header>
+                <Table.Body>
                   {data.entries.map((entry) => {
                     const roles = global ? entry.global : (entry.override ?? entry.global)
                     const scope = global ? '*' : data.repository
@@ -177,8 +178,8 @@ export function Skills({ back }: { back: () => void }) {
                       .filter(Boolean)
                       .join(', ')
                     return (
-                      <tr key={entry.id} className={TABLE.row}>
-                        <td className={TABLE.td}>
+                      <Table.Row key={entry.id}>
+                        <Table.Cell>
                           <strong>{entry.name}</strong>
                           {entry.refused && <div>{c.refused}</div>}
                           <div>{entry.source}</div>
@@ -199,11 +200,10 @@ export function Skills({ back }: { back: () => void }) {
                               )}
                             </div>
                           )}
-                        </td>
+                        </Table.Cell>
                         {skillRoles.map((role) => (
-                          <td key={role} className={TABLE.td}>
-                            <input
-                              type="checkbox"
+                          <Table.Cell key={role}>
+                            <Checkbox
                               aria-label={label + ', ' + t.engine.roleName[role]}
                               disabled={
                                 busy ||
@@ -211,19 +211,20 @@ export function Skills({ back }: { back: () => void }) {
                                 (entry.refused && !roles.includes(role))
                               }
                               checked={!entry.previousOnly && roles.includes(role)}
-                              onChange={(e) =>
+                              onCheckedChange={(on) =>
                                 void save({
                                   scope,
                                   id: entry.id,
-                                  roles: e.target.checked
-                                    ? [...roles, role]
-                                    : roles.filter((r) => r !== role),
+                                  roles:
+                                    on === true
+                                      ? [...roles, role]
+                                      : roles.filter((r) => r !== role),
                                 })
                               }
                             />
-                          </td>
+                          </Table.Cell>
                         ))}
-                        <td className={TABLE.td}>
+                        <Table.Cell>
                           {entry.activeName && entry.activeName !== entry.name && (
                             <strong className="block">{entry.activeName}</strong>
                           )}
@@ -238,12 +239,12 @@ export function Skills({ back }: { back: () => void }) {
                           {entry.activeCommit && entry.activeCommit !== entry.commit && (
                             <code className="block break-all">{entry.activeCommit}</code>
                           )}
-                        </td>
-                      </tr>
+                        </Table.Cell>
+                      </Table.Row>
                     )
                   })}
-                </tbody>
-              </table>
+                </Table.Body>
+              </Table>
             </div>
           </Surface>
         </>

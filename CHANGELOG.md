@@ -20,6 +20,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Tables, selects, checkboxes, text boxes and small buttons on every page come from the LoopScale kits (`loopzero-ui` 0.16 and `@getloopscale/ui` 0.40), with one focus ring, one set of colors and a field border you can see in both themes. A wide table fits its card instead of losing its last column.
 - The screens use `loopzero-ui` 0.14: cards, tags and messages are neutral, and the brand color marks what is selected or running. Space separates the details of an item, in place of a middle dot.
 - The tab and the result filter of Self-improvement are kept in the address, so a reload or a shared link shows the same. The help guide has a question mark for its icon.
 - The screens use `loopzero-ui` 0.13: labels are set in the mono font, and the sparkle icon no longer stands for a model or an agent in the shared components.
