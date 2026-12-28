@@ -112,7 +112,7 @@ describe('mergeIntegration', () => {
   })
 
   describe("with the repository's commit author (#1551)", () => {
-    const bot = { name: 'aifactory[bot]', email: '1+aifactory[bot]@users.noreply.github.com' }
+    const bot = { name: 'loopfactory[bot]', email: '1+loopfactory[bot]@users.noreply.github.com' }
     /** The command prefix of the run: the identity in the factory's config file, as `Run.git` carries it. */
     const withAuthor = () => {
       const config = join(dir, '.git', 'factory.gitconfig')

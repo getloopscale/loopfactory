@@ -156,7 +156,7 @@ describe('proveTests', () => {
     )
     const proof = await proveTests(backend, run)
     expect(proof.outcome).toBe('not_run')
-    expect(backend.commands.some((c) => c.includes('rm -rf /tmp/aifactory-proof'))).toBe(true)
+    expect(backend.commands.some((c) => c.includes('rm -rf /tmp/loopfactory-proof'))).toBe(true)
   })
 
   it('is not_run, and cleans up, when a check is cut at its limit', async () => {

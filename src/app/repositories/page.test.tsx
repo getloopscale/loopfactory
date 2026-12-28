@@ -13,7 +13,7 @@ import Page from './page'
 
 const view = (repositories: RepositoriesView['repositories']): RepositoriesView =>
   ({
-    installUrl: 'https://github.com/apps/aifactory/installations/new',
+    installUrl: 'https://github.com/apps/loopfactory/installations/new',
     installations: [
       { account: 'paulo', selection: 'all', url: 'https://github.com/settings/installations/1' },
     ],

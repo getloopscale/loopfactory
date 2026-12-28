@@ -331,23 +331,11 @@ export function agentConfigurationChanged(changed: string[]): string[] {
 export const FACTORY_REPOSITORY = 'getloopscale/loopfactory'
 
 /**
- * The names the factory's repository had before. A task recorded under one of them is still the factory's own
- * work, so a rename never opens a way to integrate a change to the agents or the gates.
- */
-export const FORMER_FACTORY_REPOSITORIES = [
-  'paulohenriquevn/aifactory',
-  // Renamed on 2026-12-15 (#1172). Written in two pieces so that `git grep` finds the whole name only in history.
-  ['getloopscale', 'aifactory'].join('/'),
-]
-
-/**
- * Whether `repository` is the factory's own. With no `own` it is the factory's name now or any name it had;
- * a fork names its `own`, and then only that one counts. GitHub compares names without case, and so does this.
+ * Whether `repository` is the factory's own. A fork names its `own`, and then only that one
+ * counts. GitHub compares names without case, and so does this.
  */
 export function isFactoryRepository(repository: string, own?: string): boolean {
-  const name = repository.toLowerCase()
-  if (own !== undefined) return name === own.toLowerCase()
-  return [FACTORY_REPOSITORY, ...FORMER_FACTORY_REPOSITORIES].some((n) => n.toLowerCase() === name)
+  return repository.toLowerCase() === (own ?? FACTORY_REPOSITORY).toLowerCase()
 }
 
 /**

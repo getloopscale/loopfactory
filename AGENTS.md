@@ -1,4 +1,4 @@
-# aifactory
+# loopfactory
 
 Software factory that turns GitHub issues into verified pull requests.
 

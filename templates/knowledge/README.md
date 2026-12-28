@@ -1,12 +1,12 @@
 ---
 type: Reference
 title: Knowledge base
-description: How this repository is organized as the aifactory's knowledge base, and how its agents read it.
+description: How this repository is organized as the loopfactory's knowledge base, and how its agents read it.
 ---
 
 # Knowledge base
 
-This repository is the knowledge base the aifactory reads. It is an
+This repository is the knowledge base the loopfactory reads. It is an
 [Open Knowledge Format](https://github.com/GoogleCloudPlatform/open-knowledge-format) (OKF) 0.2 bundle:
 markdown files with YAML front matter, which any OKF reader, a person or another agent can read. Every agent
 of the factory reads it: the ones that write, review and plan code in a sandbox, and the assistants of the

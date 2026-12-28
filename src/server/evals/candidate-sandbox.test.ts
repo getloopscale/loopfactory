@@ -60,7 +60,7 @@ it('uses a pinned checkout and passes only the case, with evaluation credentials
     '.env.local',
     'DATABASE_URL',
     '.state/knowledge',
-    'aifactory-evals',
+    'loopfactory-evals',
   ])
     expect(inside).not.toContain(value)
   expect(sandbox.ran[0].command).toContain(`fetch --no-tags origin ${sha}`)

@@ -6,7 +6,7 @@
 // The dump is made inside the Postgres container (so the client always matches the server), written to
 // BACKUP_DIR with mode 600, and kept for KEEP_DAYS. Rows only ever get added to the tables that are
 // counted, so a restore is right when each count lies between the count taken just before the dump and
-// the one taken just after it. `aifactory-backup.timer` (ops/systemd) runs it every day at 03:30.
+// the one taken just after it. `loopfactory-backup.timer` (ops/systemd) runs it every day at 03:30.
 import { execFileSync, spawnSync, type StdioOptions } from 'node:child_process'
 import {
   chmodSync,
@@ -61,10 +61,10 @@ export const latest = (files: string[]): string | undefined =>
     .at(-1)
 
 export const configFromEnv = (env: NodeJS.ProcessEnv = process.env): BackupConfig => ({
-  container: env.BACKUP_CONTAINER ?? 'aifactory-postgres-1',
+  container: env.BACKUP_CONTAINER ?? 'loopfactory-postgres-1',
   user: env.BACKUP_PG_USER ?? 'factory',
   db: env.BACKUP_DB ?? 'factory',
-  dir: env.BACKUP_DIR ?? join(homedir(), 'backups', 'aifactory'),
+  dir: env.BACKUP_DIR ?? join(homedir(), 'backups', 'loopfactory'),
   keepDays: Number(env.KEEP_DAYS ?? 14),
 })
 

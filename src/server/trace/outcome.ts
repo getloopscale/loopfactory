@@ -26,7 +26,7 @@ export const outcomeScore = (label: OutcomeLabel, sentBack: boolean): 0 | 1 =>
 
 /** A span id of its own for each pass and outcome: never one of the pass's (`spanIdOf`), the same on a retry. */
 export const outcomeSpanIdOf = (runId: number, label: OutcomeLabel) =>
-  createHash('sha256').update(`aifactory:outcome:${runId}:${label}`).digest('hex').slice(0, 16)
+  createHash('sha256').update(`loopfactory:outcome:${runId}:${label}`).digest('hex').slice(0, 16)
 
 export type Outcome = { label: OutcomeLabel; score: number; reason: string; at: Date }
 
@@ -56,8 +56,8 @@ export function outcomeToOtlp(runId: number, taskId: number, outcome: Outcome) {
   return {
     resourceSpans: [
       {
-        resource: { attributes: attributes({ 'service.name': 'aifactory' }) },
-        scopeSpans: [{ scope: { name: 'aifactory.trace' }, spans: [span] }],
+        resource: { attributes: attributes({ 'service.name': 'loopfactory' }) },
+        scopeSpans: [{ scope: { name: 'loopfactory.trace' }, spans: [span] }],
       },
     ],
   }
