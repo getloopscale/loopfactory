@@ -22,9 +22,9 @@ import {
 
 const BEFORE = 'a'.repeat(40)
 const TARGET = 'b'.repeat(40)
-const DUMP = '/home/factory/backups/aifactory/factory-20261222-100000.dump'
+const DUMP = '/home/factory/backups/loopfactory/factory-20261222-100000.dump'
 const WORKERS =
-  'aifactory-worker@1.service loaded active running w\naifactory-worker@2.service loaded active running w\n'
+  'loopfactory-worker@1.service loaded active running w\nloopfactory-worker@2.service loaded active running w\n'
 
 function liveWorkers(args: string[]) {
   return args
@@ -100,7 +100,7 @@ function deploy(setup: Setup) {
       }
       if (line.startsWith('git rev-parse')) return `${fetched}\n`
       if (line === 'pnpm backup')
-        return `> aifactory@0.2.0 backup\n${JSON.stringify({ event: 'backup', path: DUMP, pruned: [] })}\n`
+        return `> loopfactory@0.2.0 backup\n${JSON.stringify({ event: 'backup', path: DUMP, pruned: [] })}\n`
       return ''
     },
     served: async () => (answers.length > 1 ? answers.shift()! : answers[0]),
@@ -125,8 +125,8 @@ function deploy(setup: Setup) {
 }
 
 const RESTART = [
-  'systemctl --user restart aifactory.service',
-  'systemctl --user restart --no-block aifactory-worker@1.service aifactory-worker@2.service',
+  'systemctl --user restart loopfactory.service',
+  'systemctl --user restart --no-block loopfactory-worker@1.service loopfactory-worker@2.service',
 ]
 
 const VERIFY_TAG = [
@@ -137,9 +137,9 @@ const PRUNE = 'pnpm run --if-present assets:prune'
 const HEALTHY_RESTART = [RESTART[0], PRUNE, RESTART[1]]
 const DEPLOY_STEPS = [
   ...VERIFY_TAG,
-  'systemctl --user list-units --plain --no-legend --state=active,activating,reloading,deactivating aifactory-worker@*.service',
-  'systemctl --user stop --no-block --job-mode=replace aifactory-worker@1.service aifactory-worker@2.service',
-  'systemctl --user show --property=ActiveState --value aifactory-worker@1.service aifactory-worker@2.service',
+  'systemctl --user list-units --plain --no-legend --state=active,activating,reloading,deactivating loopfactory-worker@*.service',
+  'systemctl --user stop --no-block --job-mode=replace loopfactory-worker@1.service loopfactory-worker@2.service',
+  'systemctl --user show --property=ActiveState --value loopfactory-worker@1.service loopfactory-worker@2.service',
   ...VERIFY_TAG,
   `git checkout --detach ${TARGET}`,
   'pnpm install --frozen-lockfile',
@@ -181,13 +181,16 @@ describe('runDeploy (#1188)', () => {
     expect(await run.result).toMatchObject({ outcome: 'deployed', commitAfter: TARGET })
     expect(
       run.steps.filter((step) => step.includes(' kill ') || step.startsWith('record')),
-    ).toEqual(['record drain 4', 'systemctl --user kill --signal=KILL aifactory-worker@2.service'])
+    ).toEqual([
+      'record drain 4',
+      'systemctl --user kill --signal=KILL loopfactory-worker@2.service',
+    ])
     expect(run.steps.indexOf('confirm drain 4')).toBeGreaterThan(
-      run.steps.indexOf('systemctl --user kill --signal=KILL aifactory-worker@2.service'),
+      run.steps.indexOf('systemctl --user kill --signal=KILL loopfactory-worker@2.service'),
     )
     expect(run.steps.indexOf('confirm drain 4')).toBeLessThan(
       run.steps.indexOf(
-        'systemctl --user stop aifactory-worker@1.service aifactory-worker@2.service',
+        'systemctl --user stop loopfactory-worker@1.service loopfactory-worker@2.service',
       ),
     )
     expect(run.steps.slice(-3)).toEqual(HEALTHY_RESTART)
@@ -234,7 +237,7 @@ describe('runDeploy (#1188)', () => {
   it.each(['unknown', 'deactivating\nInvocationID=' + 'a'.repeat(32)])(
     'refuses inconsistent identity data before recording or killing workers (%s)',
     async (state) => {
-      const finalState = `Id=aifactory-worker@2.service\nActiveState=${state}\nMainPID=123\nInvocationID=${'b'.repeat(32)}`
+      const finalState = `Id=loopfactory-worker@2.service\nActiveState=${state}\nMainPID=123\nInvocationID=${'b'.repeat(32)}`
       const run = deploy({ served: [{ commit: TARGET }], busy: true, finalState })
       expect(await run.result).toMatchObject({ outcome: 'failed' })
       expect(run.steps.some((step) => step.startsWith('record') || step.includes(' kill '))).toBe(
@@ -324,7 +327,7 @@ describe('runDeploy (#1188)', () => {
       `git checkout --detach ${BEFORE}`,
       'pnpm install --frozen-lockfile',
       'pnpm build',
-      'systemctl --user stop aifactory.service',
+      'systemctl --user stop loopfactory.service',
       `restore ${DUMP}`,
       ...HEALTHY_RESTART,
     ])
@@ -443,8 +446,8 @@ describe('backupPath and workerUnits', () => {
 
   it('reads the worker instances systemd lists', () => {
     expect(workerUnits(WORKERS)).toEqual([
-      'aifactory-worker@1.service',
-      'aifactory-worker@2.service',
+      'loopfactory-worker@1.service',
+      'loopfactory-worker@2.service',
     ])
     expect(workerUnits('')).toEqual([])
   })
@@ -475,35 +478,35 @@ describe('restoreDump', () => {
 
   it('restores into a database it creates, then puts it in place and keeps the migrated one', async () => {
     const { calls, restoreIo } = io()
-    expect(await restoreDump(dumpFile(), 'factory', restoreIo, 7)).toBe('aifactory_kept_7')
+    expect(await restoreDump(dumpFile(), 'factory', restoreIo, 7)).toBe('loopfactory_kept_7')
     expect(calls).toEqual([
-      'postgres: create database aifactory_restore_7',
-      'pg_restore into aifactory_restore_7',
+      'postgres: create database loopfactory_restore_7',
+      'pg_restore into loopfactory_restore_7',
       "postgres: select pg_terminate_backend(pid) from pg_stat_activity where datname = 'factory' and pid <> pg_backend_pid()",
-      'postgres: alter database factory rename to aifactory_kept_7',
-      'postgres: alter database aifactory_restore_7 rename to factory',
+      'postgres: alter database factory rename to loopfactory_kept_7',
+      'postgres: alter database loopfactory_restore_7 rename to factory',
     ])
     expect(calls.some((call) => call.includes('drop'))).toBe(false)
   })
 
   it('never drops a database of the scratch name that it did not create', async () => {
-    const { calls, restoreIo } = io({ refuse: 'create database aifactory_restore_7' })
+    const { calls, restoreIo } = io({ refuse: 'create database loopfactory_restore_7' })
     await expect(restoreDump(dumpFile(), 'factory', restoreIo, 7)).rejects.toThrow(/refused/)
-    expect(calls).toEqual(['postgres: create database aifactory_restore_7'])
+    expect(calls).toEqual(['postgres: create database loopfactory_restore_7'])
   })
 
   it('keeps every name it uses distinct from a production name of 63 characters', async () => {
     const long = 'f'.repeat(63)
     const { calls, restoreIo } = io()
     expect(await restoreDump(dumpFile(), long, restoreIo, 1_797_971_583_294)).toBe(
-      'aifactory_kept_1797971583294',
+      'loopfactory_kept_1797971583294',
     )
-    for (const name of ['aifactory_restore_1797971583294', 'aifactory_kept_1797971583294']) {
+    for (const name of ['loopfactory_restore_1797971583294', 'loopfactory_kept_1797971583294']) {
       expect(name.length).toBeLessThanOrEqual(63)
       expect(name).not.toBe(long)
     }
     expect(calls).toContain(
-      `postgres: alter database ${long} rename to aifactory_kept_1797971583294`,
+      `postgres: alter database ${long} rename to loopfactory_kept_1797971583294`,
     )
   })
 
@@ -528,23 +531,29 @@ describe('restoreDump', () => {
       /the production database was not touched: pg_restore: input file is too short/,
     )
     expect(calls.some((call) => call.includes('rename'))).toBe(false)
-    expect(calls.at(-1)).toBe('postgres: drop database if exists aifactory_restore_7 with (force)')
+    expect(calls.at(-1)).toBe(
+      'postgres: drop database if exists loopfactory_restore_7 with (force)',
+    )
   })
 
   it('leaves the production database in place when it cannot be set aside', async () => {
-    const { calls, restoreIo } = io({ refuse: 'alter database factory rename to aifactory_kept_7' })
+    const { calls, restoreIo } = io({
+      refuse: 'alter database factory rename to loopfactory_kept_7',
+    })
     await expect(restoreDump(dumpFile(), 'factory', restoreIo, 7)).rejects.toThrow(
       /could not be set aside, and was not touched/,
     )
-    expect(calls.at(-1)).toBe('postgres: drop database if exists aifactory_restore_7 with (force)')
+    expect(calls.at(-1)).toBe(
+      'postgres: drop database if exists loopfactory_restore_7 with (force)',
+    )
   })
 
   it('puts the production database back when the restored one cannot take its place', async () => {
     const { calls, restoreIo } = io({
-      refuse: 'alter database aifactory_restore_7 rename to factory',
+      refuse: 'alter database loopfactory_restore_7 rename to factory',
     })
     await expect(restoreDump(dumpFile(), 'factory', restoreIo, 7)).rejects.toThrow(/was put back/)
-    expect(calls.at(-1)).toBe('postgres: alter database aifactory_kept_7 rename to factory')
+    expect(calls.at(-1)).toBe('postgres: alter database loopfactory_kept_7 rename to factory')
   })
 })
 
@@ -581,7 +590,7 @@ describe('launchDeploy', () => {
         return ''
       },
     )
-    expect(unit).toBe('aifactory-self-deploy-v0.31.0')
+    expect(unit).toBe('loopfactory-self-deploy-v0.31.0')
     const planFile = join(state, 'attempt-9.json')
     expect(commands).toEqual([
       {
@@ -589,7 +598,7 @@ describe('launchDeploy', () => {
         cwd: '/home/factory/loopfactory',
         args: [
           '--user',
-          '--unit=aifactory-self-deploy-v0.31.0',
+          '--unit=loopfactory-self-deploy-v0.31.0',
           '--collect',
           '--no-block',
           '--working-directory=/home/factory/loopfactory',
@@ -630,8 +639,8 @@ describe('one deadline for every worker', () => {
           if (args.includes('list-units')) return WORKERS
           if (args.includes('--property=Id,ActiveState,MainPID,InvocationID'))
             return [
-              'Id=aifactory-worker@1.service\nActiveState=failed\nMainPID=0',
-              'Id=aifactory-worker@2.service\nActiveState=deactivating\nMainPID=123\nInvocationID=' +
+              'Id=loopfactory-worker@1.service\nActiveState=failed\nMainPID=0',
+              'Id=loopfactory-worker@2.service\nActiveState=deactivating\nMainPID=123\nInvocationID=' +
                 'b'.repeat(32),
             ].join('\n\n')
           if (args.includes('--property=ActiveState,MainPID'))
@@ -650,7 +659,7 @@ describe('one deadline for every worker', () => {
       '--user',
       'kill',
       '--signal=KILL',
-      'aifactory-worker@2.service',
+      'loopfactory-worker@2.service',
     ])
   })
 
@@ -696,7 +705,7 @@ describe('one deadline for every worker', () => {
               if (args.includes('--property=ActiveState,MainPID'))
                 return 'ActiveState=failed\nMainPID=0'
               if (args.includes('show')) return 'deactivating\ndeactivating'
-              if (args.includes('kill') && args.includes('aifactory-worker@1.service'))
+              if (args.includes('kill') && args.includes('loopfactory-worker@1.service'))
                 return new Promise<string>(() => {})
               if (args.includes('restart')) events.push('restart')
               return ''
@@ -741,8 +750,8 @@ describe('one deadline for every worker', () => {
     await drainWorkers(deps, PLAN.dir, {}, [])
     expect(now).toBeLessThanOrEqual(DRAIN_MS)
     expect(calls.filter((call) => call.includes(' kill '))).toEqual([
-      '--user kill --signal=KILL aifactory-worker@1.service',
-      '--user kill --signal=KILL aifactory-worker@2.service',
+      '--user kill --signal=KILL loopfactory-worker@1.service',
+      '--user kill --signal=KILL loopfactory-worker@2.service',
     ])
   })
   it.each([
@@ -803,7 +812,7 @@ it('includes hung polling and recovery commands in the drain deadline', async ()
 })
 
 it('replaces a pending restart and drains an already deactivating worker before checkout', async () => {
-  const worker = 'aifactory-worker@8.service'
+  const worker = 'loopfactory-worker@8.service'
   const calls: string[] = []
   let restart = true
   let time = 0

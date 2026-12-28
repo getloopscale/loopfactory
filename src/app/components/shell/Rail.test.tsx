@@ -14,7 +14,7 @@ import type { SetupAttention } from './SetupCount'
 let t = ptBR
 beforeEach(() => {
   window.localStorage.clear()
-  window.localStorage.setItem('aifactory.language', 'pt-BR')
+  window.localStorage.setItem('loopfactory.language', 'pt-BR')
   t = ptBR
 })
 afterEach(cleanup)
@@ -167,7 +167,7 @@ describe('the folded menu', () => {
   })
 
   it('speaks English when the language is English', () => {
-    window.localStorage.setItem('aifactory.language', 'en')
+    window.localStorage.setItem('loopfactory.language', 'en')
     t = en
     mount()
     for (const name of [t.menu.show, t.menu.newChat, t.menu.searchChats, t.menu.account])

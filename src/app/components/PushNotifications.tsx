@@ -1,3 +1,4 @@
+import { Checkbox } from 'loopzero-ui/checkbox'
 import { Badge, Button } from '@getloopscale/ui'
 import { useCallback, useEffect, useState } from 'react'
 
@@ -149,12 +150,11 @@ export function PushNotifications({ role }: { role?: 'pm' | 'requester' } = {}) 
         ) : null}
         {role === 'pm' && (state === 'off' || state === 'on') ? (
           <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={allRequests}
               disabled={busy}
-              onChange={(event) => {
-                const next = event.target.checked
+              onCheckedChange={(on) => {
+                const next = on === true
                 if (state === 'off') return setAllRequests(next)
                 void run(() =>
                   withPushSession(async () => {

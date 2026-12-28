@@ -6,7 +6,8 @@ import { DEFAULT_CHECK_MS, fitToSession } from './agent-time'
 import { ensureBranches, integrationBranch } from './branches'
 import { cloneRepository } from './clone'
 import { prepareDeclaredPackageManager } from './package-manager'
-import { dropGithubCredential, githubEgress } from './credential-renewal'
+import { dropGithubCredential, githubEgress, withGithubCredential } from './credential-renewal'
+import { downloadPrivateGoModules } from './go-modules'
 import { DEFAULT_CHECKS, runChecks, type CheckResult, type CheckSpec } from './evidence'
 import { withRecipe, type Recipe } from './recipe'
 import type { RepoConfig } from './repo-config'
@@ -213,7 +214,21 @@ export async function proveChecks(
       ref: integration,
       instanceId: PROOF_INSTANCE,
     })
-    // The clone was the one step that needed GitHub: the owner's commands run with no credential on the firewall.
+    // Private Go modules come from github.com with a read token for their repositories alone (#1605).
+    await downloadPrivateGoModules(sandbox.backend, repoDir, fullName.split('/')[0]!, {
+      // The clone is the integration branch's head, and nothing has run in it yet.
+      trustedRef: 'HEAD',
+      mintRead: async (repositories) =>
+        (await deps.github.installationToken(fullName, { read: repositories })).token,
+      online: (step, read) =>
+        withGithubCredential(
+          sandbox,
+          egress.map((rule) => (rule.domain === 'github.com' ? githubEgress(read) : rule)),
+          step,
+        ),
+    })
+    // The clone and the modules were the steps that needed GitHub: the owner's commands run with no credential on
+    // the firewall.
     await dropGithubCredential(sandbox, egress)
     await prepareDeclaredPackageManager(sandbox.backend, repoDir)
     const sha = (await must(sandbox.backend, `git -C ${repoDir} rev-parse HEAD`)).stdout.trim()

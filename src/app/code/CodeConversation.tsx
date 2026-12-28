@@ -1,5 +1,6 @@
+import { NativeSelect } from 'loopzero-ui/native-select'
 import { ChatMessageResponse } from 'loopzero-ui'
-import { Button, Textarea } from '@getloopscale/ui'
+import { Button, Input, Textarea } from '@getloopscale/ui'
 import {
   ArrowUp,
   Bot,
@@ -869,7 +870,7 @@ export function CodeConversation({
   }
 
   const working = session.state === 'running' || session.state === 'starting'
-  const by = [session.harness, session.model].filter(Boolean).join(' · ')
+  const by = [session.harness, session.model].filter(Boolean).join(', ')
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -980,7 +981,7 @@ export function CodeConversation({
               })}
             </ul>
           ) : null}
-          <textarea
+          <Textarea
             ref={box}
             rows={1}
             aria-label={c.message}
@@ -997,7 +998,7 @@ export function CodeConversation({
             }}
             placeholder={refusal ?? c.placeholder}
             disabled={session.state === 'ended'}
-            className="block min-h-12 w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-sm leading-6 text-foreground outline-none [scrollbar-width:thin] placeholder:text-muted-foreground disabled:cursor-not-allowed"
+            className="min-h-12 resize-none border-0 bg-transparent focus-visible:ring-0 focus-visible:ring-offset-0"
           />
           <div className="flex items-center gap-1 px-2 pb-2">
             <ModeSelector mode={mode} saving={saving} onPick={pickMode} />
@@ -1047,12 +1048,12 @@ export function CodeConversation({
               <label className="flex flex-1 items-center gap-2">
                 {c.commands[editing]}
                 {editing === 'model' ? (
-                  <select
+                  <NativeSelect
                     autoFocus
                     aria-label={c.commands.inputLabel.model}
                     value={draft}
                     onChange={(e) => setDraft(e.target.value)}
-                    className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1"
+                    className="min-w-0 flex-1"
                   >
                     <option value="">{c.commands.modelDefault}</option>
                     {(models ?? []).map((m) => (
@@ -1060,14 +1061,14 @@ export function CodeConversation({
                         {m.label}
                       </option>
                     ))}
-                  </select>
+                  </NativeSelect>
                 ) : (
-                  <input
+                  <Input
                     autoFocus
                     aria-label={c.commands.inputLabel.rename}
                     value={draft}
                     onChange={(e) => setDraft(e.target.value)}
-                    className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1"
+                    className="min-w-0 flex-1"
                   />
                 )}
               </label>

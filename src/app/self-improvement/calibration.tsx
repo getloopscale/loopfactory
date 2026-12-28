@@ -1,4 +1,5 @@
-import { Button } from '@getloopscale/ui'
+import { NativeSelect } from 'loopzero-ui/native-select'
+import { Button, Table } from '@getloopscale/ui'
 import { useState } from 'react'
 
 import type {
@@ -6,11 +7,12 @@ import type {
   CalibrationCandidates,
   CalibrationEvidence,
   CalibrationStatus,
+  LoopTraceStatus,
   ScorerCalibrationView,
   ScorerRuleView,
   SelfImprovementBoard,
 } from '../../shared/panel'
-import { Quiet, TABLE, type Tone } from '../components/ui/Surface'
+import { Quiet, type Tone } from '../components/ui/Surface'
 import { get, post, put } from '../lib/api'
 import { useCopy } from '../lib/copy'
 import { ago } from '../lib/format'
@@ -29,6 +31,98 @@ export const STATUS_TONE: Record<CalibrationStatus, Tone> = {
   insufficient: 'warning',
   above_threshold: 'destructive',
   calibrated: 'success',
+}
+
+const LOOPTRACE_TONE: Record<LoopTraceStatus | 'never', Tone> = {
+  never: 'neutral',
+  unreached: 'warning',
+  refused: 'destructive',
+  other_judge: 'warning',
+  insufficient: 'warning',
+  abstains: 'destructive',
+  above_threshold: 'destructive',
+  low_agreement: 'destructive',
+  calibrated: 'success',
+}
+
+/** A rate LoopTrace gave, as a whole percentage. */
+const share = (rate: number | null) => (rate === null ? undefined : `${Math.round(rate * 100)}%`)
+
+/** One scorer's calibration in LoopTrace against the outcome (#1670): the four figures and why it stands where it does. */
+function LoopTraceRow({ view }: { view: ScorerCalibrationView }) {
+  const { t } = useCopy()
+  const c = t.selfImprovement
+  const k = c.calibration.looptrace
+  const none = c.calibration.none
+  const name = c.scorers[view.scorer] ?? view.title
+  const lt = view.looptrace
+  const status = lt?.status ?? 'never'
+  return (
+    <Table.Row>
+      <Table.Cell className="whitespace-nowrap font-medium text-foreground">{name}</Table.Cell>
+      <Table.Cell>
+        <span className="flex items-center gap-2">
+          <Dot tone={LOOPTRACE_TONE[status]} />
+          {k.statuses[status]}
+        </span>
+        {lt?.status === 'unreached' || lt?.status === 'refused' ? (
+          <p className="mt-1 text-xs text-muted-foreground">{lt.reason}</p>
+        ) : null}
+        {lt?.unreached ? (
+          <p className="mt-1 text-xs text-muted-foreground">{k.unreached(lt.unreached.reason)}</p>
+        ) : null}
+      </Table.Cell>
+      <Table.Cell numeric>{share(lt?.agreement ?? null) ?? none}</Table.Cell>
+      <Table.Cell numeric>
+        {lt && lt.kappa !== null ? k.kappa(lt.kappa, lt.kappaStandardError) : none}
+      </Table.Cell>
+      <Table.Cell numeric>{share(lt?.falsePassRate ?? null) ?? none}</Table.Cell>
+      <Table.Cell numeric>{share(lt?.abstentionRate ?? null) ?? none}</Table.Cell>
+      <Table.Cell numeric>{lt?.n ?? none}</Table.Cell>
+      <Table.Cell className="whitespace-nowrap text-muted-foreground">
+        {lt ? ago(lt.at, Date.now(), t.time) : none}
+      </Table.Cell>
+    </Table.Row>
+  )
+}
+
+/** Each judge's calibration in LoopTrace, with no person labelling (#1670). */
+function LoopTraceCalibration({ board }: { board: SelfImprovementBoard }) {
+  const { t } = useCopy()
+  const k = t.selfImprovement.calibration.looptrace
+  const limits = board.calibration.looptrace
+  return (
+    <section className="space-y-2">
+      <div>
+        <h3 className={HEAD}>{k.title}</h3>
+        <p className="mt-1 max-w-3xl text-muted-foreground">{k.about}</p>
+        <p className="mt-1 max-w-3xl text-muted-foreground">
+          {k.limits(String(limits.kappaMin), share(limits.abstentionMax) ?? '–', limits.minPairs)}
+        </p>
+      </div>
+      <div className="overflow-x-auto rounded-lg border border-border">
+        <Table aria-label={k.title}>
+          <Table.Header>
+            <Table.Row>
+              <Table.HeaderCell>{k.scorer}</Table.HeaderCell>
+              <Table.HeaderCell>{k.status}</Table.HeaderCell>
+              <Table.HeaderCell>{k.agreement}</Table.HeaderCell>
+              <Table.HeaderCell>{k.kappaHead}</Table.HeaderCell>
+              <Table.HeaderCell>{k.falsePass}</Table.HeaderCell>
+              <Table.HeaderCell>{k.abstention}</Table.HeaderCell>
+              <Table.HeaderCell>{k.pairs}</Table.HeaderCell>
+              <Table.HeaderCell>{k.asked}</Table.HeaderCell>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body>
+            {board.calibration.scorers.map((view) => (
+              <LoopTraceRow key={view.scorer} view={view} />
+            ))}
+          </Table.Body>
+        </Table>
+      </div>
+    </section>
+  )
 }
 
 /** One scorer's last calibration: its agreement and false-pass rate, or that it was never calibrated. */
@@ -67,28 +161,22 @@ function ScorerCalibration({
   }
 
   return (
-    <tr className={TABLE.row}>
-      <td className={`${TABLE.td} whitespace-nowrap font-medium text-foreground`}>{name}</td>
-      <td className={TABLE.td}>
+    <Table.Row>
+      <Table.Cell className="whitespace-nowrap font-medium text-foreground">{name}</Table.Cell>
+      <Table.Cell>
         <span className="flex items-center gap-2">
           <Dot tone={STATUS_TONE[view.status]} />
           {k.statuses[view.status] ?? view.status}
         </span>
-      </td>
-      <td className={`${TABLE.td} font-mono tabular-nums`}>{view.labelled}</td>
-      <td className={`${TABLE.td} font-mono tabular-nums`}>
-        {last ? rate(last.exact, last.entries) : k.none}
-      </td>
-      <td className={`${TABLE.td} font-mono tabular-nums`}>
-        {last ? rate(last.passFail, last.entries) : k.none}
-      </td>
-      <td className={`${TABLE.td} font-mono tabular-nums`}>
-        {last ? rate(last.falsePasses, last.humanFailed) : k.none}
-      </td>
-      <td className={`${TABLE.td} whitespace-nowrap text-muted-foreground`}>
+      </Table.Cell>
+      <Table.Cell numeric>{view.labelled}</Table.Cell>
+      <Table.Cell numeric>{last ? rate(last.exact, last.entries) : k.none}</Table.Cell>
+      <Table.Cell numeric>{last ? rate(last.passFail, last.entries) : k.none}</Table.Cell>
+      <Table.Cell numeric>{last ? rate(last.falsePasses, last.humanFailed) : k.none}</Table.Cell>
+      <Table.Cell className="whitespace-nowrap text-muted-foreground">
         {last ? ago(last.doneAt, Date.now(), t.time) : k.statuses.never}
-      </td>
-      <td className={`${TABLE.td} whitespace-nowrap text-right`}>
+      </Table.Cell>
+      <Table.Cell align="right" className="whitespace-nowrap">
         <Button
           size="sm"
           variant="secondary"
@@ -100,8 +188,8 @@ function ScorerCalibration({
         </Button>
         {queued ? <p className="mt-1 text-xs text-muted-foreground">{k.queued}</p> : null}
         {error ? <p className="mt-1 text-xs text-destructive">{error}</p> : null}
-      </td>
-    </tr>
+      </Table.Cell>
+    </Table.Row>
   )
 }
 
@@ -159,12 +247,12 @@ function LabelPicker({
     <div className="space-y-1">
       <div className="flex flex-wrap items-center gap-2">
         <span className="w-32 text-xs text-muted-foreground">{name}</span>
-        <select
+        <NativeSelect
           aria-label={k.labelOf(name, candidate.runId)}
           value={own?.label ?? ''}
           disabled={saving}
           onChange={(e) => void save(e.target.value)}
-          className="h-8 rounded-md border border-border bg-background px-2 text-sm text-foreground"
+          className="w-auto"
         >
           <option value="">{k.unlabelled}</option>
           {rule.labels
@@ -174,7 +262,7 @@ function LabelPicker({
                 {label.label}
               </option>
             ))}
-        </select>
+        </NativeSelect>
         <button
           type="button"
           className="text-xs text-muted-foreground underline-offset-2 hover:underline"
@@ -308,27 +396,28 @@ export function Calibration({
           <p className="mt-1 max-w-3xl text-muted-foreground">{k.threshold(max)}</p>
         </div>
         <div className="overflow-x-auto rounded-lg border border-border">
-          <table className={TABLE.table} aria-label={k.title}>
-            <thead className={TABLE.head}>
-              <tr>
-                <th className={TABLE.th}>{k.scorer}</th>
-                <th className={TABLE.th}>{k.status}</th>
-                <th className={TABLE.th}>{k.labelled}</th>
-                <th className={TABLE.th}>{k.exact}</th>
-                <th className={TABLE.th}>{k.passFail}</th>
-                <th className={TABLE.th}>{k.falsePass}</th>
-                <th className={TABLE.th}>{k.lastRun}</th>
-                <th className={TABLE.th} />
-              </tr>
-            </thead>
-            <tbody>
+          <Table aria-label={k.title}>
+            <Table.Header>
+              <Table.Row>
+                <Table.HeaderCell>{k.scorer}</Table.HeaderCell>
+                <Table.HeaderCell>{k.status}</Table.HeaderCell>
+                <Table.HeaderCell>{k.labelled}</Table.HeaderCell>
+                <Table.HeaderCell>{k.exact}</Table.HeaderCell>
+                <Table.HeaderCell>{k.passFail}</Table.HeaderCell>
+                <Table.HeaderCell>{k.falsePass}</Table.HeaderCell>
+                <Table.HeaderCell>{k.lastRun}</Table.HeaderCell>
+                <Table.HeaderCell />
+              </Table.Row>
+            </Table.Header>
+            <Table.Body>
               {board.calibration.scorers.map((view) => (
                 <ScorerCalibration key={view.scorer} view={view} onQueued={reload} />
               ))}
-            </tbody>
-          </table>
+            </Table.Body>
+          </Table>
         </div>
       </section>
+      <LoopTraceCalibration board={board} />
       <Candidates rules={board.rules} onSaved={reload} />
     </div>
   )

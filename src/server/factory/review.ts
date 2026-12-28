@@ -11,7 +11,7 @@ import {
   OWNER_CHANGE_RULE,
 } from './harness'
 import type { RequiredByCheck } from './required-files'
-import { afterPublish, type Acceptance } from './change-plan'
+import { afterPublish, held, waived, type Acceptance } from './change-plan'
 
 export type Severity = 'blocker' | 'major' | 'minor'
 
@@ -170,7 +170,7 @@ ${
     : ''
 }${input.earlier ? earlierSection(input.earlier, input.baseSha) : ''}${input.securityHistory ?? ''}
 ${VERDICT_OPENING}
-{"verdict":"approve"|"changes","summary":"one or two sentences","findings":[{"severity":"blocker"|"major"|"minor","file":"path or omit","class":"a short name for the kind of defect, or omit","issue":"what is wrong and what to do"}],"tests":[{"command":"the exact command","result":"passed"|"failed"|"not run","note":"why it was not run, or what failed; omit otherwise"}]${input.plan !== undefined && (input.acceptance ?? []).some((a) => !afterPublish(a)) ? ',"acceptance":[{"id":"A1","met":true,"where":"the test or file and symbol that shows it, or what is missing"}]' : ''}}
+{"verdict":"approve"|"changes","summary":"one or two sentences","findings":[{"severity":"blocker"|"major"|"minor","file":"path or omit","class":"a short name for the kind of defect, or omit","issue":"what is wrong and what to do"}],"tests":[{"command":"the exact command","result":"passed"|"failed"|"not run","note":"why it was not run, or what failed; omit otherwise"}]${input.plan !== undefined && (input.acceptance ?? []).some(held) ? ',"acceptance":[{"id":"A1","met":true,"where":"the test or file and symbol that shows it, or what is missing"}]' : ''}}
 \`\`\`
 
 Use "changes" when there is any blocker or major finding. Use "approve" only when you would merge it as it is; minor findings may stay in an approval.
@@ -332,7 +332,7 @@ ${saidSection(builderSummary)}`
 }
 
 function ownerRequestSection(note: string, acceptance?: Acceptance[]): string {
-  const evidence = acceptance?.some((entry) => !afterPublish(entry))
+  const evidence = acceptance?.some(held)
     ? ' For each conflicting acceptance ID, assess the revised requirement under the same ID and cite its evidence in "where".'
     : ''
   return `# Changes requested by the owner
@@ -345,13 +345,14 @@ ${OWNER_CHANGE_RULE}${evidence}
 }
 
 function acceptanceSection(acceptance: Acceptance[]): string {
-  const held = acceptance.filter((a) => !afterPublish(a))
-  const later = acceptance.filter(afterPublish)
-  const listed = held
+  const holding = acceptance.filter(held)
+  const later = acceptance.filter((a) => afterPublish(a) && !waived(a))
+  const dropped = acceptance.filter(waived)
+  const listed = holding
     .map((a) => `- ${a.id}: ${a.statement}${a.evidence ? ` (evidence: ${a.evidence})` : ''}`)
     .join('\n')
   const heldText =
-    held.length === 0
+    holding.length === 0
       ? ''
       : `
 The plan states what the finished work must do. Hold the work against this list and no other; do not add a requirement of your own to it:
@@ -360,7 +361,18 @@ ${listed}
 
 Answer for every id: "met" is true only when the code and a test show it, and "where" names what shows it or what is missing. An id you leave out counts as not met.
 `
-  return `${heldText}${later.length === 0 ? '' : afterPublishSection(later)}`
+  return `${heldText}${later.length === 0 ? '' : afterPublishSection(later)}${dropped.length === 0 ? '' : waivedSection(dropped)}`
+}
+
+/** The entries the owner waived when sending the work back (#1684): the reviewer neither answers for them nor blocks on them. */
+function waivedSection(dropped: Acceptance[]): string {
+  return `
+The owner waived these when sending the work back, and accepts the work without them:
+
+${dropped.map((a) => `- ${a.id}: ${a.statement}`).join('\n')}
+
+Do not answer for these ids, and do not write a finding that one of them is missing or not met.
+`
 }
 
 /** The entries only a published commit can show: the reviewer neither answers for them nor blocks on them. */
@@ -390,19 +402,19 @@ export function acceptanceFinding(entry: Acceptance): Finding {
 /**
  * Holds a review to the plan's acceptance list: an id the answer marks as not met, or leaves out, is a major
  * finding that names it, and an approval becomes `changes`. An id counts as met only when no entry for it says
- * otherwise. An entry only a published commit can show is never held (#718). A review with no verdict, or a plan
- * with no acceptance the sandbox can show, is returned as it is.
+ * otherwise. An entry only a published commit can show is never held (#718), nor one the owner waived (#1684). A
+ * review with no verdict, or a plan with no acceptance the sandbox can show, is returned as it is.
  */
 export function withAcceptance(
   read: ReviewVerdict,
   acceptance: Acceptance[] | undefined,
   text: string,
 ): ReviewVerdict {
-  const held = (acceptance ?? []).filter((a) => !afterPublish(a))
-  if (held.length === 0) return read
+  const holding = (acceptance ?? []).filter(held)
+  if (holding.length === 0) return read
   if (read.verdict === 'invalid' && read.findings.length === 0) return read
   const answers = answeredAcceptance(text)
-  const unmet = held.filter((a) => {
+  const unmet = holding.filter((a) => {
     const given = answers.filter((x) => x.id === a.id)
     return given.length === 0 || given.some((x) => x.met !== true)
   })

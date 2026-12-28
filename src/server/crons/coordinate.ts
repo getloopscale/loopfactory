@@ -9,6 +9,7 @@ import { modelSecurityJudge } from '../coordinator/security-judgement'
 import { evolveLog } from '../coordinator/evolve'
 import { evolve, evolveDeps } from '../coordinator/evolve-apply'
 import { coordinatorModeFromEnv } from '../coordinator/mode'
+import { releaseTrainSkips } from '../coordinator/release-facts'
 import { reviewPatternModeFromEnv } from '../coordinator/review-pattern'
 import { reviewPatterns, reviewPatternStep } from '../coordinator/review-pattern-apply'
 import { releaseModeFromEnv } from '../factory/deps'
@@ -68,6 +69,9 @@ export default defineCron('coordinate', {
         return
       }
       const result = await coordinate(deps, mode)
+      const skipped = await releaseTrainSkips({ db: deps.db, releaseMode: deps.releaseMode })
+      if (skipped.length > 0)
+        console.log(JSON.stringify({ event: 'release_train_skipped', mode, skipped }))
       if (Object.values(result).some((n) => n > 0)) {
         console.log(JSON.stringify({ event: 'coordinate', mode, ...result }))
       }

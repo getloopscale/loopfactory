@@ -143,7 +143,7 @@ describe('who a change to the list is recorded as (#1192)', () => {
     const headers = new Headers()
     await createSessionManagerWeb<{ owner: true }>({
       secret: SECRET,
-      cookieName: 'aifactory_panel',
+      cookieName: 'loopfactory_panel',
       maxAge: 3600,
     }).createSession(headers, { owner: true })
     const cookie = (headers.get('set-cookie') ?? '').split(';')[0] as string

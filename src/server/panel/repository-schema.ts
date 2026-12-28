@@ -3,9 +3,12 @@ import { z } from 'zod'
 import { MAX_LEAD_TIME_MINUTES, MIN_LEAD_TIME_MINUTES } from '../../shared/lead-time'
 import { MAX_RUN_MINUTES, MIN_RUN_MINUTES } from '../../shared/panel'
 
+/** The longest check or fix command: a go test that names the tests it skips takes about 1,200 characters (#1646). */
+export const MAX_COMMAND = 2000
+
 const check = z.object({
   name: z.string().max(40),
-  command: z.string().max(600),
+  command: z.string().max(MAX_COMMAND),
   artifacts: z.array(z.string().max(200)).max(10).optional(),
 })
 
@@ -20,7 +23,7 @@ export const repositoryPatchSchema = z.object({
   enabled: z.boolean().optional(),
   checks: checksSchema.nullable().optional(),
   integrationChecks: checksSchema.optional(),
-  fixes: z.array(z.string().max(600)).max(20).optional(),
+  fixes: z.array(z.string().max(MAX_COMMAND)).max(20).optional(),
   riskPatterns: z.array(z.string().max(300)).max(50).optional(),
   egress: z.array(z.string().max(253)).max(50).optional(),
   baseBranch: z.string().max(100).nullable().optional(),

@@ -53,7 +53,6 @@ export function StatusBar({
         <Link to="/cockpit" className={cell}>
           <Dot tone={pulse.working > 0 ? 'bg-success' : 'bg-muted-foreground/50'} />
           {t.topBar.working(pulse.working)}
-          <span aria-hidden>·</span>
           {t.topBar.queued(pulse.queued)}
         </Link>
       ) : null}

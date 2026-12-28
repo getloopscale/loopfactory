@@ -1,5 +1,5 @@
 [Unit]
-Description=aifactory server (issues to verified pull requests)
+Description=loopfactory server (issues to verified pull requests)
 After=network-online.target
 
 [Service]

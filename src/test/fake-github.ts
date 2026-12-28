@@ -197,6 +197,8 @@ export class FakeRepository {
    * through its queue: auto-merge and a direct merge into it are refused.
    */
   readonly mergeQueues = new Map<string, string>()
+  /** The pull requests, by number, that are in their base's merge queue. */
+  readonly mergeQueued = new Set<number>()
   readonly issues = new Map<number, FakeIssue>()
   readonly permissions = new Map<string, string>()
   readonly pulls: FakePullRequest[] = []
@@ -585,7 +587,7 @@ export class FakeRepository {
 export class FakeGithub implements GithubApi {
   /** What the App may do and hears, which `appClient` answers from. */
   readonly app: FakeApp = {
-    slug: 'aifactory',
+    slug: 'loopfactory',
     permissions: {
       metadata: 'read',
       contents: 'write',
@@ -986,6 +988,13 @@ export class FakeGithub implements GithubApi {
       const mergeMethod = r.mergeQueues.get(branch)
       return mergeMethod === undefined ? undefined : { mergeMethod }
     })
+  }
+
+  async pullRequestInMergeQueue(repo: string, token: string, number: number) {
+    return this.call(
+      { method: 'pullRequestInMergeQueue', repo, token, args: [number], failed: false },
+      (r) => r.mergeQueued.has(number),
+    )
   }
 
   async readPullRequest(repo: string, token: string, number: number) {

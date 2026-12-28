@@ -578,8 +578,8 @@ describe('the side panel of an open session', () => {
       expect(composer()).toBe('codex')
       await choose('opus', 'opus')
       // The session the page read still has no model: what shows is the one the save answered.
-      expect(composer()).toBe('codex · opus')
-      expect(statusBar()).toContain('codex · opus')
+      expect(composer()).toBe('codex, opus')
+      expect(statusBar()).toContain('codex, opus')
       const { patch } = await import('../lib/api')
       expect(patch).toHaveBeenCalledWith('/api/panel/code/sessions/new', { model: 'opus' })
 

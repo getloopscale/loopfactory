@@ -1,7 +1,10 @@
+import { NativeSelect } from 'loopzero-ui/native-select'
+import { Checkbox } from 'loopzero-ui/checkbox'
 import { Alert, Badge, Button, Input, Textarea } from '@getloopscale/ui'
 import { Building2, FolderGit2, GitBranch, Lock, Settings2, SlidersHorizontal } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import type {
   DoctorReport,
@@ -44,9 +47,6 @@ import {
   parseDomains,
   parseFixes,
 } from '../lib/repo-form'
-
-const selectClass =
-  'h-9 w-full rounded-lg border border-border bg-card px-2 text-sm text-foreground'
 
 /**
  * A box of commands, one per line, with the assistant above it: how the checks, the integration checks and
@@ -398,7 +398,7 @@ function Settings({
       </label>
       <label className="block">
         <span className="text-foreground">{s.sandboxImage}</span>
-        <select
+        <NativeSelect
           aria-label={s.sandboxImage}
           value={image}
           onChange={(e) =>
@@ -406,12 +406,12 @@ function Settings({
               e.target.value === 'browser' || e.target.value === 'go' ? e.target.value : 'default',
             )
           }
-          className={`mt-1 ${selectClass}`}
+          className="mt-1"
         >
           <option value="default">{s.imageDefault}</option>
           <option value="browser">{s.imageBrowser}</option>
           <option value="go">{s.imageGo}</option>
-        </select>
+        </NativeSelect>
         <span className="text-muted-foreground">{s.sandboxImageHelp}</span>
       </label>
       <label className="block">
@@ -493,59 +493,52 @@ function Settings({
         <span className="text-muted-foreground">{s.commitAuthorHelp}</span>
       </fieldset>
       <label className="flex items-center gap-2">
-        <input type="checkbox" checked={ask} onChange={(e) => setAsk(e.target.checked)} />
+        <Checkbox checked={ask} onCheckedChange={(on) => setAsk(on === true)} />
         <span className="text-foreground">{s.ask}</span>
       </label>
       <label className="flex items-center gap-2">
-        <input
-          type="checkbox"
-          checked={reviewPulls}
-          onChange={(e) => setReviewPulls(e.target.checked)}
-        />
+        <Checkbox checked={reviewPulls} onCheckedChange={(on) => setReviewPulls(on === true)} />
         <span className="text-foreground">{s.reviewPulls}</span>
       </label>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <label className="block">
           <span className="text-foreground">{s.builder}</span>
-          <select
+          <NativeSelect
             aria-label={s.builder}
             value={harness}
             onChange={(e) => setHarness(e.target.value)}
-            className={selectClass}
           >
             <option value="">{s.factoryDefault}</option>
             {agents.map((a) => (
               <option key={a}>{a}</option>
             ))}
-          </select>
+          </NativeSelect>
         </label>
         <label className="block">
           <span className="text-foreground">{s.reviewer}</span>
-          <select
+          <NativeSelect
             aria-label={s.reviewer}
             value={reviewer}
             onChange={(e) => setReviewer(e.target.value)}
-            className={selectClass}
           >
             <option value="">{s.sameAsBuilder}</option>
             {agents.map((a) => (
               <option key={a}>{a}</option>
             ))}
-          </select>
+          </NativeSelect>
         </label>
         <label className="block">
           <span className="text-foreground">{s.release}</span>
-          <select
+          <NativeSelect
             aria-label={s.release}
             value={release}
             onChange={(e) => setRelease(e.target.value)}
-            className={selectClass}
           >
             <option value="">{s.factoryDefault}</option>
             <option value="manual">{s.manual}</option>
             <option value="trial">{s.trial}</option>
             <option value="auto">{s.auto}</option>
-          </select>
+          </NativeSelect>
         </label>
       </div>
       <Assist
@@ -560,15 +553,14 @@ function Settings({
       />
       <label className="block">
         <span className="text-foreground">{s.delivery}</span>
-        <select
+        <NativeSelect
           aria-label={s.delivery}
           value={delivery}
           onChange={(e) => setDelivery(e.target.value as RepositoryDelivery)}
-          className={selectClass}
         >
           <option value="integrate">{s.integrate}</option>
           <option value="pull_request">{s.pullRequest}</option>
-        </select>
+        </NativeSelect>
       </label>
       <div className="flex items-center gap-3">
         <Button size="sm" disabled={busy} onClick={() => void save()}>
@@ -645,7 +637,7 @@ function RepoRow({
         branches.length > 0 ? (
           <span className="flex items-center gap-1">
             <GitBranch aria-hidden className="size-3 shrink-0" />
-            {branches.join(' · ')}
+            <MetaLine items={branches} />
           </span>
         ) : null
       }
@@ -719,7 +711,7 @@ function RepoSettings({
   return (
     <>
       <RepositoryDoctor key={healthRound} repo={repo} onReport={setReport} />
-      <Surface title={`${t.places.setup} · ${repo.fullName}`} icon={Settings2} padded>
+      <Surface title={`${t.places.setup}: ${repo.fullName}`} icon={Settings2} padded>
         <Settings
           repo={repo}
           agents={agents}

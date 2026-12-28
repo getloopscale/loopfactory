@@ -100,4 +100,4 @@ export function decideDeploy({ mode, served, releases }: DeployFacts): DeployDec
 
 /** A systemd unit name for the tag's deploy: what a unit name cannot hold becomes `_`. */
 export const unitName = (tag: string) =>
-  `aifactory-self-deploy-${tag.replace(/[^A-Za-z0-9:_.-]/g, '_')}`
+  `loopfactory-self-deploy-${tag.replace(/[^A-Za-z0-9:_.-]/g, '_')}`

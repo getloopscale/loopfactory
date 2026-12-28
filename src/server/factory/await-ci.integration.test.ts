@@ -787,6 +787,7 @@ describe('pollAwaitingIntegrations', () => {
       resumed: [],
       errors: [],
       unreadEvidence: [],
+      inMergeQueue: [],
     })
   })
 

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Database } from '../db'
 import { FakeGithub } from '../../test/fake-github'
 
-import { integrate, openForMerge, type ApprovedWork } from './integration'
+import { integrate, openForMerge, taskMerge, type ApprovedWork } from './integration'
 
 vi.mock('./promotion-merge', async (original) => ({
   ...(await original<object>()),
@@ -249,4 +249,17 @@ describe('integrate into a branch that merges through a merge queue (#1552)', ()
       expect(steps).toEqual([])
     },
   )
+})
+
+describe('taskMerge (#1611)', () => {
+  it('rebases the pull request of a repository that keeps the merge, never squashes it', () => {
+    expect(taskMerge('pull_request', 'Fix the parser (#4)')).toEqual({ method: 'rebase' })
+  })
+
+  it('squashes with the named title anywhere else', () => {
+    expect(taskMerge(undefined, 'Fix the parser (#4)')).toEqual({
+      method: 'squash',
+      title: 'Fix the parser (#4)',
+    })
+  })
 })

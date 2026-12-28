@@ -11,6 +11,7 @@ import { createPool, getDb, getPool, readDatabaseUrl } from '../db'
 import { decision, ingress, stageEvent, task } from '../db/schema'
 import { issueTextHash } from '../factory/issue-trust'
 import { openFollowUpIssue, type FollowUpRequest } from '../panel/actions'
+import { FakeGithub } from '../../test/fake-github'
 
 import { recordAndQueue } from './queue'
 import { recordDelivery, type Delivery } from './record'
@@ -325,6 +326,11 @@ describe('what is written on the factory pull request', () => {
   })
 
   const followUps: FollowUpRequest[] = []
+  // GitHub as a send-back asks it whether the pull request is in the merge queue (#1625).
+  let github = new FakeGithub()
+  beforeEach(() => {
+    github = new FakeGithub()
+  })
   const send = (
     payload: unknown,
     id: string,
@@ -332,7 +338,11 @@ describe('what is written on the factory pull request', () => {
   ) =>
     handleGithubDelivery(delivery(payload, { id, event: 'pull_request_review' }), {
       secret: SECRET,
-      record: (d: Delivery) => recordAndQueue(d, queue, followUp, labelledNow),
+      record: (d: Delivery) =>
+        recordAndQueue(d, queue, followUp, labelledNow, {
+          app: () => github.appClient(),
+          api: github,
+        }),
     })
   const jobs = async () =>
     (
@@ -378,6 +388,20 @@ describe('what is written on the factory pull request', () => {
       await getDb().select().from(stageEvent).where(eq(stageEvent.taskId, id))
     ).slice(-1)
     expect(intake.detail).not.toHaveProperty('automatic')
+  })
+
+  it('queues no run, and says why, for a review on a pull request in the merge queue (#1625)', async () => {
+    const id = await taskIn('done')
+    github.repo('paulo/app').mergeQueued.add(12)
+    const response = await send(written(), 'r-1')
+
+    expect(await response.json()).toMatchObject({
+      status: 'routed',
+      written: { done: 'ignored', taskId: id, reason: expect.stringContaining('merge queue') },
+    })
+    expect(await jobs()).toEqual([])
+    const [{ stage }] = await getDb().select().from(task).where(eq(task.id, id))
+    expect(stage).toBe('done')
   })
 
   it('stores a review of an author the repository does not trust as routed and queues nothing', async () => {

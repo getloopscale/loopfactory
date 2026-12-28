@@ -16,6 +16,7 @@ import {
   review,
   scorerBackfill,
   scorerCalibration,
+  scorerCalibrationLabel,
   scorerCalibrationResult,
   scorerVerdict,
   stageEvent,
@@ -27,6 +28,7 @@ import { openScorerDraft } from '../panel/scorer-pull-request'
 import { scorePasses, type ScoringDeps } from './apply'
 import { confirmBackfill, previewBackfill } from './backfill'
 import { latestCalibrations, requestCalibration, saveLabel } from './calibration-store'
+import { CALIBRATION_MIN_LABELS } from './calibration'
 import { BACKFILL_FIRST, FAILURES_DUE, JUDGE_WINDOW_MS, PER_PASS } from './decide'
 import { instructionsFingerprint } from './judge'
 import { SCORER_FILES } from './scorer-draft'
@@ -660,6 +662,142 @@ describe('scorePasses, calibration runs (#1235)', () => {
     const fake = new Fake()
     await scorePasses(quiet(fake), 'off')
     expect(fake.asked).toEqual([])
+  })
+})
+
+describe('scorePasses, a judge calibrated on outcome labels (#1659)', () => {
+  const COMPLIANT = '{"label":"fully_compliant","reason":"did it"}'
+  const MISSED = 'missed the acceptance'
+
+  /**
+   * Passes no person labelled, whose outcome says how they went: released tasks approved in their first round, and
+   * one task sent back for missing acceptance, whose pass says so in its steps.
+   */
+  async function outcomes() {
+    const released: number[] = []
+    for (let i = 1; i < CALIBRATION_MIN_LABELS; i++) {
+      const taskId = await aTask(i, FACTORY, 'released')
+      await getDb().insert(review).values({
+        taskId,
+        round: 1,
+        sha: 'abc',
+        reviewer: 'reviewer',
+        verdict: 'approve',
+        summary: 'ok',
+        findings: [],
+      })
+      released.push(await aPass(taskId))
+    }
+    const sent = await aTask(500, FACTORY, 'done')
+    const from = ++seq
+    await getDb().insert(agentEvent).values({
+      taskId: sent,
+      role: 'builder',
+      attempt: 1,
+      seq: from,
+      kind: 'message',
+      content: MISSED,
+    })
+    const sentBack = await aPass(sent, { eventFrom: from, eventTo: from }, false)
+    await getDb()
+      .insert(stageEvent)
+      .values({
+        taskId: sent,
+        stage: 'intake',
+        detail: { decision: 'request_changes', note: 'the acceptance is not met' },
+        at: new Date(NOW.getTime() - HOUR / 2),
+      })
+    return { released, sentBack }
+  }
+
+  /** Failed task-compliance verdicts of the judge as it is now, due for a proposal. */
+  async function complianceFailures(n: number) {
+    const taskId = await aTask(9_000)
+    for (let i = 0; i < n; i++) {
+      const runId = await aPass(taskId)
+      await getDb()
+        .insert(scorerVerdict)
+        .values({
+          runId,
+          taskId,
+          scorer: 'task_compliance',
+          role: 'builder',
+          outcome: 'judged',
+          label: 'non_compliant',
+          score: 0,
+          judged: true,
+          failed: true,
+          reason: `missed ${i}`,
+          judgeModel: 'judge-model',
+          fingerprint: instructionsFingerprint('task_compliance'),
+          createdAt: new Date(NOW.getTime() - HOUR),
+        })
+    }
+  }
+
+  /** A judge that fails the pass whose steps say it missed the acceptance, unless it passes everything. */
+  const judging = (fake: Fake, passesAll: boolean): ScoringDeps => ({
+    ...quiet(fake),
+    judge: (scorer) => async (message) => {
+      fake.asked.push({ scorer, message })
+      const fails = !passesAll && message.includes(MISSED)
+      return {
+        response: fails ? '{"label":"non_compliant","reason":"missed it"}' : COMPLIANT,
+        cost: 0.01,
+      }
+    },
+  })
+
+  it('queues a run on its own, counts the agreements with no person, and files in auto under the threshold', async () => {
+    const { sentBack } = await outcomes()
+    await complianceFailures(FAILURES_DUE)
+    const fake = new Fake()
+    // The first pass labels the outcomes and queues the run; the second judges it and files.
+    await scorePasses(judging(fake, false), 'auto')
+    expect(await getDb().select().from(scorerCalibrationLabel)).toHaveLength(CALIBRATION_MIN_LABELS)
+    expect(
+      (await getDb().select().from(scorerCalibrationLabel)).every((l) => l.source === 'outcome'),
+    ).toBe(true)
+    expect(fake.opened).toEqual([])
+    await scorePasses(judging(fake, false), 'auto')
+    const latest = (await latestCalibrations(getDb())).get('task_compliance')!
+    expect(latest.agreement).toMatchObject({
+      entries: CALIBRATION_MIN_LABELS,
+      exact: CALIBRATION_MIN_LABELS,
+      humanFailed: 1,
+      falsePasses: 0,
+      falsePassRate: 0,
+    })
+    const [entry] = await getDb()
+      .select()
+      .from(scorerCalibrationResult)
+      .where(eq(scorerCalibrationResult.runId, sentBack))
+    expect(entry).toMatchObject({ humanLabel: 'non_compliant', judgeLabel: 'non_compliant' })
+    expect(fake.opened).toHaveLength(1)
+    expect(fake.opened[0]!.issue.title).toContain('ompliance')
+  })
+
+  it('files nothing for a judge that passed the pass sent back for missing acceptance', async () => {
+    await outcomes()
+    await complianceFailures(FAILURES_DUE)
+    const fake = new Fake()
+    await scorePasses(judging(fake, true), 'auto')
+    await scorePasses(judging(fake, true), 'auto')
+    const latest = (await latestCalibrations(getDb())).get('task_compliance')!
+    expect(latest.agreement).toMatchObject({ humanFailed: 1, falsePasses: 1, falsePassRate: 1 })
+    expect(fake.opened).toEqual([])
+    expect((await proposals())[0]).toMatchObject({ scorer: 'task_compliance', mode: 'trial' })
+  })
+
+  it('never gives verbosity an outcome label or a run, and files none of its failures', async () => {
+    await outcomes()
+    const fake = new Fake()
+    await scorePasses(judging(fake, false), 'auto')
+    await scorePasses(judging(fake, false), 'auto')
+    const labels = await getDb().select().from(scorerCalibrationLabel)
+    expect(labels.some((l) => l.scorer === 'verbosity')).toBe(false)
+    const runs = await getDb().select().from(scorerCalibration)
+    expect(runs.some((r) => r.scorer === 'verbosity')).toBe(false)
   })
 })
 
