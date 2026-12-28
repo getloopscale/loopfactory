@@ -4,19 +4,21 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { engineRoutePath, TRACE_ROUTES, type TraceRoute } from './contract'
+import { calibrationAsk } from '../scoring/looptrace-calibration'
+import { scorerOf } from '../scoring/scorers'
 import { calibrationAnswerSchema, evaluatorAnswerSchema } from './evaluators'
 import { listItemSchema } from './search'
 
 /**
- * LoopTrace's own `/openapi.json` at loop-trace `c0f0f305` (develop, 2026-12-28), built by its
- * `buildOpenApiDocument` over the routes of `createApp` with the evaluator and experiment routes mounted:
- * `createApp` registers them only when it is given their dependencies, so the recording passed a stub for those as
- * it did for the span repository. A new call the factory makes goes into `TRACE_ROUTES`, and this test fails until
- * the recorded document lists it.
+ * LoopTrace's own `/openapi.json` at loop-trace `31f18d9` (develop, 2026-12-28), built by its
+ * `buildOpenApiDocument` over the routes of `createApp` with every optional surface mounted: `createApp` registers
+ * a surface only when it is given its dependencies, so the recording passed a stub for each of them as it did for
+ * the span repository. A new call the factory makes goes into `TRACE_ROUTES`, and this test fails until the
+ * recorded document lists it.
  */
 const document = JSON.parse(
   readFileSync(
-    join(__dirname, '../../test/recorded/looptrace-c0f0f305-2026-12-28-openapi.json'),
+    join(__dirname, '../../test/recorded/looptrace-31f18d9-2026-12-28-openapi.json'),
     'utf8',
   ),
 ) as {
@@ -27,6 +29,7 @@ const document = JSON.parse(
 type Schema = {
   $ref?: string
   type?: string
+  enum?: unknown[]
   properties?: Record<string, Schema>
   items?: Schema
   oneOf?: Schema[]
@@ -54,6 +57,9 @@ function propertiesAt(component: string, at: readonly string[]): string[] {
   return propertiesOf(schema)
 }
 
+const propertiesSchema = (component: string, property: string): Schema =>
+  resolve(resolve({ $ref: `#/components/schemas/${component}` }).properties![property]!)
+
 const routes = Object.entries(TRACE_ROUTES) as [string, TraceRoute][]
 
 describe("the routes the factory calls are in LoopTrace's OpenAPI document", () => {
@@ -74,6 +80,28 @@ describe("the routes the factory calls are in LoopTrace's OpenAPI document", () 
     const documented = propertiesAt(r.reads!.component, r.reads!.at)
     const missing = r.reads!.fields.filter((f) => !documented.includes(f))
     expect(missing).toEqual([...(r.reads!.undocumented ?? [])])
+  })
+
+  it.each(routes.filter(([, r]) => r.sends))('%s sends only fields LoopTrace takes', (_, r) => {
+    const operation = document.paths[engineRoutePath(r.path)]![r.method.toLowerCase()] as {
+      requestBody?: { content: { 'application/json': { schema: Schema } } }
+    }
+    expect(operation.requestBody, `${r.path} documents no request body`).toBeDefined()
+    expect(operation.requestBody!.content['application/json'].schema.$ref).toBe(
+      `#/components/schemas/${r.sends!.component}`,
+    )
+    const documented = propertiesAt(r.sends!.component, [])
+    expect(r.sends!.fields.filter((f) => !documented.includes(f))).toEqual([])
+  })
+
+  it('a calibration is asked with exactly the fields the contract declares', () => {
+    const ask = calibrationAsk(scorerOf('efficiency')!, {
+      from: new Date('2026-11-28T12:00:00Z'),
+      to: new Date('2026-12-28T12:00:00Z'),
+    })
+    expect(Object.keys(ask).sort()).toEqual([...TRACE_ROUTES.calibrate.sends.fields].sort())
+    const resolutions = propertiesSchema('CalibrationRequestBody', 'truthResolution').enum
+    expect(resolutions).toContain(ask.truthResolution)
   })
 
   it('the list is read with exactly the fields the contract declares', () => {

@@ -43,13 +43,17 @@ export type CalibrationAnswer = z.infer<typeof calibrationAnswerSchema>
 
 type Labels = { pass: string[]; fail: string[] }
 
-/** The body of `POST /v1/evaluators/{id}/calibrations` (`calibrationRequestSchema` in loop-trace #74). */
+/**
+ * The body of `POST /v1/evaluators/{id}/calibrations` (`CalibrationRequestBody`, loop-trace #74). `truthResolution`
+ * (loop-trace #87) says what a pass with several outcome labels pairs with; left out, LoopTrace leaves it unpaired.
+ */
 export type CalibrationAsk = {
   from: string
   to: string
   groundTruth: { source: 'span_evaluation'; name: string }
   mapping: Labels
   judgeLabels: Labels
+  truthResolution: 'single' | 'latest' | 'worst'
 }
 
 /** LoopTrace gave no answer the factory reads: down, refused the request, or answered in another shape. */
