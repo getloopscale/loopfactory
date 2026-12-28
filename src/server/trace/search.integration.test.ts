@@ -77,9 +77,9 @@ describe('searchHistory against stored tasks', () => {
     const a = await aTask('o/a', 1)
     const b = await aTask('o/b', 2)
     traces = [
-      { trace_id: traceIdOf(b.run.id), session_id: `task:${b.task.id}` },
-      { trace_id: 'x', session_id: 'task:99999' },
-      { trace_id: traceIdOf(a.run.id), session_id: `task:${a.task.id}` },
+      { traceId: traceIdOf(b.run.id), sessionId: `task:${b.task.id}` },
+      { traceId: 'x', sessionId: 'task:99999' },
+      { traceId: traceIdOf(a.run.id), sessionId: `task:${a.task.id}` },
     ]
     const lookup = lookupTasks(getDb())
     const all = await searchHistory({ q: 'word', page: 1 }, lookup, env)
