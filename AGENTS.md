@@ -620,6 +620,13 @@ reads that file, not a convention.
   request. A gate or any `CHECK_IMPLEMENTATION` file always goes straight to a person. For configuration alone,
   `FACTORY_EVALUATION_MODE=trial` (default) queues one `evaluate-change` at a time before handover. The host judges
   the bundles and records the comparison in the handover. Trial receipts never count as deploy passes.
+  With `FACTORY_EVALUATION_MODE=auto`, the draft also keeps the `merge` detail the work would have been approved with
+  (none when the issue asks for approval). An evaluation that passes (`evaluationPassed`) enters `merge` through
+  `recordMerge`, pinned to the evaluated head, once the issue still has no `needs-approval` label, and its comparison
+  and cost notes go on the pull request. To pass, the comparison must refuse nothing, leave nothing unmeasured and
+  count every case as passed; no verdict of the judge (`failed`, `unverified`, `unmeasured`) attests a pass, so it is
+  reported and never counts, and `judgeTrial` records no case as passed: with today's judge nothing is integrated. One whose integration head moved since it started is queued again,
+  and anything else is handed over as in trial.
   Use a spending-limited `FACTORY_EVALUATION_E2B_API_KEY`, a dedicated `FACTORY_EVALUATION_CLAUDE_TOKEN` and
   `FACTORY_EVALUATION_GITHUB_TOKEN` with read access only to the factory and case repositories.
   In `off` the owner runs `pnpm evals:check` manually. Only the owner merges. The coordinator escalates that
