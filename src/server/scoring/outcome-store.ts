@@ -117,10 +117,7 @@ export async function recordOutcomeLabels(
     .where(
       and(inArray(stageEvent.taskId, taskIds), inArray(stageEvent.stage, ['intake', 'failed'])),
     )
-  const reverts = await db
-    .select({ taskId: watch.taskId })
-    .from(watch)
-    .where(and(inArray(watch.taskId, taskIds), isNotNull(watch.revertUrl)))
+  const reverts = await revertsOf(db, taskIds)
   const findings = await releaseFindings(db, owners)
 
   const firstReview = new Map<number, OutcomeTask['firstReview']>()
@@ -134,7 +131,7 @@ export async function recordOutcomeLabels(
         stage: o.stage,
         firstReview: firstReview.get(o.id),
         reverted: reverted.has(o.id),
-        releaseFinding: findings.get(o.id),
+        releaseFinding: findings.get(o.id)?.verdict,
       },
     ]),
   )
@@ -191,15 +188,62 @@ export async function recordOutcomeLabels(
   return changed
 }
 
+/** A merge of a task that got a revert pull request (`watch.revert_url`), and when the watch opened it. */
+export type Revert = {
+  taskId: number
+  sha: string
+  pullRequestNumber: number
+  revertUrl: string
+  at: Date
+}
+
+/** The reverts of the tasks' merges, as `task_compliance` and the outcomes sent to LoopTrace read them. */
+export async function revertsOf(db: Database, taskIds: readonly number[]): Promise<Revert[]> {
+  if (taskIds.length === 0) return []
+  const rows = await db
+    .select({
+      taskId: watch.taskId,
+      sha: watch.sha,
+      pullRequestNumber: watch.pullRequestNumber,
+      revertUrl: watch.revertUrl,
+      startedAt: watch.startedAt,
+      endedAt: watch.endedAt,
+    })
+    .from(watch)
+    .where(and(inArray(watch.taskId, [...taskIds]), isNotNull(watch.revertUrl)))
+    .orderBy(asc(watch.id))
+  return rows.map((r) => ({
+    taskId: r.taskId,
+    sha: r.sha,
+    pullRequestNumber: r.pullRequestNumber,
+    revertUrl: r.revertUrl!,
+    at: r.endedAt ?? r.startedAt,
+  }))
+}
+
+/** A reproduced finding a release check round found on a task's release. */
+export type ReleaseFinding = {
+  /** `alone` when the task was the only one the round's releases shipped, `shared` otherwise. */
+  verdict: 'alone' | 'shared'
+  findingId: number
+  title: string
+  /** The tag the round tested. */
+  tag: string
+  /** When the finding was last updated: when it was reproduced. */
+  at: Date
+}
+
 /**
  * For each task whose release a release check round tested and reproduced a finding in: `alone` when it was the only
- * task that round's releases shipped, `shared` otherwise. A round tests its tag and the releases it skipped.
+ * task that round's releases shipped, `shared` otherwise, with the finding. A round tests its tag and the releases it
+ * skipped.
  */
-async function releaseFindings(
+export async function releaseFindings(
   db: Database,
   owners: readonly { id: number; repository: string }[],
-): Promise<Map<number, 'alone' | 'shared'>> {
-  const out = new Map<number, 'alone' | 'shared'>()
+): Promise<Map<number, ReleaseFinding>> {
+  const out = new Map<number, ReleaseFinding>()
+  if (owners.length === 0) return out
   const released = await db
     .select({ taskId: delivery.taskId, tag: delivery.tag })
     .from(delivery)
@@ -225,7 +269,12 @@ async function releaseFindings(
     .where(inArray(releaseCheckRound.repository, repositories))
   if (rounds.length === 0) return out
   const found = await db
-    .select({ roundId: releaseCheckFinding.roundId })
+    .select({
+      id: releaseCheckFinding.id,
+      roundId: releaseCheckFinding.roundId,
+      title: releaseCheckFinding.title,
+      updatedAt: releaseCheckFinding.updatedAt,
+    })
     .from(releaseCheckFinding)
     .where(
       and(
@@ -236,6 +285,7 @@ async function releaseFindings(
         notInArray(releaseCheckFinding.state, [...NOT_REPRODUCED]),
       ),
     )
+    .orderBy(asc(releaseCheckFinding.id))
   const broken = rounds.filter((r) => found.some((f) => f.roundId === r.id))
   if (broken.length === 0) return out
   const tags = [...new Set(broken.flatMap((r) => [r.tag, ...r.skippedTags]))]
@@ -247,6 +297,7 @@ async function releaseFindings(
     .where(and(eq(delivery.kind, 'release'), inArray(delivery.tag, tags)))
   const repositoryOf = new Map(owners.map((o) => [o.id, o.repository]))
   for (const round of broken) {
+    const finding = found.find((f) => f.roundId === round.id)!
     const covered = new Set([round.tag, ...round.skippedTags])
     const inRound = new Set(
       shipped
@@ -257,7 +308,15 @@ async function releaseFindings(
       if (repositoryOf.get(r.taskId) !== round.repository || !covered.has(r.tag)) continue
       const verdict = inRound.size <= 1 ? 'alone' : 'shared'
       // A task in several broken rounds is shared as soon as one of them is.
-      if (out.get(r.taskId) !== 'shared') out.set(r.taskId, verdict)
+      if (out.get(r.taskId)?.verdict !== 'shared') {
+        out.set(r.taskId, {
+          verdict,
+          findingId: finding.id,
+          title: finding.title,
+          tag: round.tag,
+          at: finding.updatedAt,
+        })
+      }
     }
   }
   return out

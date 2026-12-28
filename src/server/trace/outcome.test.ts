@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
+import { CHECKS_FEEDBACK_OPENING } from '../factory/ci-wait'
+
 import { outcomeScore, outcomeSpanIdOf, outcomeToOtlp, OUTCOME_LABELS } from './outcome'
 import { outcomeKey, outcomesOf } from './outcome-store'
 import { sessionOf, spanIdOf, traceIdOf } from './spans'
@@ -106,5 +108,55 @@ describe('outcomesOf', () => {
       since,
     )
     expect(out.map((o) => [o.label, o.score])).toEqual([['released', 0]])
+  })
+
+  it('reads an automatic send-back for failed required checks as ci_red too, naming the checks', () => {
+    const note = `${CHECKS_FEEDBACK_OPENING}abc1234, so the pull request was not merged. Fix what they report:\n- test: https://ci/1\n- lint: https://ci/2\n\ntest:\n~~~~text\nboom\n~~~~`
+    const out = outcomesOf(
+      [
+        {
+          taskId: 1,
+          stage: 'intake',
+          detail: { decision: 'request_changes', note, automatic: true },
+          at: t(2),
+        },
+      ],
+      since,
+    )
+    expect(out.map((o) => [o.label, o.score, o.reason])).toEqual([
+      ['sent_back', 0, `sent back: ${note}`],
+      ['ci_red', 0, 'required checks failed: test, lint'],
+    ])
+  })
+
+  it('reads a ci_red handoff as ci_red, and a send-back of a person as no ci_red', () => {
+    const out = outcomesOf(
+      [
+        {
+          taskId: 1,
+          stage: 'intake',
+          detail: { decision: 'request_changes', note: `${CHECKS_FEEDBACK_OPENING}abc` },
+          at: t(1),
+        },
+        {
+          taskId: 1,
+          stage: 'handoff',
+          detail: {
+            cause: 'ci_red',
+            reason: 'the required checks still fail after 3 automatic runs: test\n\nquote',
+          },
+          at: t(2),
+        },
+        { taskId: 1, stage: 'handoff', detail: { cause: 'pull_conflict', reason: 'x' }, at: t(3) },
+      ],
+      since,
+    )
+    expect(out.map((o) => [o.label, o.reason])).toEqual([
+      ['sent_back', `sent back: ${CHECKS_FEEDBACK_OPENING}abc`],
+      [
+        'ci_red',
+        'required checks failed: the required checks still fail after 3 automatic runs: test',
+      ],
+    ])
   })
 })
