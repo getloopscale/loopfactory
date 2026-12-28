@@ -31,7 +31,22 @@ const candidate = (taskId: number, repository: string, durationMs = 600_000): Ca
   checks: [{ name: 'tests', command: 'pnpm test' }],
 })
 
+/** The repositories the tests' pools use, all public. */
+const everyRepository: ReadonlySet<string> = new Set(['o/a', 'o/b', 'o/c'])
+
 describe('selectCandidates', () => {
+  it('leaves out a task of a repository that is not public', () => {
+    const pool = [candidate(1, 'o/a'), candidate(2, 'o/private'), candidate(3, 'o/b'), candidate(4, 'o/private')]
+
+    const chosen = selectCandidates(pool, {
+      count: 10,
+      maxDurationMs: 3_600_000,
+      publicRepositories: new Set(['o/a', 'o/b']),
+    })
+
+    expect(chosen.map((c) => c.taskId)).toEqual([1, 3])
+  })
+
   it('takes cases from every repository in turn, the most recent of each first', () => {
     const pool = [
       candidate(1, 'o/a'),
@@ -42,7 +57,7 @@ describe('selectCandidates', () => {
       candidate(6, 'o/c'),
     ]
 
-    const chosen = selectCandidates(pool, { count: 5, maxDurationMs: 3_600_000 })
+    const chosen = selectCandidates(pool, { count: 5, maxDurationMs: 3_600_000, publicRepositories: everyRepository })
 
     expect(chosen.map((c) => c.taskId)).toEqual([3, 4, 6, 2, 5])
   })
@@ -55,7 +70,7 @@ describe('selectCandidates', () => {
       candidate(4, 'o/a', 3_600_000),
     ]
 
-    const chosen = selectCandidates(pool, { count: 10, maxDurationMs: 3_600_000 })
+    const chosen = selectCandidates(pool, { count: 10, maxDurationMs: 3_600_000, publicRepositories: everyRepository })
 
     expect(chosen.map((c) => c.taskId)).toEqual([4])
   })
@@ -63,7 +78,7 @@ describe('selectCandidates', () => {
   it('stops at the count asked for', () => {
     const pool = [candidate(1, 'o/a'), candidate(2, 'o/b'), candidate(3, 'o/c')]
 
-    expect(selectCandidates(pool, { count: 2, maxDurationMs: 3_600_000 })).toHaveLength(2)
+    expect(selectCandidates(pool, { count: 2, maxDurationMs: 3_600_000, publicRepositories: everyRepository })).toHaveLength(2)
   })
 })
 
@@ -86,7 +101,7 @@ describe('drawHeldOut', () => {
   const pool = Array.from({ length: 40 }, (_, i) => candidate(i + 1, i % 2 ? 'o/a' : 'o/b'))
   const fixedIds = ['o/a#2', 'o/b#1', 'o/a#4']
   const draw = (seed: string, count = 5) =>
-    drawHeldOut(pool, { fixedIds, count, seed, maxDurationMs: 3_600_000 }).map((c) => c.taskId)
+    drawHeldOut(pool, { fixedIds, count, seed, maxDurationMs: 3_600_000, publicRepositories: everyRepository }).map((c) => c.taskId)
 
   it('draws the same cases for the same seed', () => {
     expect(draw('seed-1')).toEqual(draw('seed-1'))
@@ -107,9 +122,23 @@ describe('drawHeldOut', () => {
     }
   })
 
+  it('never draws a task of a repository that is not public', () => {
+    const mixed = [...pool, candidate(41, 'o/private'), candidate(42, 'o/private')]
+    const drawn = drawHeldOut(mixed, {
+      fixedIds: [],
+      count: mixed.length,
+      seed: 's',
+      maxDurationMs: 3_600_000,
+      publicRepositories: everyRepository,
+    }).map((c) => c.taskId)
+    expect(drawn).not.toContain(41)
+    expect(drawn).not.toContain(42)
+    expect(drawn).toHaveLength(pool.length)
+  })
+
   it('leaves out a task the suite cannot compare, as selectCandidates does', () => {
     const odd = [candidate(1, 'o/a', 7_200_000), { ...candidate(2, 'o/a'), checks: [] }, { ...candidate(3, 'o/a'), costUsd: 0 }, candidate(4, 'o/a')]
-    expect(drawHeldOut(odd, { fixedIds: [], count: 5, seed: 's', maxDurationMs: 3_600_000 }).map((c) => c.taskId)).toEqual([4])
+    expect(drawHeldOut(odd, { fixedIds: [], count: 5, seed: 's', maxDurationMs: 3_600_000, publicRepositories: everyRepository }).map((c) => c.taskId)).toEqual([4])
   })
 })
 
