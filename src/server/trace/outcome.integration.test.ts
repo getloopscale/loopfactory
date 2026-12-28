@@ -21,7 +21,7 @@ vi.mock('../factory/job-backend', () => ({ jobBackend: () => ({ enqueueInTransac
 
 let server: Server
 let received: string[]
-let endpoint: string
+let base: string
 
 beforeAll(async () => {
   getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
@@ -46,12 +46,12 @@ beforeEach(async () => {
     })
   })
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
-  endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/traces`
-  process.env.FACTORY_TRACE_ENDPOINT = endpoint
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/lens`
+  process.env.FACTORY_TRACE_BASE_URL = base
 })
 
 afterEach(async () => {
-  delete process.env.FACTORY_TRACE_ENDPOINT
+  delete process.env.FACTORY_TRACE_BASE_URL
   await new Promise((ok) => server.close(ok))
 })
 
@@ -191,7 +191,7 @@ describe('task outcome to Looptrace', () => {
   })
 
   it('claims and queues nothing without a trace endpoint', async () => {
-    delete process.env.FACTORY_TRACE_ENDPOINT
+    delete process.env.FACTORY_TRACE_BASE_URL
     const t = await aTask()
     await aPass(t.id, 'builder', minute(1))
     await stage(t.id, 'released', minute(5))

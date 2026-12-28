@@ -7,7 +7,7 @@ import { agentRun, stageEvent, traceOutcome } from '../db/schema'
 import { jobBackend } from '../factory/job-backend'
 import { isSendBack } from '../scoring/calibration'
 
-import { traceEndpoint, type TraceEnv } from './export'
+import { traceBase, type TraceEnv } from './contract'
 import { outcomeScore, type OutcomeLabel } from './outcome'
 
 /** The key of one outcome's export: the queue holds it once while it waits, `trace_outcome` for good. */
@@ -41,14 +41,14 @@ export type Settled = {
 /**
  * Claims the outcome for each pass of the task recorded up to `settled.at` that does not carry it yet, and queues
  * one `export-trace` for each claim, in one transaction. Returns the passes queued: settling the same outcome again
- * queues none. With no trace endpoint set it claims nothing, as `recordPass` queues nothing.
+ * queues none. With no trace base set it claims nothing, as `recordPass` queues nothing.
  */
 export async function settleOutcome(
   settled: Settled,
   env: TraceEnv = process.env,
   enqueue: EnqueueOutcome = queueOutcome,
 ): Promise<number[]> {
-  if (!traceEndpoint(env)) return []
+  if (!traceBase(env)) return []
   const client = await getPool().connect()
   try {
     return await drizzle(client, { schema }).transaction(async (tx) => {
@@ -146,7 +146,7 @@ export async function settleOutcomes(
   env: TraceEnv = process.env,
   enqueue: EnqueueOutcome = queueOutcome,
 ): Promise<{ outcomes: number; queued: number }> {
-  if (!traceEndpoint(env)) return { outcomes: 0, queued: 0 }
+  if (!traceBase(env)) return { outcomes: 0, queued: 0 }
   const since = new Date(now.getTime() - OUTCOME_WINDOW_MS)
   const recent = await db
     .selectDistinct({ taskId: stageEvent.taskId })
