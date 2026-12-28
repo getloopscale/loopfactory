@@ -548,7 +548,13 @@ reads that file, not a convention.
   (`guide-code`) reads sessions and events and writes nothing.
 - **The factory opens a revert and never merges it.** `watch-main` may open a pull request that
   reverts a release when its merge commit goes red. Nothing in `factory/watch.ts` calls a merge, and a
-  test fails if it does.
+  test fails if it does. The same holds after the factory integrates held agent configuration by itself (#1657):
+  the `measure` cron starts a `configuration_watch` for a `done` run of the factory's own repository with a merge
+  commit, a change that `heldForEvaluation` holds and no `handoff`, and reads every indicator of `metrics/config.ts`
+  after it against the days before it (`configurationRegression` in `metrics/config-watch.ts`, `CONFIGURATION_WATCH`).
+  One out of its band takes the watch before anything opens, so an integration gets one revert, labels the issue
+  `config-regression` and comments with the indicator, the band and the deliveries counted (`factory/config-watch.ts`,
+  whose GitHub calls hold no merge).
 - **A test checks behaviour, never the text of a document.** A test asserts what the system does or what an
   executable configuration says. No test reads or asserts the content of documentation (`README.md`,
   `CHANGELOG.md`, `docs/`, comments), so a fix to a document adds no test and a change of wording never
