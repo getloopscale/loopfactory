@@ -13,8 +13,9 @@ export type EnqueueTrace = (runId: number) => Promise<unknown>
 
 /**
  * The one key of a pass's export: recording or backfilling it twice queues it once while the queue holds the key.
- * After it is released a second backfill queues the pass again, which sends the same trace and span ids; that
- * Looptrace replaces them rather than duplicating them is assumed, not verified (its source was not reachable).
+ * After it is released a second backfill queues the pass again, which sends the same trace and span ids. Looptrace
+ * drops spans it has already seen and never replaces them, so what is learned of a pass later (its task's outcome)
+ * is a new span on its trace (`trace/outcome.ts`), never a resend.
  */
 export const traceKey = (runId: number) => `trace-${runId}`
 

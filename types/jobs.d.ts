@@ -35,8 +35,14 @@ declare module 'loopzero/server/jobs' {
     conversation: { taskId: number }
     /** Runs one turn of a code session: its oldest unanswered message, one writer per session. */
     'code-turn': { sessionId: string }
-    /** Sends one finished agent pass to Looptrace over OTLP; queued only when FACTORY_TRACE_ENDPOINT is set. */
-    'export-trace': { runId: number }
+    /**
+     * Sends one finished agent pass to Looptrace over OTLP, or with `outcome` one new span on its trace that carries
+     * the task's outcome as an evaluation; queued only when FACTORY_TRACE_ENDPOINT is set.
+     */
+    'export-trace': {
+      runId: number
+      outcome?: 'released' | 'sent_back' | 'reverted' | 'ci_red' | 'release_check_found'
+    }
     /** Has an agent read a repository and split a goal into issues. */
     'plan-run': { planId: number }
     /** Reviews a pull request the factory did not open, at one head commit, and posts one review. */

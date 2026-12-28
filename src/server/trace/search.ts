@@ -24,18 +24,20 @@ export type HistoryQuery = {
 export class TraceUnavailable extends Error {}
 
 /**
- * Looptrace's `GET /v1/traces` answer, as assumed (its source was not reachable): `traces`, each with the trace
- * and session ids, a start time and the previews. An answer that does not match is rejected whole.
+ * Looptrace's `GET /v1/traces` answer, in camelCase (`trace-list.ts` at loop-trace `447dd0e7`): `traces`, each
+ * with the trace and session ids and the previews. `startTime`, `outputPreview` and `costUsd` are read when
+ * present (their names are inferred, not checked against its source); a missing one falls back to the factory's
+ * own facts. An answer that does not match is rejected whole.
  */
 const answerSchema = z.object({
   traces: z.array(
     z.object({
-      trace_id: z.string(),
-      session_id: z.string().nullish(),
-      start_time: z.string().nullish(),
-      cost_usd: z.number().nullish(),
-      input_preview: z.string().nullish(),
-      output_preview: z.string().nullish(),
+      traceId: z.string(),
+      sessionId: z.string().nullish(),
+      startTime: z.string().nullish(),
+      costUsd: z.number().nullish(),
+      inputPreview: z.string().nullish(),
+      outputPreview: z.string().nullish(),
     }),
   ),
 })
@@ -140,15 +142,15 @@ export async function searchHistory(
   const traces = await readPage(url, query, (query.page - 1) * PAGE_SIZE, env, send)
   {
     const facts = await lookup(
-      [...new Set(traces.map((t) => taskOf(t.session_id)))].filter(
+      [...new Set(traces.map((t) => taskOf(t.sessionId)))].filter(
         (id): id is number => id !== undefined,
       ),
     )
     for (const trace of traces) {
-      const found = facts.get(taskOf(trace.session_id) ?? -1)
+      const found = facts.get(taskOf(trace.sessionId) ?? -1)
       if (!found) continue
       if (query.repository && found.repository !== query.repository) continue
-      const run = found.runs.find((r) => traceIdOf(r.id) === trace.trace_id)
+      const run = found.runs.find((r) => traceIdOf(r.id) === trace.traceId)
       if (query.role && run?.role !== query.role) continue
       results.push({
         taskId: found.taskId,
@@ -159,11 +161,11 @@ export async function searchHistory(
         runId: run?.id ?? null,
         role: run?.role ?? null,
         attempt: run?.attempt ?? null,
-        at: trace.start_time ?? run?.at ?? null,
-        costUsd: trace.cost_usd ?? run?.costUsd ?? null,
-        inputPreview: trace.input_preview ?? '',
-        outputPreview: trace.output_preview ?? '',
-        traceUrl: traceLink(trace.trace_id, env),
+        at: trace.startTime ?? run?.at ?? null,
+        costUsd: trace.costUsd ?? run?.costUsd ?? null,
+        inputPreview: trace.inputPreview ?? '',
+        outputPreview: trace.outputPreview ?? '',
+        traceUrl: traceLink(trace.traceId, env),
       })
     }
   }
