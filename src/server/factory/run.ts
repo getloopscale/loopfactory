@@ -3472,7 +3472,7 @@ export class Run {
         cause: 'owner_approval',
         headline: 'The issue asks for owner approval',
         reason:
-          'The issue has the needs-approval label. The owner must approve this change before it can be merged.',
+          'the issue has the needs-approval label, so the factory does not merge this pull request on its own. Approving the commit in the panel takes it to the integration branch; it releases nothing',
       })
     }
     state.current = 'merge'
