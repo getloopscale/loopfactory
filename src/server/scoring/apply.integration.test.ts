@@ -690,16 +690,14 @@ describe('scorePasses, a judge calibrated on outcome labels (#1659)', () => {
     }
     const sent = await aTask(500, FACTORY, 'done')
     const from = ++seq
-    await getDb()
-      .insert(agentEvent)
-      .values({
-        taskId: sent,
-        role: 'builder',
-        attempt: 1,
-        seq: from,
-        kind: 'message',
-        content: MISSED,
-      })
+    await getDb().insert(agentEvent).values({
+      taskId: sent,
+      role: 'builder',
+      attempt: 1,
+      seq: from,
+      kind: 'message',
+      content: MISSED,
+    })
     const sentBack = await aPass(sent, { eventFrom: from, eventTo: from }, false)
     await getDb()
       .insert(stageEvent)
