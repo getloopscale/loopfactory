@@ -131,6 +131,39 @@ export const TRACE_ROUTES = {
       ],
     },
   },
+  /** Creates or puts back the evaluator of a scorer (`evaluators.ts`); LoopTrace upserts it by name. */
+  evaluator: {
+    method: 'POST',
+    path: '/evaluators',
+    reads: {
+      component: 'EvaluatorRecord',
+      at: [],
+      fields: ['id', 'name', 'kind', 'enabled', 'autoEnabled'],
+    },
+  },
+  /** A calibration of a scorer's verdicts against the outcome of each pass (#1670). */
+  calibrate: {
+    method: 'POST',
+    path: '/evaluators/{id}/calibrations',
+    reads: {
+      component: 'CalibrationRecord',
+      at: [],
+      fields: [
+        'id',
+        'evaluatorId',
+        'judgeModel',
+        'promptHash',
+        'n',
+        'abstained',
+        'agreement',
+        'kappa',
+        'kappaStandardError',
+        'falsePassRate',
+        'abstentionRate',
+        'truncated',
+      ],
+    },
+  },
 } as const satisfies Record<string, TraceRoute>
 
 /** The path LoopTrace mounts a route at, behind the console's rewrite of `/v1/lens/*` to `/v1/*`. */

@@ -1,0 +1,146 @@
+/**
+ * The judges' side of LoopTrace (#1670): one evaluator per scorer, which holds the verdicts the factory sends as
+ * `eval.<scorer>.label`, and its calibration against the outcome of each pass. Reached only through the console
+ * contract (`contract.ts`). LoopTrace calibrates an evaluator by id, so each scorer gets one, a `rule` evaluator that
+ * is off and never runs on its own: LoopTrace's evaluators are `rule` or `llm_judge`, and only an `llm_judge` calls
+ * a model. Creating it is idempotent, since LoopTrace upserts an evaluator by name.
+ */
+
+import { z } from 'zod'
+
+import { traceBase, traceHeaders, traceUrl, TRACE_ROUTES, type TraceEnv } from './contract'
+
+/** What the factory reads of an `EvaluatorRecord`. */
+export const evaluatorAnswerSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  kind: z.string(),
+  enabled: z.boolean(),
+  autoEnabled: z.boolean().optional(),
+})
+export type EvaluatorAnswer = z.infer<typeof evaluatorAnswerSchema>
+
+const rate = z.number().nullable()
+
+/** What the factory reads of a `CalibrationRecord`. */
+export const calibrationAnswerSchema = z.object({
+  id: z.string(),
+  evaluatorId: z.string(),
+  /** The model the evaluator calls, null for a rule evaluator. */
+  judgeModel: z.string().nullable(),
+  /** `sha256:<hex>` of the evaluator's prompt, null for a rule evaluator. */
+  promptHash: z.string().nullable(),
+  n: z.number().int().nonnegative(),
+  abstained: z.number().int().nonnegative(),
+  agreement: rate,
+  kappa: rate,
+  kappaStandardError: rate,
+  falsePassRate: rate,
+  abstentionRate: rate,
+  truncated: z.boolean(),
+})
+export type CalibrationAnswer = z.infer<typeof calibrationAnswerSchema>
+
+type Labels = { pass: string[]; fail: string[] }
+
+/** The body of `POST /v1/evaluators/{id}/calibrations` (`calibrationRequestSchema` in loop-trace #74). */
+export type CalibrationAsk = {
+  from: string
+  to: string
+  groundTruth: { source: 'span_evaluation'; name: string }
+  mapping: Labels
+  judgeLabels: Labels
+}
+
+/** LoopTrace gave no answer the factory reads: down, refused the request, or answered in another shape. */
+export class LoopTraceUnreached extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'LoopTraceUnreached'
+  }
+}
+
+export type LoopTraceJudges = {
+  /** The evaluator that holds a scorer's verdicts, created or put back as the factory keeps it. */
+  evaluator(name: string): Promise<EvaluatorAnswer>
+  calibrate(evaluatorId: string, ask: CalibrationAsk): Promise<CalibrationAnswer>
+}
+
+/**
+ * The evaluator the factory keeps for a scorer: a rule that is off, never runs on its own and judges no span, so
+ * the only verdicts under its name are the ones the factory sends.
+ */
+export const evaluatorBody = (name: string) => ({
+  name,
+  kind: 'rule',
+  config: { predicate: '' },
+  target: '',
+  enabled: false,
+  autoEnabled: false,
+  sampling: 0,
+})
+
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** LoopTrace's judges under the trace base, or undefined when tracing is off. */
+export function loopTraceJudges(
+  env: TraceEnv = process.env,
+  send: typeof fetch = fetch,
+): LoopTraceJudges | undefined {
+  const base = traceBase(env)
+  if (!base) return undefined
+  async function post<T>(
+    url: string,
+    body: unknown,
+    schema: z.ZodType<T>,
+    what: string,
+  ): Promise<T> {
+    let response: Response
+    try {
+      response = await send(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...traceHeaders(env) },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(30_000),
+      })
+    } catch (error) {
+      throw new LoopTraceUnreached(`${what}: ${message(error)}`)
+    }
+    const text = await response.text()
+    if (!response.ok) {
+      const code = /"code"\s*:\s*"([A-Z_]+)"/.exec(text)?.[1]
+      throw new LoopTraceUnreached(
+        `${what}: LoopTrace answered ${response.status}${code ? ` ${code}` : ''}`,
+      )
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      throw new LoopTraceUnreached(`${what}: LoopTrace answered something that is not JSON`)
+    }
+    const read = schema.safeParse(parsed)
+    if (!read.success) {
+      throw new LoopTraceUnreached(
+        `${what}: LoopTrace answered in a shape the factory does not read`,
+      )
+    }
+    return read.data
+  }
+  return {
+    evaluator: (name) =>
+      post(
+        traceUrl(base, TRACE_ROUTES.evaluator),
+        evaluatorBody(name),
+        evaluatorAnswerSchema,
+        `the evaluator ${name}`,
+      ),
+    calibrate: (evaluatorId, ask) =>
+      post(
+        traceUrl(base, TRACE_ROUTES.calibrate, { id: evaluatorId }),
+        ask,
+        calibrationAnswerSchema,
+        `the calibration of ${evaluatorId}`,
+      ),
+  }
+}

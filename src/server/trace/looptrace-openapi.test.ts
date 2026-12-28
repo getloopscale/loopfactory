@@ -4,17 +4,19 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { engineRoutePath, TRACE_ROUTES, type TraceRoute } from './contract'
+import { calibrationAnswerSchema, evaluatorAnswerSchema } from './evaluators'
 import { listItemSchema } from './search'
 
 /**
- * LoopTrace's own `/openapi.json`, served by its Hono app at loop-trace `7408a5fb` (develop, 2026-12-28), with the
- * experiment routes mounted: `createApp` registers them only when it is given their dependencies, so the recording
- * passed a stub for those as it did for the span repository. A new call the factory makes goes into `TRACE_ROUTES`,
- * and this test fails until the recorded document lists it.
+ * LoopTrace's own `/openapi.json` at loop-trace `c0f0f305` (develop, 2026-12-28), built by its
+ * `buildOpenApiDocument` over the routes of `createApp` with the evaluator and experiment routes mounted:
+ * `createApp` registers them only when it is given their dependencies, so the recording passed a stub for those as
+ * it did for the span repository. A new call the factory makes goes into `TRACE_ROUTES`, and this test fails until
+ * the recorded document lists it.
  */
 const document = JSON.parse(
   readFileSync(
-    join(__dirname, '../../test/recorded/looptrace-7408a5fb-2026-12-28-openapi.json'),
+    join(__dirname, '../../test/recorded/looptrace-c0f0f305-2026-12-28-openapi.json'),
     'utf8',
   ),
 ) as {
@@ -27,12 +29,20 @@ type Schema = {
   type?: string
   properties?: Record<string, Schema>
   items?: Schema
+  oneOf?: Schema[]
 }
 
 const resolve = (schema: Schema): Schema =>
   schema.$ref
     ? resolve(document.components.schemas[schema.$ref.replace('#/components/schemas/', '')]!)
     : schema
+
+/** The properties every branch of a schema has: a `oneOf` (an evaluator of either kind) answers only those for sure. */
+const propertiesOf = (schema: Schema): string[] => {
+  if (!schema.oneOf) return Object.keys(schema.properties ?? {})
+  const [first, ...rest] = schema.oneOf.map((branch) => propertiesOf(resolve(branch)))
+  return first!.filter((key) => rest.every((keys) => keys.includes(key)))
+}
 
 /** The properties of the object at `at` under a component, stepping into arrays. */
 function propertiesAt(component: string, at: readonly string[]): string[] {
@@ -41,7 +51,7 @@ function propertiesAt(component: string, at: readonly string[]): string[] {
     schema = resolve(schema.properties![key]!)
     if (schema.type === 'array') schema = resolve(schema.items!)
   }
-  return Object.keys(schema.properties ?? {})
+  return propertiesOf(schema)
 }
 
 const routes = Object.entries(TRACE_ROUTES) as [string, TraceRoute][]
@@ -69,6 +79,15 @@ describe("the routes the factory calls are in LoopTrace's OpenAPI document", () 
   it('the list is read with exactly the fields the contract declares', () => {
     expect(Object.keys(listItemSchema.shape).sort()).toEqual(
       [...TRACE_ROUTES.list.reads.fields].sort(),
+    )
+  })
+
+  it('an evaluator and a calibration are read with exactly the fields the contract declares', () => {
+    expect(Object.keys(evaluatorAnswerSchema.shape).sort()).toEqual(
+      [...TRACE_ROUTES.evaluator.reads.fields].sort(),
+    )
+    expect(Object.keys(calibrationAnswerSchema.shape).sort()).toEqual(
+      [...TRACE_ROUTES.calibrate.reads.fields].sort(),
     )
   })
 })

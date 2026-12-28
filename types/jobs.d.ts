@@ -37,11 +37,13 @@ declare module 'loopzero/server/jobs' {
     'code-turn': { sessionId: string }
     /**
      * Sends one finished agent pass to Looptrace over OTLP, or with `outcome` one new span on its trace that carries
-     * the task's outcome as an evaluation; queued only when FACTORY_TRACE_ENDPOINT is set.
+     * the task's outcome as an evaluation, or with `verdict` one new span that carries a scorer's verdict on it;
+     * queued only when the trace base is set.
      */
     'export-trace': {
       runId: number
       outcome?: 'released' | 'sent_back' | 'reverted' | 'ci_red' | 'release_check_found'
+      verdict?: number
     }
     /** Has an agent read a repository and split a goal into issues. */
     'plan-run': { planId: number }

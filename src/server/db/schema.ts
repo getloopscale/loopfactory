@@ -1840,6 +1840,45 @@ export const scorerCalibrationResult = pgTable(
   (t) => [uniqueIndex('scorer_calibration_result_entry').on(t.calibrationId, t.runId)],
 )
 
+/** What became of one request for a scorer's calibration in LoopTrace (#1670). */
+export const LOOPTRACE_CALIBRATION_OUTCOMES = ['answered', 'refused', 'unreached'] as const
+
+/**
+ * One request of the `self-improve` cron for a scorer's calibration in LoopTrace (#1670): its verdicts, sent as
+ * `eval.<scorer>.label`, against the outcome of each pass, over `from_at` to `to_at`, for the judge on
+ * `judge_model` with the instructions whose hash is `fingerprint`. `answered` keeps LoopTrace's figures,
+ * `refused` an answer the factory does not trust (the evaluator runs on its own) and `unreached` why LoopTrace
+ * gave none. `judge_model_seen` and `prompt_hash_seen` are what LoopTrace says it calibrated, null for the rule
+ * evaluator the factory keeps there.
+ */
+export const scorerLooptraceCalibration = pgTable(
+  'scorer_looptrace_calibration',
+  {
+    id: serial('id').primaryKey(),
+    scorer: text('scorer').notNull(),
+    judgeModel: text('judge_model').notNull(),
+    fingerprint: text('fingerprint').notNull(),
+    outcome: text('outcome', { enum: LOOPTRACE_CALIBRATION_OUTCOMES }).notNull(),
+    reason: text('reason').notNull(),
+    fromAt: timestamp('from_at', { withTimezone: true }).notNull(),
+    toAt: timestamp('to_at', { withTimezone: true }).notNull(),
+    evaluatorId: text('evaluator_id'),
+    looptraceId: text('looptrace_id'),
+    judgeModelSeen: text('judge_model_seen'),
+    promptHashSeen: text('prompt_hash_seen'),
+    n: integer('n'),
+    abstained: integer('abstained'),
+    agreement: real('agreement'),
+    kappa: real('kappa'),
+    kappaStandardError: real('kappa_standard_error'),
+    falsePassRate: real('false_pass_rate'),
+    abstentionRate: real('abstention_rate'),
+    truncated: boolean('truncated'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('scorer_looptrace_calibration_scorer').on(t.scorer, t.id)],
+)
+
 export const PROPOSAL_OUTCOMES = ['proposed', 'skipped', 'error'] as const
 
 /**
