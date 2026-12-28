@@ -79,6 +79,9 @@ const verdict = (over: Partial<ScorerVerdictView> = {}): ScorerVerdictView => ({
   ...over,
 })
 
+/** The limits a judge's calibration in LoopTrace is held to (#1670). */
+const LIMITS = { kappaMin: 0.4, abstentionMax: 0.1, minPairs: 10 }
+
 const board = (over: Partial<SelfImprovementBoard> = {}): SelfImprovementBoard => ({
   mode: 'trial',
   defaultModel: 'judge/model',
@@ -144,7 +147,7 @@ const board = (over: Partial<SelfImprovementBoard> = {}): SelfImprovementBoard =
   verdicts: [],
   proposals: [],
   backfills: [],
-  calibration: { falsePassMax: 0.2, scorers: [] },
+  calibration: { falsePassMax: 0.2, looptrace: LIMITS, scorers: [] },
   ...over,
 })
 
@@ -529,7 +532,9 @@ describe('the settings of the self-improvement page', () => {
     const field = screen.getByLabelText(s.modelOf(verbosity)) as HTMLInputElement
     expect(field.value).toBe('other/judge')
     const row = within(field.closest('tr') as HTMLElement)
-    expect((screen.getByLabelText(s.enabledOf(verbosity)) as HTMLInputElement).checked).toBe(false)
+    expect(
+      screen.getByRole('checkbox', { name: s.enabledOf(verbosity) }).getAttribute('aria-checked'),
+    ).toBe('false')
 
     fireEvent.click(screen.getByLabelText(s.enabledOf(verbosity)))
     fireEvent.change(field, { target: { value: ' vendor/new ' } })
@@ -753,7 +758,9 @@ describe('a new scorer written on the self-improvement page (#1102)', () => {
     expect(screen.getByLabelText(k.labelNameOf(3))).toBeDefined()
     expect(screen.getByLabelText(k.scoreOf(1))).toBeDefined()
     expect(screen.getByLabelText(k.meaningOf(2))).toBeDefined()
-    expect((screen.getByLabelText(k.cannotTellOf(3)) as HTMLInputElement).checked).toBe(true)
+    expect(
+      screen.getByRole('radio', { name: k.cannotTellOf(3) }).getAttribute('aria-checked'),
+    ).toBe('true')
     const assists = screen.getAllByTestId('assist')
     expect(assists).toHaveLength(
       screen.getAllByRole('textbox', { name: /./ }).filter((b) => b.tagName === 'TEXTAREA').length,
@@ -900,6 +907,7 @@ describe('the calibration of the judges (#1235)', () => {
       passFailRate: 11 / 12,
       falsePassRate: 0.2,
     },
+    looptrace: null,
     ...over,
   })
   const candidate: CalibrationCandidate = {
@@ -945,6 +953,7 @@ describe('the calibration of the judges (#1235)', () => {
       board({
         calibration: {
           falsePassMax: 0.2,
+          looptrace: LIMITS,
           scorers: [
             calibration(),
             calibration({
@@ -976,11 +985,60 @@ describe('the calibration of the judges (#1235)', () => {
     expect(screen.getByText(k.threshold('20%'))).toBeDefined()
   })
 
+  it("shows each judge's agreement, kappa, false pass rate and abstention rate from LoopTrace (#1670)", async () => {
+    const at = new Date().toISOString()
+    calibrationPanel(
+      board({
+        calibration: {
+          falsePassMax: 0.2,
+          looptrace: LIMITS,
+          scorers: [
+            calibration({
+              looptrace: {
+                status: 'above_threshold',
+                at,
+                from: at,
+                to: at,
+                n: 40,
+                abstained: 2,
+                agreement: 0.85,
+                kappa: 0.62,
+                kappaStandardError: 0.1,
+                falsePassRate: 0.25,
+                abstentionRate: 2 / 42,
+                reason: '',
+                unreached: { at, reason: 'the calibration of ev-1: LoopTrace answered 503' },
+              },
+            }),
+            calibration({ scorer: 'verbosity', title: 'Verbosity', looptrace: null }),
+          ],
+        },
+      }),
+    )
+    render(<Page />)
+    await open()
+    const table = within(screen.getByRole('table', { name: k.looptrace.title }))
+    const [, efficiency, verbosity] = table.getAllByRole('row')
+    const first = within(efficiency!)
+    expect(first.getByText(k.looptrace.statuses.above_threshold)).toBeDefined()
+    expect(first.getByText('85%')).toBeDefined()
+    expect(first.getByText(k.looptrace.kappa(0.62, 0.1))).toBeDefined()
+    expect(first.getByText('25%')).toBeDefined()
+    expect(first.getByText('5%')).toBeDefined()
+    expect(first.getByText('40')).toBeDefined()
+    expect(
+      first.getByText(k.looptrace.unreached('the calibration of ev-1: LoopTrace answered 503')),
+    ).toBeDefined()
+    expect(within(verbosity!).getByText(k.looptrace.statuses.never)).toBeDefined()
+    expect(screen.getByText(k.looptrace.limits('0.4', '10%', 10))).toBeDefined()
+  })
+
   it('marks a scorer above the threshold, stale or without enough evidence as not calibrated', async () => {
     calibrationPanel(
       board({
         calibration: {
           falsePassMax: 0.2,
+          looptrace: LIMITS,
           scorers: [
             calibration({ status: 'above_threshold' }),
             calibration({ scorer: 'verbosity', title: 'Verbosity', status: 'stale' }),
@@ -999,7 +1057,7 @@ describe('the calibration of the judges (#1235)', () => {
 
   it('queues a calibration run of a scorer', async () => {
     const calls = calibrationPanel(
-      board({ calibration: { falsePassMax: 0.2, scorers: [calibration()] } }),
+      board({ calibration: { falsePassMax: 0.2, looptrace: LIMITS, scorers: [calibration()] } }),
     )
     render(<Page />)
     await open()

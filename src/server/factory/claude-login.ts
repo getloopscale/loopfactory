@@ -142,7 +142,7 @@ export const CODE_PATTERN = /^[A-Za-z0-9_#.~-]{10,400}$/
 
 function realTerminal(): Terminal {
   // A folder of its own, so signing in cannot touch the owner's own Claude Code account in ~/.claude.
-  const home = mkdtempSync(join(tmpdir(), 'aifactory-claude-login-'))
+  const home = mkdtempSync(join(tmpdir(), 'loopfactory-claude-login-'))
   const env: NodeJS.ProcessEnv = {
     PATH: process.env.PATH,
     HOME: home,

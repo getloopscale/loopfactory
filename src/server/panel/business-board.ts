@@ -114,7 +114,7 @@ const nowOf = (deps: Pick<BusinessDeps, 'now'>) => (deps.now ?? (() => new Date(
 export { requestMarker, refusedByGithub, CLAIM_WAIT_MS }
 /** Hidden in the comment that tells the issue the answer typed on the board. */
 export const boardAnswerMarker = (questionId: number) =>
-  `<!-- aifactory:board-answer:${questionId} -->`
+  `<!-- loopfactory:board-answer:${questionId} -->`
 
 /**
  * The person a subject is, whatever their role now: a PM who created a request is its creator, and stays it after
@@ -862,7 +862,7 @@ export async function createRequest(
   try {
     created = await deps.issues.createIssue(row.fullName, token, {
       title,
-      body: `${input.description.trim()}\n\n---\n_Requested from the aifactory business board._\n${requestMarker(input.submissionId)}`,
+      body: `${input.description.trim()}\n\n---\n_Requested from the loopfactory business board._\n${requestMarker(input.submissionId)}`,
       labels: [FACTORY_LABEL, KIND_LABELS[input.kind]],
     })
   } catch (error) {
@@ -1016,6 +1016,23 @@ export function boardWaivers(
   return kept
 }
 
+/**
+ * Whether a board answer is the owner's correction of the task (#1649): the owner, on the board, says the answer changes
+ * scope or acceptance, or waives a deleted test file the plan kept. Stored as `requestChanges`, it is the owner request
+ * the resumed run gives the builder, every review and every rework, through later questions too, as a "request
+ * changes" on the waiting question is. Any other answer stays an answer for the builder, and the reviewer never sees it.
+ * Only the question a builder asked is corrected so: a readiness answer goes into the first run's issue.
+ */
+export function ownerCorrection(
+  q: Pick<typeof question.$inferSelect, 'origin'>,
+  by: { owner: boolean; fromChat: boolean; changesAcceptance?: boolean; waives?: string[] },
+): boolean {
+  if (!by.changesAcceptance && !by.waives) return false
+  if (by.changesAcceptance && (!by.owner || by.fromChat))
+    throw new ActionRefused('only the owner, on the board, changes acceptance with an answer')
+  return q.origin === 'agent'
+}
+
 /** Only the owner-only chat agents expose this action, behind their approval. */
 export async function answerChatQuestion(
   deps: BusinessDeps,
@@ -1166,6 +1183,7 @@ export async function answerRequest(
   text: string,
   approvedIssue?: { repository: string; issueNumber: number },
   waive?: string[],
+  changesAcceptance?: boolean,
 ): Promise<{ taskId: number; questionId: number; commentId: string | null }> {
   const row = await taskFor(deps.db, subject, taskId)
   if (row.source !== 'github') throw new ActionRefused('only a GitHub issue takes an answer here')
@@ -1198,6 +1216,7 @@ export async function answerRequest(
   if (reply.length > 4_000) throw new ActionRefused('the answer is longer than 4,000 characters')
   const owner = roleOf(subject) === 'owner'
   const waives = boardWaivers(waive, { owner, fromChat })
+  const correction = ownerCorrection(q, { owner, fromChat, changesAcceptance, waives })
   const taken = await takeBoardAnswer(
     deps.inTransaction,
     q,
@@ -1206,6 +1225,7 @@ export async function answerRequest(
       by: fromChat ? 'owner, in panel chat' : `${actor}, on the business board`,
       verifiedOwner: owner,
       ...(waives ? { waives } : {}),
+      ...(correction ? { requestChanges: true as const } : {}),
     },
     nowOf(deps),
     deps.answerTtlMs,

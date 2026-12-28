@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { reviewMarked } from './business-review'
-import { boardWaivers, personOf, requestProblem } from './business-board'
+import { boardWaivers, ownerCorrection, personOf, requestProblem } from './business-board'
 
 const base = {
   submissionId: '00000000-0000-4000-8000-000000000001',
@@ -46,7 +46,7 @@ describe('what tells a refusal of GitHub from an unknown outcome', () => {
 })
 
 it('recognizes only a unique final live review footer', () => {
-  const footer = '<!-- aifactory:live-review:abc -->'
+  const footer = '<!-- loopfactory:live-review:abc -->'
   expect(reviewMarked('note\n\n' + footer, 'abc')).toBe(true)
   for (const body of ['note ' + footer, footer + '\n\n' + footer, 'note\n\n' + footer + '\nother'])
     expect(reviewMarked(body, 'abc')).toBe(false)
@@ -57,7 +57,7 @@ it('recognizes a request marker only on the final line after an edit', async () 
     await import('../factory/request-marker')
   expect(
     reviewMarked(
-      appendToIssueBody('Details\n\n<!-- aifactory:live-review:abc -->', 'Scope'),
+      appendToIssueBody('Details\n\n<!-- loopfactory:live-review:abc -->', 'Scope'),
       'abc',
     ),
   ).toBe(true)
@@ -67,6 +67,31 @@ it('recognizes a request marker only on the final line after an edit', async () 
   expect(requestMarked('quoted ' + marker, 'plan:1:2')).toBe(false)
   expect(requestMarked(body + '\nmore', 'plan:1:2')).toBe(false)
   expect(appendToIssueBody(body, 'more')).toBe('Description\n\nmore\n' + marker)
+})
+
+describe('which board answer is an owner correction (#1649)', () => {
+  const agent = { origin: 'agent' as const }
+  const owner = { owner: true, fromChat: false }
+
+  it('takes an owner answer that changes acceptance or waives a deleted test, and nothing else', () => {
+    expect(ownerCorrection(agent, { ...owner, changesAcceptance: true })).toBe(true)
+    expect(ownerCorrection(agent, { ...owner, waives: ['tests/a.sh'] })).toBe(true)
+    expect(ownerCorrection(agent, owner)).toBe(false)
+    expect(ownerCorrection(agent, { owner: false, fromChat: false })).toBe(false)
+    expect(ownerCorrection({ origin: 'readiness' }, { ...owner, changesAcceptance: true })).toBe(
+      false,
+    )
+  })
+
+  it('refuses a change of acceptance from anyone but the owner, or through the chat agent', () => {
+    for (const by of [
+      { owner: false, fromChat: false },
+      { owner: true, fromChat: true },
+    ])
+      expect(() => ownerCorrection(agent, { ...by, changesAcceptance: true })).toThrow(
+        'only the owner',
+      )
+  })
 })
 
 describe('who may waive a deleted test file with an answer (#1642)', () => {

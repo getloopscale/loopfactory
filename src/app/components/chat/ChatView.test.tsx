@@ -885,8 +885,8 @@ describe('creating an issue when the model cannot answer', () => {
       message,
     )
     expect(
-      (screen.getByRole('checkbox', { name: ptBR.newJob.startNow }) as HTMLInputElement).checked,
-    ).toBe(false)
+      screen.getByRole('checkbox', { name: ptBR.newJob.startNow }).getAttribute('aria-checked'),
+    ).toBe('false')
     expect(paths[0]).toBe('/api/agents/chat')
     expect(paths).not.toContain('/api/agents/chat-codex')
     expect(calls.some((call) => call.url === '/api/panel/chat/connection')).toBe(false)

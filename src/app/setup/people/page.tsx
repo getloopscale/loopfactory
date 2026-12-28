@@ -1,3 +1,4 @@
+import { NativeSelect } from 'loopzero-ui/native-select'
 import { Button, Input } from '@getloopscale/ui'
 import { useState } from 'react'
 
@@ -10,9 +11,6 @@ import { useCopy } from '../../lib/copy'
 import { useResource } from '../../lib/live'
 
 type Provider = PersonView['provider']
-
-const SELECT =
-  'h-9 rounded-lg border border-border bg-card px-2 text-sm text-foreground disabled:opacity-60'
 
 function RoleSelect({
   value,
@@ -27,19 +25,19 @@ function RoleSelect({
 }) {
   const { t } = useCopy()
   return (
-    <select
+    <NativeSelect
       aria-label={label}
       value={value}
       disabled={disabled}
       onChange={(e) => onChange(e.target.value as PersonRole)}
-      className={SELECT}
+      className="w-auto"
     >
       {PERSON_ROLE_NAMES.map((role) => (
         <option key={role} value={role}>
           {t.setup.people.roles[role]}
         </option>
       ))}
-    </select>
+    </NativeSelect>
   )
 }
 
@@ -100,15 +98,15 @@ export default function PeoplePage() {
             >
               <label>
                 <span className="block text-muted-foreground">{p.provider}</span>
-                <select
+                <NativeSelect
                   aria-label={p.provider}
                   value={provider}
                   onChange={(e) => setProvider(e.target.value as Provider)}
-                  className={SELECT}
+                  className="w-auto"
                 >
                   <option value="github">{p.github}</option>
                   <option value="google">{p.google}</option>
-                </select>
+                </NativeSelect>
               </label>
               <label className="min-w-56 flex-1">
                 <span className="block text-muted-foreground">{accountLabel}</span>

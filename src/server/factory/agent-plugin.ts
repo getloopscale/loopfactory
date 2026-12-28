@@ -88,7 +88,7 @@ export function pluginFiles(role: CodingRole, includeSkill = true): Record<strin
     '.claude-plugin/plugin.json': JSON.stringify({
       name: `factory-${role}`,
       version: '1.0.0',
-      description: `${persona.name}, the ${role} of the aifactory`,
+      description: `${persona.name}, the ${role} of the loopfactory`,
     }),
     'hooks/hooks.json': JSON.stringify({
       hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command }] }] },
@@ -98,7 +98,7 @@ export function pluginFiles(role: CodingRole, includeSkill = true): Record<strin
       ? {
           [`skills/${role}/SKILL.md`]: `---
 name: ${role}
-description: How the ${role} of the aifactory works. Use it at the start of the pass.
+description: How the ${role} of the loopfactory works. Use it at the start of the pass.
 ---
 
 You are ${persona.name}. Your one job: ${persona.job}.

@@ -1,4 +1,4 @@
-import { Avatar, DropdownMenu, ScrollArea } from '@getloopscale/ui'
+import { Avatar, Button, DropdownMenu, Input, ScrollArea } from '@getloopscale/ui'
 import {
   Bot,
   Briefcase,
@@ -131,7 +131,7 @@ function ChatRow({ chat }: { chat: ChatSummary }) {
 
   if (editing) {
     return (
-      <input
+      <Input
         autoFocus
         aria-label={t.chatRow.name}
         value={name}
@@ -141,7 +141,6 @@ function ChatRow({ chat }: { chat: ChatSummary }) {
           if (e.key === 'Enter') void rename()
           if (e.key === 'Escape') setEditing(false)
         }}
-        className="h-8 w-full rounded-md bg-muted px-2.5 text-[13px] text-foreground outline-none"
       />
     )
   }
@@ -156,13 +155,15 @@ function ChatRow({ chat }: { chat: ChatSummary }) {
       </NavLink>
       <DropdownMenu>
         <DropdownMenu.Trigger asChild>
-          <button
+          <Button
+            variant="ghost"
+            size="icon"
             type="button"
             aria-label={t.chatRow.options(title)}
-            className="absolute right-1.5 top-1/2 hidden -translate-y-1/2 rounded-md p-1 text-foreground/70 hover:bg-muted/60 group-hover:block data-[state=open]:block"
+            className="absolute right-1 top-1/2 hidden size-6 -translate-y-1/2 group-hover:flex focus-visible:flex data-[state=open]:flex"
           >
             <MoreHorizontal className="size-4" />
-          </button>
+          </Button>
         </DropdownMenu.Trigger>
         <DropdownMenu.Content align="start" className="min-w-40">
           <DropdownMenu.Item
@@ -277,15 +278,17 @@ export function Sidebar({
           <BrandMark />
           <span className="truncate text-[15px] font-semibold tracking-tight">LoopFactory</span>
         </Link>
-        <button
+        <Button
+          variant="ghost"
+          size="icon"
           type="button"
           aria-label={t.menu.hide}
           title={t.menu.hide}
           onClick={onToggle}
-          className="rounded-md p-1.5 text-foreground/60 hover:bg-muted/60 hover:text-foreground"
+          className="text-foreground/60"
         >
           <PanelLeft className="size-4" />
-        </button>
+        </Button>
       </div>
 
       <ScrollArea className="min-h-0 flex-1 px-2 pb-3">
@@ -380,13 +383,13 @@ export function Sidebar({
             {t.menu.newChat}
           </Link>
           {searching ? (
-            <input
+            <Input
               autoFocus
               aria-label={t.menu.searchInChats}
               placeholder={t.menu.searchInChats}
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
-              className="mt-1 h-8 w-full rounded-md border border-border bg-background px-2.5 text-[13px] outline-none placeholder:text-foreground/40 focus:border-primary"
+              className="mt-1"
             />
           ) : null}
         </Section>
@@ -422,10 +425,11 @@ export function Sidebar({
         ) : null}
         <DropdownMenu>
           <DropdownMenu.Trigger asChild>
-            <button
+            <Button
+              variant="ghost"
               type="button"
               aria-label={t.menu.account}
-              className="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-muted/60"
+              className="h-auto w-full justify-start gap-2.5 px-2 py-1.5 text-left"
             >
               <Avatar className="size-7 text-[11px]">
                 <Avatar.Fallback>{name.slice(0, 2).toUpperCase()}</Avatar.Fallback>
@@ -438,7 +442,7 @@ export function Sidebar({
                 aria-hidden
                 className="ml-auto size-3.5 shrink-0 text-foreground/40"
               />
-            </button>
+            </Button>
           </DropdownMenu.Trigger>
           <DropdownMenu.Content align="start" side="top" className="min-w-52">
             <DropdownMenu.Item onSelect={onSignOut}>{t.menu.signOut}</DropdownMenu.Item>

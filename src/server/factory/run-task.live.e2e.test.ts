@@ -29,7 +29,7 @@ const runTask = async (...args: Parameters<typeof runOnly>) =>
 // attached by the firewall, implementing issue #1 of the playground. It costs money (the agent bills
 // per token), so it only runs with FACTORY_LIVE=1: `FACTORY_LIVE=1 pnpm test:e2e -t live`.
 const live = process.env.FACTORY_LIVE === '1'
-const REPO = 'paulohenriquevn/aifactory-playground'
+const REPO = 'getloopscale/loopfactory-playground'
 const ISSUE = 1
 
 const required = (name: string): string => {
@@ -114,7 +114,7 @@ describe.skipIf(!live)('the factory with the real agent', () => {
           : undefined,
         author: {
           name: 'loopscalefactory[bot]',
-          email: 'aifactory@users.noreply.github.com',
+          email: 'loopfactory@users.noreply.github.com',
         },
       },
       created.id,
@@ -238,7 +238,7 @@ describe.skipIf(!live)('the factory with the real agent', () => {
         reviewer,
         author: {
           name: 'loopscalefactory[bot]',
-          email: 'aifactory@users.noreply.github.com',
+          email: 'loopfactory@users.noreply.github.com',
         },
       },
       created.id,

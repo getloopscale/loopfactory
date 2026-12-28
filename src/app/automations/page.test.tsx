@@ -190,9 +190,9 @@ it('lists every trigger and saves a repository override', async () => {
   const c = en.configuration
   await screen.findByText(c.events.issue_labeled)
   for (const name of Object.values(c.events)) expect(screen.getByLabelText(name)).toBeTruthy()
-  const check = screen.getByLabelText<HTMLInputElement>(c.events.check_suite_completed)
+  const check = screen.getByRole('checkbox', { name: c.events.check_suite_completed })
   fireEvent.click(check)
-  expect(check.checked).toBe(false)
+  expect(check.getAttribute('aria-checked')).toBe('false')
   expect(within(check.closest('div')!).getByText('Effective now: Enabled')).toBeTruthy()
   fireEvent.change(screen.getByLabelText(c.label), { target: { value: 'build' } })
   fireEvent.click(screen.getByText(c.save))
@@ -309,7 +309,7 @@ it.each([
       const blocked = needsRepo && !repositoryEnabled
       const reviewOff = key === 'pull_request_to_review' && !reviewExternalPulls
       const configured = key !== 'check_run_completed'
-      expect(toggle.checked).toBe(configured)
+      expect(toggle.getAttribute('aria-checked')).toBe(String(configured))
       expect(
         row.getByText(
           configured && !blocked && !reviewOff

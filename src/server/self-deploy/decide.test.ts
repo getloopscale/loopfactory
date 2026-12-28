@@ -36,8 +36,8 @@ it('skips the served commit and blocks divergent or previously attempted release
   expect(decide(version(2, { attempted: true })).action).toBe('blocked')
 })
 it('names the unit after the tag, with only what a unit name may hold', () => {
-  expect(unitName('v1.2.3')).toBe('aifactory-self-deploy-v1.2.3')
-  expect(unitName('release/v1')).toBe('aifactory-self-deploy-release_v1')
+  expect(unitName('v1.2.3')).toBe('loopfactory-self-deploy-v1.2.3')
+  expect(unitName('release/v1')).toBe('loopfactory-self-deploy-release_v1')
 })
 
 const pending = (n: number) => version(n, { gate: undefined })

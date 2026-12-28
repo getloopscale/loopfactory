@@ -53,7 +53,7 @@ function useTabSigns(count: number) {
 }
 import RequestsBoard from './requests/page'
 
-const HIDDEN_KEY = 'aifactory.menu.hidden'
+const HIDDEN_KEY = 'loopfactory.menu.hidden'
 
 /** Whether the owner hid the menu last time, kept in the browser. */
 function useMenuHidden(): [boolean, (hidden: boolean) => void] {

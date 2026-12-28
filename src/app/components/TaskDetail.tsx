@@ -1,3 +1,4 @@
+import { Button, Table, Textarea } from '@getloopscale/ui'
 import {
   Bot,
   CircleCheck,
@@ -34,20 +35,12 @@ import { TaskTimeline } from './TaskTimeline'
 import { TaskActions, actionsOf } from './TaskActions'
 import { useTranscript } from './Transcript'
 import { AgentIcon } from './cockpit/AgentIcon'
-import {
-  PageHeader,
-  Quiet,
-  READABLE,
-  Row,
-  RowIcon,
-  Rows,
-  STACK,
-  Surface,
-  TABLE,
-} from './ui/Surface'
+import { Assist } from './Assist'
+import { PageHeader, Quiet, READABLE, Row, RowIcon, Rows, STACK, Surface } from './ui/Surface'
 import { ItemId } from './ui/ItemId'
 import { ago, money, shortSha } from '../lib/format'
 import { useCopy } from '../lib/copy'
+import { post } from '../lib/api'
 import { CI_TONE } from './Ci'
 import { useResource } from '../lib/live'
 import { useWidth } from '../lib/media'
@@ -323,10 +316,22 @@ function TaskHead({
   )
 }
 
+/**
+ * The question a waiting task can be answered on from the panel: its latest, while unanswered (#1693). Nothing
+ * when the task is not waiting.
+ */
+function openQuestion(detail: Pick<TaskDetail, 'task' | 'questions'>) {
+  if (detail.task.stage !== 'waiting') return undefined
+  const latest = detail.questions.at(-1)
+  return latest && latest.answer === null ? latest : undefined
+}
+
 /** What the agent asked the owner, and what was answered. Nothing when it asked nothing. */
-function Questions({ questions }: { questions: TaskDetail['questions'] }) {
+function Questions({ detail, onAnswered }: { detail: TaskDetail; onAnswered: () => void }) {
   const { t } = useCopy()
+  const { questions } = detail
   if (questions.length === 0) return null
+  const open = openQuestion(detail)
   return (
     <Surface title={t.task.questions} icon={CircleHelp} count={questions.length}>
       <Rows>
@@ -334,15 +339,87 @@ function Questions({ questions }: { questions: TaskDetail['questions'] }) {
           <Row
             key={q.id}
             lead={<RowIcon icon={CircleHelp} tone={q.answer ? 'neutral' : 'warning'} />}
+            below={
+              q === open ? (
+                <AnswerQuestion
+                  key={q.id}
+                  taskId={detail.task.id}
+                  question={q}
+                  onAnswered={onAnswered}
+                />
+              ) : undefined
+            }
           >
             <span className={`block whitespace-pre-wrap text-sm ${READABLE}`}>{q.body}</span>
             <span className={`mt-1 block text-[13px] text-muted-foreground ${READABLE}`}>
               {q.answer ? t.task.answered(q.answeredBy ?? '', q.answer) : t.task.replyHint}
             </span>
+            {q === open && detail.evidence.length === 0 ? (
+              <span className={`mt-1 block text-[13px] text-muted-foreground ${READABLE}`}>
+                {t.task.noChecksAsked}
+              </span>
+            ) : null}
           </Row>
         ))}
       </Rows>
     </Surface>
+  )
+}
+
+/** The answer to the open question, typed on the task page and taken as an answer on the issue would be (#1693). */
+function AnswerQuestion({
+  taskId,
+  question,
+  onAnswered,
+}: {
+  taskId: number
+  question: TaskDetail['questions'][number]
+  onAnswered: () => void
+}) {
+  const { t } = useCopy()
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState<string>()
+  if (message === t.requests.answered) return <p role="status">{message}</p>
+  return (
+    <div className="ml-10 space-y-2 pb-2">
+      <label className="block">
+        <span className="text-xs text-foreground">{t.requests.answerLabel}</span>
+        <Textarea
+          aria-label={t.requests.answerLabel}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          rows={3}
+          maxLength={4000}
+          className="mt-1 w-full"
+        />
+      </label>
+      <Assist
+        kind="answer"
+        text={text}
+        context={`the question: ${question.body}`}
+        onUse={(p) => setText(p.text)}
+      />
+      <Button
+        size="sm"
+        disabled={busy || text.trim() === ''}
+        onClick={() => {
+          setBusy(true)
+          post(`/api/requests/${taskId}/answer`, { questionId: question.id, text })
+            .then(
+              () => {
+                setMessage(t.requests.answered)
+                onAnswered()
+              },
+              (e: unknown) => setMessage(e instanceof Error ? e.message : String(e)),
+            )
+            .finally(() => setBusy(false))
+        }}
+      >
+        {t.requests.send}
+      </Button>
+      {message ? <p role="alert">{message}</p> : null}
+    </div>
   )
 }
 
@@ -536,34 +613,34 @@ function Runs({ runs }: { runs: RunView[] }) {
   return (
     <Surface title={t.task.executions} icon={Bot} count={runs.length}>
       <div className="overflow-x-auto">
-        <table className={TABLE.table}>
-          <thead className={TABLE.head}>
-            <tr>
-              <th className={TABLE.th}>{t.task.role}</th>
-              <th className={TABLE.th}>{t.task.agent}</th>
-              <th className={TABLE.th}>{t.task.model}</th>
-              <th className={TABLE.th}>{t.skills.title}</th>
-              <th className={TABLE.th}>{t.task.attempt}</th>
-              <th className={TABLE.th}>{t.task.tokens}</th>
-              <th className={TABLE.th}>{t.task.cost}</th>
-              <th className={TABLE.th}>{t.task.time}</th>
-              <th className={TABLE.th}>{t.task.result}</th>
-            </tr>
-          </thead>
-          <tbody>
+        <Table>
+          <Table.Header>
+            <Table.Row>
+              <Table.HeaderCell>{t.task.role}</Table.HeaderCell>
+              <Table.HeaderCell>{t.task.agent}</Table.HeaderCell>
+              <Table.HeaderCell>{t.task.model}</Table.HeaderCell>
+              <Table.HeaderCell>{t.skills.title}</Table.HeaderCell>
+              <Table.HeaderCell>{t.task.attempt}</Table.HeaderCell>
+              <Table.HeaderCell>{t.task.tokens}</Table.HeaderCell>
+              <Table.HeaderCell>{t.task.cost}</Table.HeaderCell>
+              <Table.HeaderCell>{t.task.time}</Table.HeaderCell>
+              <Table.HeaderCell>{t.task.result}</Table.HeaderCell>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body>
             {runs.map((r) => (
-              <tr key={r.id} className={TABLE.row}>
-                <td className={TABLE.td}>{r.role}</td>
-                <td className={TABLE.td}>
+              <Table.Row key={r.id}>
+                <Table.Cell>{r.role}</Table.Cell>
+                <Table.Cell>
                   <span className="flex items-center gap-2 font-mono text-xs text-muted-foreground">
                     <AgentIcon agent={r.harness} size="sm" />
                     {r.harness}
                   </span>
-                </td>
-                <td className={`${TABLE.td} whitespace-nowrap font-medium`}>
+                </Table.Cell>
+                <Table.Cell className="whitespace-nowrap font-medium">
                   {modelOf(r, t.task)}
-                </td>
-                <td className={TABLE.td}>
+                </Table.Cell>
+                <Table.Cell>
                   {r.skills == null
                     ? t.skills.legacy
                     : r.skills.length === 0
@@ -579,32 +656,32 @@ function Runs({ runs }: { runs: RunView[] }) {
                             />
                           </div>
                         ))}
-                </td>
-                <td className={`${TABLE.td} font-mono tabular-nums`}>{r.attempt}</td>
-                <td className={`${TABLE.td} whitespace-nowrap font-mono tabular-nums`}>
+                </Table.Cell>
+                <Table.Cell numeric>{r.attempt}</Table.Cell>
+                <Table.Cell numeric className="whitespace-nowrap">
                   {r.tokensIn === null && r.tokensOut === null ? (
                     <span className="font-sans text-muted-foreground">{t.task.notReported}</span>
                   ) : (
                     `${r.tokensIn ?? '?'} / ${r.tokensOut ?? '?'}`
                   )}
-                </td>
-                <td className={`${TABLE.td} font-mono tabular-nums`}>
+                </Table.Cell>
+                <Table.Cell numeric>
                   {r.costUsd === null ? (
                     <span className="font-sans text-muted-foreground">{t.task.notReported}</span>
                   ) : (
                     money(r.costUsd)
                   )}
-                </td>
-                <td className={`${TABLE.td} whitespace-nowrap font-mono tabular-nums`}>
+                </Table.Cell>
+                <Table.Cell numeric className="whitespace-nowrap">
                   {t.task.seconds((r.durationMs / 1000).toFixed(1))}
-                </td>
-                <td className={`${TABLE.td} whitespace-nowrap`}>
+                </Table.Cell>
+                <Table.Cell className="whitespace-nowrap">
                   {r.quota ? t.task.outOfQuota : r.ok ? t.task.finished : t.task.failed}
-                </td>
-              </tr>
+                </Table.Cell>
+              </Table.Row>
             ))}
-          </tbody>
-        </table>
+          </Table.Body>
+        </Table>
       </div>
     </Surface>
   )
@@ -615,16 +692,19 @@ export function Evidence({
   evidence,
   testProofs = [],
   taskId,
+  asked = false,
 }: {
   evidence: TaskDetail['evidence']
   testProofs?: TaskDetail['testProofs']
   taskId: number
+  /** The task waits on a question the agent asked before any check ran (#1693). */
+  asked?: boolean
 }) {
   const { t } = useCopy()
   return (
     <Surface title={t.task.evidence} icon={FlaskConical}>
       {evidence.length === 0 ? (
-        <Quiet>{t.task.noChecks}</Quiet>
+        <Quiet>{asked ? t.task.noChecksAsked : t.task.noChecks}</Quiet>
       ) : (
         <Rows>
           {evidence.map((e) => (
@@ -838,7 +918,7 @@ export function TaskDetailView({
           detail={detail}
           onOpenEvidence={split ? () => setTab('evidence') : undefined}
         />
-        <Questions questions={detail.questions} />
+        <Questions detail={detail} onAnswered={resource.reload} />
 
         <div className={threadClass(split, tabbed, talking)}>
           <Conversation
@@ -895,6 +975,7 @@ export function TaskDetailView({
             evidence={detail.evidence}
             testProofs={detail.testProofs}
             taskId={detail.task.id}
+            asked={openQuestion(detail) !== undefined}
           />
 
           <PlanSection plans={detail.plans} />

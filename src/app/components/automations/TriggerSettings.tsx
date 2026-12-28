@@ -1,4 +1,5 @@
-import { Button } from '@getloopscale/ui'
+import { Checkbox } from 'loopzero-ui/checkbox'
+import { Button, Input } from '@getloopscale/ui'
 import { useState } from 'react'
 import {
   associations,
@@ -61,11 +62,10 @@ function Editor({ view, save, busy, edit }: EditorProps) {
         return (
           <div key={key} className="space-y-2 border-t border-border py-3">
             <label className="flex items-center gap-2 font-medium">
-              <input
-                type="checkbox"
+              <Checkbox
                 aria-describedby={`effective-${key}`}
                 checked={rule.enabled}
-                onChange={(e) => update(key, { enabled: e.target.checked })}
+                onCheckedChange={(on) => update(key, { enabled: on === true })}
               />
               {c.events[key]}
             </label>
@@ -91,8 +91,8 @@ function Editor({ view, save, busy, edit }: EditorProps) {
               <div className="flex flex-wrap items-center gap-2">
                 <label>
                   {c.label}{' '}
-                  <input
-                    className="rounded-lg border border-border bg-card p-2"
+                  <Input
+                    className="w-auto"
                     value={label}
                     maxLength={50}
                     onChange={(e) => update(key, { label: e.target.value || undefined })}
@@ -129,14 +129,12 @@ function Editor({ view, save, busy, edit }: EditorProps) {
                 <div className="mt-2 flex flex-wrap gap-3">
                   {eligible.map((a) => (
                     <label key={a} className="flex items-center gap-1 text-xs">
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         checked={selected.includes(a)}
-                        onChange={(e) =>
+                        onCheckedChange={(on) =>
                           update(key, {
-                            associations: e.target.checked
-                              ? [...selected, a]
-                              : selected.filter((v) => v !== a),
+                            associations:
+                              on === true ? [...selected, a] : selected.filter((v) => v !== a),
                           })
                         }
                       />

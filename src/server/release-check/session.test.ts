@@ -20,7 +20,7 @@ import {
 const ACCESS = { url: 'https://staging.example:8443/', token: 'the-owner-token' }
 const signedIn = () =>
   new Response('{"ok":true}', {
-    headers: { 'set-cookie': 'aifactory_panel=sealed; Path=/; HttpOnly; Max-Age=604800' },
+    headers: { 'set-cookie': 'loopfactory_panel=sealed; Path=/; HttpOnly; Max-Age=604800' },
   })
 
 /** A provider that records each spec and stop, a harness that answers `result`, and the commands that ran. */
@@ -64,7 +64,7 @@ describe('signing in to the staging panel', () => {
   it('posts the token to the login of the panel and keeps only the cookie pair', async () => {
     const { fetchImpl } = world()
 
-    expect(await stagingCookie(ACCESS, fetchImpl)).toBe('aifactory_panel=sealed')
+    expect(await stagingCookie(ACCESS, fetchImpl)).toBe('loopfactory_panel=sealed')
 
     const [url, init] = vi.mocked(fetchImpl).mock.calls[0]
     expect(String(url)).toBe('https://staging.example:8443/api/panel/login')
@@ -101,8 +101,8 @@ describe('what a pass may reach', () => {
   it('signs only the staging host, and leaves GitHub and npm unsigned', () => {
     const agent = [{ domain: 'api.provider.example', headers: { 'x-api-key': 'k' } }]
 
-    expect(passEgress(ACCESS.url, 'aifactory_panel=sealed', agent)).toEqual([
-      { domain: 'staging.example', headers: { cookie: 'aifactory_panel=sealed' } },
+    expect(passEgress(ACCESS.url, 'loopfactory_panel=sealed', agent)).toEqual([
+      { domain: 'staging.example', headers: { cookie: 'loopfactory_panel=sealed' } },
       { domain: 'github.com' },
       { domain: 'registry.npmjs.org' },
       { domain: 'api.provider.example', headers: { 'x-api-key': 'k' } },

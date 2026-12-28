@@ -108,28 +108,28 @@ as set.
 
 ### Running staging as one service
 
-Use `ops/systemd/aifactory-staging.service` for a staging host with a single service. It runs the panel,
-crons and one job worker together, taking one job at a time. The production `aifactory.service` leaves
+Use `ops/systemd/loopfactory-staging.service` for a staging host with a single service. It runs the panel,
+crons and one job worker together, taking one job at a time. The production `loopfactory.service` leaves
 every job to separate workers, so using that unit alone lets requests appear in Cockpit but leaves
 them queued in intake.
 
 1. Fill in `@ROOT@` with the absolute staging checkout path and `@NODE_BIN@` with the directory containing
    Node and pnpm. For `@STAGING_PORT@`, use loopback port 3100 unless the staging proxy uses another port.
-   Install the filled-in unit as `~/.config/systemd/user/aifactory-staging.service` on the staging host.
+   Install the filled-in unit as `~/.config/systemd/user/loopfactory-staging.service` on the staging host.
 2. Set a dedicated staging `DATABASE_URL` in that checkout's `.env.local`. The file can override `PORT`.
    The service starts with `FACTORY_JOBS=on`, `FACTORY_SERVER_ONLY=0` and `FACTORY_WORKER_ONLY=0` whatever the
    file says, so a `FACTORY_JOBS=off` left there no longer stops the worker; remove those lines anyway. After a
    change to the unit, install it again and run `systemctl --user daemon-reload`: the deploy restarts the
    installed unit and never copies the template.
-3. Set `FACTORY_RELEASE_CHECK_STAGING_SERVICE=aifactory-staging.service` on the factory running release
+3. Set `FACTORY_RELEASE_CHECK_STAGING_SERVICE=loopfactory-staging.service` on the factory running release
    checks. The deploy restarts the installed unit without copying the template. Once staging is built
    and migrated, run the following as the staging user.
 
 ```bash
 systemctl --user daemon-reload
-systemctl --user enable aifactory-staging.service
-systemctl --user restart aifactory-staging.service
-journalctl --user -u aifactory-staging.service -n 50
+systemctl --user enable loopfactory-staging.service
+systemctl --user restart loopfactory-staging.service
+journalctl --user -u loopfactory-staging.service -n 50
 ```
 
 Look for `worker polling` in the latest startup log. A restart waits for active work to finish.
@@ -138,15 +138,15 @@ Staging shares the sandbox account with production, so its `.env.local` must set
 sandbox records the instance that made it, and the supervisor of one instance never stops the other's.
 
 The service takes one job at a time, so one long run, or one waiting for a free sandbox, leaves every other
-queued task behind it with nothing working. Add staging workers with `ops/systemd/aifactory-staging-worker@.service`,
-filled in like the service and installed as `~/.config/systemd/user/aifactory-staging-worker@.service`. Each
+queued task behind it with nothing working. Add staging workers with `ops/systemd/loopfactory-staging-worker@.service`,
+filled in like the service and installed as `~/.config/systemd/user/loopfactory-staging-worker@.service`. Each
 instance takes one more job from staging's own queue (the `DATABASE_URL` of the checkout's `.env.local`), runs no
 cron and serves on port `311<n>`. Two are a modest start; the sandbox provider's limit still applies to all of them.
 
 ```bash
 systemctl --user daemon-reload
-systemctl --user enable --now aifactory-staging-worker@1.service aifactory-staging-worker@2.service
-journalctl --user -u 'aifactory-staging-worker@*' -n 50
+systemctl --user enable --now loopfactory-staging-worker@1.service loopfactory-staging-worker@2.service
+journalctl --user -u 'loopfactory-staging-worker@*' -n 50
 ```
 
 After the migrations, a release check round's deploy restarts every `<service>-worker@<n>.service` instance that is
@@ -160,7 +160,7 @@ Before running a round, check that staging's own Setup page is ready. Two items 
 - **Webhook secret.** Put `GITHUB_WEBHOOK_SECRET` in the staging checkout's `.env.local`, with the secret of the
   GitHub App whose webhook points at staging (never the production App's, and never a new random one unless you
   set the same value in that App's settings). Keep the file readable only by the unit's user (`chmod 600`), never
-  pass the secret on a command line, and restart the unit (`systemctl --user restart aifactory-staging.service`).
+  pass the secret on a command line, and restart the unit (`systemctl --user restart loopfactory-staging.service`).
 - **Sandbox.** With `FACTORY_SANDBOX=docker`, the Docker daemon must answer the unit's user: `docker info` run as
   that user succeeds (start the daemon, or add the user to the `docker` group and log in again). With `e2b` or
   Vercel, the provider's variables go in the same `.env.local`.
@@ -171,7 +171,7 @@ Last, enable a test repository: on staging's Repositories page, press Refresh, t
 repositories named in `FACTORY_RELEASE_CHECK_REPOSITORIES` (the App reaches it, but a labelled issue becomes a task
 only in an enabled repository). To check, open an issue there with the `factory` label: a task for it appears on
 staging's panel. With a free sandbox and no earlier work, confirm the task leaves intake and reaches the sandbox
-stage in Cockpit. If the queue stays idle, check `journalctl --user -u aifactory-staging.service` for startup
+stage in Cockpit. If the queue stays idle, check `journalctl --user -u loopfactory-staging.service` for startup
 errors and the panel for a stopped line, a coordinator hold or a sandbox provider pause before restarting
 anything. Setup counts the enabled repositories but does not name them, so check the test repository on the
 Repositories page itself.
@@ -226,7 +226,7 @@ changes until you press "Use this".
 
 ## Running it for real
 
-The production systemd user units in `ops/systemd/` include `aifactory.service`, one `aifactory-worker@<n>` per run at once,
+The production systemd user units in `ops/systemd/` include `loopfactory.service`, one `loopfactory-worker@<n>` per run at once,
 a Cloudflare Tunnel and a daily backup (`pnpm backup`). Fill in `@ROOT@`, `@HOME@`, `@NODE_BIN@` and
 `@CLOUDFLARED@`, copy them to `~/.config/systemd/user` and enable them. A first install runs `pnpm db:migrate`
 before it starts them, since no process migrates on start (`pnpm db:check`). `pnpm deploy:local` installs,
@@ -247,7 +247,7 @@ FACTORY_LIVE=1 pnpm test:e2e -t "real agent"   # with the real Claude Code; cost
 pnpm db:generate        # drizzle-kit: generates migrations from the schema
 pnpm db:migrate
 pnpm github-app:setup   # register the factory's GitHub App through GitHub's manifest flow
-pnpm backup             # dump the database into ~/backups/aifactory; pnpm backup:check restores the newest one
+pnpm backup             # dump the database into ~/backups/loopfactory; pnpm backup:check restores the newest one
 pnpm e2b:template       # build the E2B sandbox template from ops/sandbox/Dockerfile (--browser for the browser one)
 ```
 

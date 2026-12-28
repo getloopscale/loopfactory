@@ -19,7 +19,7 @@ export const PENDING_LIMIT_MS = 3 * 60 * 60_000
 /** The directory of the plans and results, outside the checkout a deploy moves. */
 export const stateDir = (env: NodeJS.ProcessEnv) =>
   env.FACTORY_SELF_DEPLOY_DIR?.trim() ||
-  join(homedir(), '.local', 'state', 'aifactory', 'self-deploy')
+  join(homedir(), '.local', 'state', 'loopfactory', 'self-deploy')
 
 export const planPath = (dir: string, attemptId: number) => join(dir, `attempt-${attemptId}.json`)
 export const resultPath = (dir: string, attemptId: number) =>

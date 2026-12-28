@@ -1,3 +1,5 @@
+import { NativeSelect } from 'loopzero-ui/native-select'
+import { Button, Input } from '@getloopscale/ui'
 import { useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { MetaLine } from 'loopzero-ui/meta-line'
@@ -66,7 +68,6 @@ export default function HistoryPage() {
   }
 
   const off = (report && !report.enabled) || status.data?.enabled === false
-  const field = 'rounded-md border border-border bg-background px-2 py-1 text-sm'
   return (
     <Workbench
       header={
@@ -79,34 +80,29 @@ export default function HistoryPage() {
           ) : (
             <form onSubmit={submit} className="mb-4 space-y-2">
               <div className="flex gap-2">
-                <input
+                <Input
                   aria-label={t.history.search}
                   placeholder={t.history.placeholder}
                   value={form.q}
                   maxLength={200}
                   onChange={(e) => setForm({ ...form, q: e.target.value })}
-                  className={`${field} flex-1`}
+                  className="flex-1"
                 />
-                <button
-                  type="submit"
-                  className="rounded-md bg-primary px-3 py-1 text-sm text-primary-foreground"
-                >
-                  {t.history.submit}
-                </button>
+                <Button type="submit">{t.history.submit}</Button>
               </div>
               <div className="flex flex-wrap gap-2 text-sm">
-                <input
+                <Input
                   aria-label={t.history.repository}
                   placeholder={t.history.anyRepository}
                   value={form.repository}
                   onChange={(e) => setForm({ ...form, repository: e.target.value })}
-                  className={field}
+                  className="w-auto"
                 />
-                <select
+                <NativeSelect
                   aria-label={t.history.role}
                   value={form.role}
                   onChange={(e) => setForm({ ...form, role: e.target.value })}
-                  className={field}
+                  className="w-auto"
                 >
                   <option value="">{t.history.anyRole}</option>
                   {HISTORY_ROLES.map((role) => (
@@ -114,20 +110,20 @@ export default function HistoryPage() {
                       {role}
                     </option>
                   ))}
-                </select>
-                <input
+                </NativeSelect>
+                <Input
                   type="date"
                   aria-label={t.history.from}
                   value={form.from}
                   onChange={(e) => setForm({ ...form, from: e.target.value })}
-                  className={field}
+                  className="w-auto"
                 />
-                <input
+                <Input
                   type="date"
                   aria-label={t.history.to}
                   value={form.to}
                   onChange={(e) => setForm({ ...form, to: e.target.value })}
-                  className={field}
+                  className="w-auto"
                 />
               </div>
               {short ? <p className="text-sm text-destructive">{t.history.tooShort}</p> : null}

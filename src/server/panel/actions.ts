@@ -2,8 +2,10 @@ import { issueRef } from '../factory/item-ref'
 import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
+import type { ChangePlan } from '../factory/change-plan'
 import {
   agentMessage,
+  changePlan,
   decision,
   finding,
   question,
@@ -28,6 +30,10 @@ import { fileOnce } from '../coordinator/file-once'
 import { clearFinding } from '../factory/findings'
 import { acceptHandoffMerge, deliveredAsPullRequest } from '../factory/await-ci'
 import type { IssuesApi } from '../github/issues-api'
+import { writeMerge, type MergeDetail, type MergeJobInput } from '../factory/merge-task'
+import { heldFor } from '../factory/run'
+import { itemIdentifier, squashTitle } from '../factory/run-support'
+import { heldForEvaluation, heldForReview } from '../evals/cases'
 import {
   outcome,
   stagesWhere,
@@ -88,6 +94,8 @@ export type ActionDeps = {
       ) => Promise<void>,
       /** Removes the run queued under `key` if no worker has taken it; answers whether it did. */
       dequeueRun?: (key: string) => Promise<boolean>,
+      /** Queues `merge-task` for approved work in this transaction (the approval of a handed-over commit, #1685). */
+      enqueueMerge?: (input: MergeJobInput, key: string) => Promise<void>,
     ) => Promise<T>,
   ) => Promise<T>
 }
@@ -119,6 +127,8 @@ async function requeue(
    * once the conditional update moved the task, and before its run is queued, so a refusal leaves it undone.
    */
   afterClaim?: () => Promise<void>,
+  /** The acceptance ids the owner waived in this send-back, already checked against the task's plan (#1684). */
+  waive?: string[],
 ): Promise<number | null> {
   return deps.inTransaction(async (tx, enqueueRun) => {
     // What a person's send-back clears is kept on its intake, so withdrawing it can give it back. It is read
@@ -217,6 +227,7 @@ async function requeue(
         ...(kind === 'request_changes'
           ? { decisionId: made.id, restore: { ...before, autoMerge: stopped } }
           : {}),
+        ...(waive && waive.length > 0 ? { waive } : {}),
       },
     })
     if (conversation) {
@@ -427,18 +438,140 @@ function mustAllow(row: Facts, event: TransitionEvent, only?: Action) {
 
 /**
  * Approves the commit the pull request is at. The approval names that commit: if the branch moves
- * (a rework, a new push), it no longer covers it. Merging is a later step and reads this.
+ * (a rework, a new push), it no longer covers it. `seen` is the commit the person approved: a head that moved
+ * since is refused, naming both. A handed-over commit is taken to the integration branch in the same transaction
+ * (#1685): the task enters `merge` pinned to it and `merge-task` is queued, as a run's approval does
+ * (`Run.approved`). Work the factory never integrates on its own stays with the person (#1482).
  */
-export async function approve(deps: ActionDeps, taskId: number) {
+export async function approve(deps: ActionDeps, taskId: number, seen?: string) {
   const row = await load(deps.db, taskId)
   mustAllow(row, 'approve')
   // Only a task with a commit is approved.
   const sha = row.headSha!
-  const [made] = await deps.db
-    .insert(decision)
-    .values({ taskId, kind: 'approve', sha, note: '' })
-    .returning({ id: decision.id })
-  return { decisionId: made.id, sha }
+  refuseMovedHead(seen, sha)
+  if (row.stage !== 'handoff') {
+    const [made] = await deps.db
+      .insert(decision)
+      .values({ taskId, kind: 'approve', sha, note: '' })
+      .returning({ id: decision.id })
+    return { decisionId: made.id, sha }
+  }
+  await refuseHeldWork(deps, row, sha)
+  return deps.inTransaction(async (tx, _enqueueRun, _dequeueRun, enqueueMerge) => {
+    if (!enqueueMerge)
+      throw new Error('approving a handed-over commit needs a way to queue its merge')
+    // Under the task's lock: a send-back, a cancel or a second approval meanwhile is seen here.
+    const [locked] = await tx.select().from(task).where(eq(task.id, taskId)).for('update')
+    if (!locked) throw new ActionRefused(`task ${taskId} does not exist`)
+    mustAllow(locked, 'approve')
+    if (locked.stage !== 'handoff') throw new ActionRefused('this task is no longer handed over')
+    refuseMovedHead(sha, locked.headSha!)
+    const handoff = await latestHandoff(tx, taskId)
+    if (handoff.sha !== undefined && handoff.sha !== sha) {
+      throw new ActionRefused(
+        `the commit handed over was ${handoff.sha}, but the task's head is ${sha}: send it back or approve it again once it is handed over`,
+      )
+    }
+    if (handoff.cause === 'agent_configuration') throw new ActionRefused(HELD_WORK)
+    const [made] = await tx
+      .insert(decision)
+      .values({ taskId, kind: 'approve', sha, note: '' })
+      .returning({ id: decision.id })
+    await writeMerge(tx, enqueueMerge, taskId, handoffMergeDetail(locked, handoff, sha))
+    return { decisionId: made.id, sha }
+  })
+}
+
+const HELD_WORK =
+  'this work changes what the factory never integrates on its own (the agent configuration or the quality gates): merge the pull request yourself, and the factory takes it to the release'
+
+/** Refuses an approval of `seen` when the task's head is `head` now. */
+function refuseMovedHead(seen: string | undefined, head: string) {
+  if (seen !== undefined && seen !== head) {
+    throw new ActionRefused(
+      `the task's head moved from ${seen}, the commit you saw, to ${head}: read it again before approving`,
+    )
+  }
+}
+
+/** What the latest `handoff` of the task recorded, as far as an approval reads it. */
+type Handoff = {
+  sha?: string
+  branch?: string
+  cause?: string
+  reason?: string
+  attempts?: number
+  costUsd?: number
+  change?: MergeDetail['change']
+  risk?: MergeDetail['risk']
+}
+
+async function latestHandoff(db: Database, taskId: number): Promise<Handoff> {
+  const [event] = await db
+    .select({ detail: stageEvent.detail })
+    .from(stageEvent)
+    .where(and(eq(stageEvent.taskId, taskId), eq(stageEvent.stage, 'handoff')))
+    .orderBy(desc(stageEvent.id))
+    .limit(1)
+  return (event?.detail ?? {}) as Handoff
+}
+
+/**
+ * The hold of a run's approval (`heldFor`, #139) over what the handed-over commit changes against the integration
+ * branch: whatever the cause of the handoff, agent configuration or a quality gate is not integrated by an approval.
+ * A change GitHub does not list refuses too, rather than integrating what nobody checked.
+ */
+async function refuseHeldWork(deps: ActionDeps, row: typeof task.$inferSelect, sha: string) {
+  const [config] = await deps.db
+    .select({ baseBranch: repository.baseBranch })
+    .from(repository)
+    .where(eq(repository.fullName, row.repository))
+  const base = integrationBranch(config ?? {})
+  let paths: string[]
+  try {
+    const { token } = await deps.github.installationToken(row.repository)
+    const changed = await deps.api.changedFiles(row.repository, token, base, sha)
+    paths = changed.flatMap((f) => (f.previousPath ? [f.path, f.previousPath] : [f.path]))
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error)
+    throw new ActionRefused(
+      `GitHub did not list what ${sha} changes against ${base}, so it is not approved: ${why}. Try again in a moment.`,
+    )
+  }
+  const held = heldFor(
+    heldForEvaluation(row.repository, paths),
+    heldForReview(row.repository, paths),
+  )
+  if (held) throw new ActionRefused(HELD_WORK)
+}
+
+/**
+ * What an approved handed-over commit enters `merge` with. The handoff kept the branch, the cost and the size of
+ * the change; the title is the one a run gives the squash commit. The pull request is the draft the handoff left,
+ * which `merge-task` finds open and marks ready, so its body stays as the run wrote it.
+ */
+function handoffMergeDetail(
+  row: typeof task.$inferSelect,
+  handoff: Handoff,
+  sha: string,
+): MergeDetail {
+  const summary = `Approved by the owner at ${sha} after it was handed over${
+    handoff.reason ? `: ${handoff.reason}` : ''
+  }`
+  return {
+    branch: handoff.branch ?? `factory/${row.issueNumber}`,
+    sha,
+    attempts: handoff.attempts ?? 0,
+    costUsd: handoff.costUsd ?? row.costUsd,
+    agentSummary: summary,
+    reviewer: 'owner',
+    approvedBy: 'owner',
+    title: squashTitle(row.issueTitle, row.issueNumber, itemIdentifier(row)),
+    issueTitle: row.issueTitle,
+    pullRequestBody: summary,
+    ...(handoff.change ? { change: handoff.change } : {}),
+    ...(handoff.risk ? { risk: handoff.risk } : {}),
+  }
 }
 
 /** Answer the exact question the owner saw, keeping the builder's checkout and remaining rework budget. */
@@ -490,11 +623,13 @@ export async function requestChanges(
   deps: Pick<ActionDeps, 'db' | 'inTransaction'> & Partial<ActionDeps>,
   taskId: number,
   note: string,
+  waive: string[] = [],
 ) {
   const text = note.trim()
   if (text === '') throw new ActionRefused('say what should change')
   const row = await load(deps.db, taskId)
   mustAllow(row, 'request_changes')
+  const waived = await planIds(deps.db, taskId, waive)
   await refuseWhileInMergeQueue(deps, row)
   const decisionId = await requeue(
     deps,
@@ -503,8 +638,36 @@ export async function requestChanges(
     'request_changes',
     text.slice(0, NOTE_MAX),
     row.headSha,
+    undefined,
+    false,
+    undefined,
+    undefined,
+    waived,
   )
   return { decisionId }
+}
+
+/**
+ * The acceptance ids a send-back waives (#1684), once each, every one an id of the task's latest plan: a waiver of
+ * an id the plan does not have is refused with the id, since the review would hold nothing different.
+ */
+async function planIds(db: Database, taskId: number, waive: string[]): Promise<string[]> {
+  const ids = [...new Set(waive.map((id) => id.trim()).filter((id) => id !== ''))]
+  if (ids.length === 0) return []
+  const [latest] = await db
+    .select({ plan: changePlan.plan })
+    .from(changePlan)
+    .where(eq(changePlan.taskId, taskId))
+    .orderBy(desc(changePlan.id))
+    .limit(1)
+  const known = new Set(
+    ((latest?.plan as ChangePlan | undefined)?.acceptance ?? []).map((a) => a.id),
+  )
+  const unknown = ids.filter((id) => !known.has(id))
+  if (unknown.length > 0) {
+    throw new ActionRefused(`the task's plan has no acceptance ${unknown.join(', ')} to waive`)
+  }
+  return ids
 }
 
 /**
