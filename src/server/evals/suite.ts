@@ -14,6 +14,7 @@ import {
   type CaseResult,
   type MeasuredCase,
 } from './compare'
+import { pairedRefusal, type LooptraceRecord } from './looptrace-experiment'
 
 /**
  * What a second of an E2B sandbox of the factory's size costs: 4 vCPUs at US$ 0.000014 and 8 GiB at
@@ -378,6 +379,8 @@ export type DeployCheck = {
   costNotes: string[]
   /** The held-out cases, apart from the quick ones, when the run drew any (#1658). */
   heldOut?: HeldOutComparison
+  /** The check's paired experiment in LoopTrace, or why LoopTrace was not reached (#1668). */
+  looptrace?: LooptraceRecord
 }
 
 /** The held-out cases a run drew and what they came to; never part of the quick set's results. */
@@ -399,6 +402,11 @@ export async function checkBeforeDeploy(input: {
   runQuick: () => Promise<CaseResult[] | QuickRun>
   /** The quick set's ids. Given, each must have passed in the baseline, and one that fails now fails the gate. */
   quickIds: string[]
+  /**
+   * Records the run as a paired experiment in LoopTrace and answers its verdict (`pairedExperiment`). Only an
+   * `inferior` verdict adds a refusal; LoopTrace not reached adds none (#1668).
+   */
+  paired?: (run: QuickRun) => Promise<LooptraceRecord>
 }): Promise<DeployCheck> {
   const changed = [
     ...(input.candidate ? ['repository instructions'] : []),
@@ -407,7 +415,8 @@ export async function checkBeforeDeploy(input: {
   ]
   if (changed.length === 0) return { ran: false, ok: true, reasons: [], changed, costNotes: [] }
   const ran = await input.runQuick()
-  const { results, skipped, heldOut }: QuickRun = Array.isArray(ran) ? { results: ran, skipped: [] } : ran
+  const quick: QuickRun = Array.isArray(ran) ? { results: ran, skipped: [] } : ran
+  const { results, skipped, heldOut } = quick
   const missing = input.candidate
     ? input.quickIds.filter((id) => !results.some((result) => result.id === id))
     : []
@@ -442,6 +451,9 @@ export async function checkBeforeDeploy(input: {
       : []),
     ...compared.reasons,
   ]
+  const looptrace = input.paired ? await pairedOrUnreached(input.paired, quick) : undefined
+  const inferior = pairedRefusal(looptrace)
+  if (inferior) reasons.push(inferior)
   return {
     ran: true,
     ok: reasons.length === 0,
@@ -449,6 +461,19 @@ export async function checkBeforeDeploy(input: {
     changed,
     costNotes: compared.costNotes,
     ...(compared.heldOut ? { heldOut: compared.heldOut } : {}),
+    ...(looptrace ? { looptrace } : {}),
+  }
+}
+
+/** The paired experiment, or `unreached` with the reason when the call itself threw: it never fails the gate. */
+async function pairedOrUnreached(
+  paired: (run: QuickRun) => Promise<LooptraceRecord>,
+  run: QuickRun,
+): Promise<LooptraceRecord> {
+  try {
+    return await paired(run)
+  } catch (error) {
+    return { status: 'unreached', reason: error instanceof Error ? error.message : String(error) }
   }
 }
 
@@ -571,6 +596,7 @@ export async function checkWithRecord(
         ),
       },
       ...(heldOut ? { heldOut: { seed: heldOut.seed, ids: heldOut.ids } } : {}),
+      ...(checked.looptrace ? { looptrace: checked.looptrace } : {}),
     })
   } catch (error) {
     return { ...checked, recorded: false, notRecorded: `the record could not be written: ${String(error)}` }

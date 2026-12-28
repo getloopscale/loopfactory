@@ -731,7 +731,17 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DatasetItemCreateBody"
+              }
+            }
+          }
+        }
       }
     },
     "/v1/datasets/{datasetId}/items/{traceId}": {
@@ -807,6 +817,509 @@
             }
           }
         ]
+      }
+    },
+    "/v1/experiment-runs": {
+      "get": {
+        "summary": "GET /v1/experiment-runs",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentRunsListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failure — see details[]",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope not permitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "POST /v1/experiment-runs",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentRun"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failure — see details[]",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope not permitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExperimentRunCreateBody"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/experiment-runs/compare": {
+      "get": {
+        "summary": "GET /v1/experiment-runs/compare",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentCompareResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failure — see details[]",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope not permitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/experiment-runs/paired-comparison": {
+      "get": {
+        "summary": "GET /v1/experiment-runs/paired-comparison",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentPairedComparisonResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failure — see details[]",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope not permitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "baseline",
+            "in": "query",
+            "required": true,
+            "description": "The baseline run id.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "candidate",
+            "in": "query",
+            "required": true,
+            "description": "The candidate run id.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "passRateMargin",
+            "in": "query",
+            "required": false,
+            "description": "Non-inferiority margin for the pass rate, as a proportion (0.1 is 10 points).",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "scoreMargin",
+            "in": "query",
+            "required": false,
+            "description": "Non-inferiority margin for the mean score.",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "costMargin",
+            "in": "query",
+            "required": false,
+            "description": "Non-inferiority margin for the mean cost per item, in USD (higher cost is worse).",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "latencyMargin",
+            "in": "query",
+            "required": false,
+            "description": "Non-inferiority margin for the mean latency per item, in ms (higher latency is worse).",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/experiment-runs/{runId}": {
+      "get": {
+        "summary": "GET /v1/experiment-runs/:runId",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentRun"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failure — see details[]",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope not permitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/experiment-runs/{runId}/finish": {
+      "post": {
+        "summary": "POST /v1/experiment-runs/:runId/finish",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentRun"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failure — see details[]",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope not permitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/experiment-runs/{runId}/items": {
+      "post": {
+        "summary": "POST /v1/experiment-runs/:runId/items",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentRunItemsAcceptedResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failure — see details[]",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope not permitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExternalItemResultsBody"
+              }
+            }
+          }
+        }
       }
     },
     "/v1/health": {
@@ -2631,6 +3144,18 @@
           "costUsd": {
             "type": "number"
           },
+          "costSource": {
+            "type": "string",
+            "enum": [
+              "reported",
+              "estimated",
+              "mixed"
+            ]
+          },
+          "reportedCostUsd": {
+            "type": "number",
+            "minimum": 0
+          },
           "events": {
             "type": "array",
             "items": {
@@ -2760,6 +3285,14 @@
                 },
                 "costUsd": {
                   "type": "number"
+                },
+                "costSource": {
+                  "type": "string",
+                  "enum": [
+                    "reported",
+                    "estimated",
+                    "mixed"
+                  ]
                 },
                 "rootOperationName": {
                   "type": "string"
@@ -3220,6 +3753,11 @@
           "createdAt": {
             "type": "string"
           },
+          "version": {
+            "type": "integer",
+            "minimum": 0,
+            "exclusiveMinimum": true
+          },
           "itemCount": {
             "type": "integer",
             "minimum": 0
@@ -3229,6 +3767,7 @@
           "id",
           "name",
           "createdAt",
+          "version",
           "itemCount"
         ],
         "additionalProperties": false
@@ -3250,6 +3789,11 @@
                 "createdAt": {
                   "type": "string"
                 },
+                "version": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "exclusiveMinimum": true
+                },
                 "itemCount": {
                   "type": "integer",
                   "minimum": 0
@@ -3259,6 +3803,7 @@
                 "id",
                 "name",
                 "createdAt",
+                "version",
                 "itemCount"
               ],
               "additionalProperties": false
@@ -3282,6 +3827,11 @@
           "createdAt": {
             "type": "string"
           },
+          "version": {
+            "type": "integer",
+            "minimum": 0,
+            "exclusiveMinimum": true
+          },
           "items": {
             "type": "array",
             "items": {
@@ -3296,12 +3846,25 @@
                 "outputSnapshot": {
                   "type": "string"
                 },
+                "split": {
+                  "type": "string"
+                },
+                "expected": {
+                  "nullable": true
+                },
+                "metadata": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "nullable": true
+                  }
+                },
                 "createdAt": {
                   "type": "string"
                 }
               },
               "required": [
                 "traceId",
+                "split",
                 "createdAt"
               ],
               "additionalProperties": false
@@ -3312,6 +3875,7 @@
           "id",
           "name",
           "createdAt",
+          "version",
           "items"
         ],
         "additionalProperties": false
@@ -3768,6 +4332,14 @@
                 },
                 "costUsd": {
                   "type": "number"
+                },
+                "costSource": {
+                  "type": "string",
+                  "enum": [
+                    "reported",
+                    "estimated",
+                    "mixed"
+                  ]
                 },
                 "rootOperationName": {
                   "type": "string"
@@ -4276,6 +4848,23 @@
           },
           "enabled": {
             "type": "boolean"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "info",
+              "warning",
+              "critical"
+            ]
+          },
+          "windowSize": {
+            "type": "integer"
+          },
+          "rateThreshold": {
+            "type": "number"
+          },
+          "webhookUrl": {
+            "type": "string"
           }
         },
         "required": [
@@ -4283,7 +4872,129 @@
           "createdAt",
           "evaluatorId",
           "operator",
-          "enabled"
+          "enabled",
+          "severity"
+        ],
+        "additionalProperties": false
+      },
+      "CreatedMonitorRecord": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "evaluatorId": {
+            "type": "string"
+          },
+          "operator": {
+            "type": "string",
+            "enum": [
+              "lt",
+              "lte",
+              "gt",
+              "gte",
+              "eq",
+              "label_eq"
+            ]
+          },
+          "threshold": {
+            "type": "number"
+          },
+          "labelValue": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "info",
+              "warning",
+              "critical"
+            ]
+          },
+          "windowSize": {
+            "type": "integer"
+          },
+          "rateThreshold": {
+            "type": "number"
+          },
+          "webhookUrl": {
+            "type": "string"
+          },
+          "webhookSecret": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "createdAt",
+          "evaluatorId",
+          "operator",
+          "enabled",
+          "severity"
+        ],
+        "additionalProperties": false
+      },
+      "MonitorDeliveriesResponse": {
+        "type": "object",
+        "properties": {
+          "deliveries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "eventType": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "delivering",
+                    "delivered",
+                    "failed"
+                  ]
+                },
+                "attempts": {
+                  "type": "integer"
+                },
+                "lastResponseStatus": {
+                  "type": "integer"
+                },
+                "lastError": {
+                  "type": "string"
+                },
+                "nextAttemptAt": {
+                  "type": "string"
+                },
+                "createdAt": {
+                  "type": "string"
+                },
+                "completedAt": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "eventType",
+                "status",
+                "attempts",
+                "createdAt"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "deliveries"
         ],
         "additionalProperties": false
       },
@@ -4323,6 +5034,23 @@
                 },
                 "enabled": {
                   "type": "boolean"
+                },
+                "severity": {
+                  "type": "string",
+                  "enum": [
+                    "info",
+                    "warning",
+                    "critical"
+                  ]
+                },
+                "windowSize": {
+                  "type": "integer"
+                },
+                "rateThreshold": {
+                  "type": "number"
+                },
+                "webhookUrl": {
+                  "type": "string"
                 }
               },
               "required": [
@@ -4330,7 +5058,8 @@
                 "createdAt",
                 "evaluatorId",
                 "operator",
-                "enabled"
+                "enabled",
+                "severity"
               ],
               "additionalProperties": false
             }
@@ -4368,6 +5097,23 @@
                 },
                 "enabled": {
                   "type": "boolean"
+                },
+                "severity": {
+                  "type": "string",
+                  "enum": [
+                    "info",
+                    "warning",
+                    "critical"
+                  ]
+                },
+                "windowSize": {
+                  "type": "integer"
+                },
+                "rateThreshold": {
+                  "type": "number"
+                },
+                "webhookUrl": {
+                  "type": "string"
                 }
               },
               "required": [
@@ -4375,7 +5121,8 @@
                 "createdAt",
                 "evaluatorId",
                 "operator",
-                "enabled"
+                "enabled",
+                "severity"
               ],
               "additionalProperties": false
             }
@@ -4447,9 +5194,19 @@
           "name": {
             "type": "string"
           },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "provider",
+              "external"
+            ]
+          },
           "variant": {
             "type": "object",
             "properties": {
+              "name": {
+                "type": "string"
+              },
               "model": {
                 "type": "string"
               },
@@ -4459,9 +5216,40 @@
             },
             "additionalProperties": false
           },
+          "datasetVersion": {
+            "type": "integer",
+            "minimum": 0,
+            "exclusiveMinimum": true
+          },
+          "heldOut": {
+            "type": "object",
+            "properties": {
+              "seed": {
+                "type": "string"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0,
+                "exclusiveMinimum": true
+              },
+              "itemTraceIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "seed",
+              "count",
+              "itemTraceIds"
+            ],
+            "additionalProperties": false
+          },
           "status": {
             "type": "string",
             "enum": [
+              "running",
               "completed",
               "partial",
               "failed"
@@ -4486,6 +5274,9 @@
             "type": "string"
           },
           "createdAt": {
+            "type": "string"
+          },
+          "finishedAt": {
             "type": "string"
           },
           "items": {
@@ -4546,6 +5337,12 @@
                 },
                 "error": {
                   "type": "string"
+                },
+                "passed": {
+                  "type": "boolean"
+                },
+                "score": {
+                  "type": "number"
                 }
               },
               "required": [
@@ -4565,6 +5362,7 @@
           "id",
           "datasetId",
           "name",
+          "mode",
           "variant",
           "status",
           "truncated",
@@ -4593,9 +5391,19 @@
                 "name": {
                   "type": "string"
                 },
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "provider",
+                    "external"
+                  ]
+                },
                 "variant": {
                   "type": "object",
                   "properties": {
+                    "name": {
+                      "type": "string"
+                    },
                     "model": {
                       "type": "string"
                     },
@@ -4605,9 +5413,40 @@
                   },
                   "additionalProperties": false
                 },
+                "datasetVersion": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "exclusiveMinimum": true
+                },
+                "heldOut": {
+                  "type": "object",
+                  "properties": {
+                    "seed": {
+                      "type": "string"
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "exclusiveMinimum": true
+                    },
+                    "itemTraceIds": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "seed",
+                    "count",
+                    "itemTraceIds"
+                  ],
+                  "additionalProperties": false
+                },
                 "status": {
                   "type": "string",
                   "enum": [
+                    "running",
                     "completed",
                     "partial",
                     "failed"
@@ -4632,6 +5471,9 @@
                   "type": "string"
                 },
                 "createdAt": {
+                  "type": "string"
+                },
+                "finishedAt": {
                   "type": "string"
                 },
                 "items": {
@@ -4692,6 +5534,12 @@
                       },
                       "error": {
                         "type": "string"
+                      },
+                      "passed": {
+                        "type": "boolean"
+                      },
+                      "score": {
+                        "type": "number"
                       }
                     },
                     "required": [
@@ -4711,6 +5559,7 @@
                 "id",
                 "datasetId",
                 "name",
+                "mode",
                 "variant",
                 "status",
                 "truncated",
@@ -4746,9 +5595,19 @@
                 "name": {
                   "type": "string"
                 },
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "provider",
+                    "external"
+                  ]
+                },
                 "variant": {
                   "type": "object",
                   "properties": {
+                    "name": {
+                      "type": "string"
+                    },
                     "model": {
                       "type": "string"
                     },
@@ -4758,9 +5617,40 @@
                   },
                   "additionalProperties": false
                 },
+                "datasetVersion": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "exclusiveMinimum": true
+                },
+                "heldOut": {
+                  "type": "object",
+                  "properties": {
+                    "seed": {
+                      "type": "string"
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "exclusiveMinimum": true
+                    },
+                    "itemTraceIds": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "seed",
+                    "count",
+                    "itemTraceIds"
+                  ],
+                  "additionalProperties": false
+                },
                 "status": {
                   "type": "string",
                   "enum": [
+                    "running",
                     "completed",
                     "partial",
                     "failed"
@@ -4785,6 +5675,9 @@
                   "type": "string"
                 },
                 "createdAt": {
+                  "type": "string"
+                },
+                "finishedAt": {
                   "type": "string"
                 },
                 "items": {
@@ -4845,6 +5738,12 @@
                       },
                       "error": {
                         "type": "string"
+                      },
+                      "passed": {
+                        "type": "boolean"
+                      },
+                      "score": {
+                        "type": "number"
                       }
                     },
                     "required": [
@@ -4864,6 +5763,7 @@
                 "id",
                 "datasetId",
                 "name",
+                "mode",
                 "variant",
                 "status",
                 "truncated",
@@ -4912,6 +5812,825 @@
           "runs",
           "deltas"
         ],
+        "additionalProperties": false
+      },
+      "ExperimentRunItemsAcceptedResponse": {
+        "type": "object",
+        "properties": {
+          "accepted": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "run": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "datasetId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "provider",
+                  "external"
+                ]
+              },
+              "variant": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "promptOverride": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "datasetVersion": {
+                "type": "integer",
+                "minimum": 0,
+                "exclusiveMinimum": true
+              },
+              "heldOut": {
+                "type": "object",
+                "properties": {
+                  "seed": {
+                    "type": "string"
+                  },
+                  "count": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "exclusiveMinimum": true
+                  },
+                  "itemTraceIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "seed",
+                  "count",
+                  "itemTraceIds"
+                ],
+                "additionalProperties": false
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "running",
+                  "completed",
+                  "partial",
+                  "failed"
+                ]
+              },
+              "truncated": {
+                "type": "boolean"
+              },
+              "itemCount": {
+                "type": "number"
+              },
+              "passCount": {
+                "type": "number"
+              },
+              "avgScore": {
+                "type": "number"
+              },
+              "totalCostUsd": {
+                "type": "number"
+              },
+              "createdBy": {
+                "type": "string"
+              },
+              "createdAt": {
+                "type": "string"
+              },
+              "finishedAt": {
+                "type": "string"
+              },
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "datasetItemTraceId": {
+                      "type": "string"
+                    },
+                    "inputSnapshot": {
+                      "type": "string"
+                    },
+                    "output": {
+                      "type": "string"
+                    },
+                    "promptTokens": {
+                      "type": "number"
+                    },
+                    "completionTokens": {
+                      "type": "number"
+                    },
+                    "totalTokens": {
+                      "type": "number"
+                    },
+                    "costUsd": {
+                      "type": "number"
+                    },
+                    "latencyMs": {
+                      "type": "number"
+                    },
+                    "model": {
+                      "type": "string"
+                    },
+                    "scores": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "score": {
+                            "type": "number"
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "explanation": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "passed": {
+                      "type": "boolean"
+                    },
+                    "score": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "datasetItemTraceId",
+                    "promptTokens",
+                    "completionTokens",
+                    "totalTokens",
+                    "latencyMs",
+                    "model",
+                    "scores"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "id",
+              "datasetId",
+              "name",
+              "mode",
+              "variant",
+              "status",
+              "truncated",
+              "itemCount",
+              "passCount",
+              "totalCostUsd",
+              "createdBy",
+              "createdAt"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "accepted",
+          "run"
+        ],
+        "additionalProperties": false
+      },
+      "ExperimentPairedComparisonResponse": {
+        "type": "object",
+        "properties": {
+          "n": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "discordantPairs": {
+            "type": "object",
+            "properties": {
+              "total": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "baselinePassedOnly": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "candidatePassedOnly": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "total",
+              "baselinePassedOnly",
+              "candidatePassedOnly"
+            ],
+            "additionalProperties": false
+          },
+          "missingInBaseline": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "missingInCandidate": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "confidenceLevel": {
+            "type": "number"
+          },
+          "power": {
+            "type": "number"
+          },
+          "alpha": {
+            "type": "number"
+          },
+          "metrics": {
+            "type": "object",
+            "properties": {
+              "passRate": {
+                "type": "object",
+                "properties": {
+                  "direction": {
+                    "type": "string",
+                    "enum": [
+                      "higher_is_better",
+                      "lower_is_better"
+                    ]
+                  },
+                  "method": {
+                    "type": "string",
+                    "enum": [
+                      "wald",
+                      "agresti_min_wald"
+                    ]
+                  },
+                  "n": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "baselineMean": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "candidateMean": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "difference": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "standardError": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "ci95": {
+                    "type": "object",
+                    "nullable": true,
+                    "properties": {
+                      "lower": {
+                        "type": "number"
+                      },
+                      "upper": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "lower",
+                      "upper"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "minimumDetectableEffect": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "margin": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "verdict": {
+                    "type": "string",
+                    "nullable": true,
+                    "enum": [
+                      "non_inferior",
+                      "inferior",
+                      "inconclusive"
+                    ]
+                  }
+                },
+                "required": [
+                  "direction",
+                  "method",
+                  "n",
+                  "baselineMean",
+                  "candidateMean",
+                  "difference",
+                  "standardError",
+                  "ci95",
+                  "minimumDetectableEffect",
+                  "margin",
+                  "verdict"
+                ],
+                "additionalProperties": false
+              },
+              "score": {
+                "type": "object",
+                "properties": {
+                  "direction": {
+                    "type": "string",
+                    "enum": [
+                      "higher_is_better",
+                      "lower_is_better"
+                    ]
+                  },
+                  "method": {
+                    "type": "string",
+                    "enum": [
+                      "wald",
+                      "agresti_min_wald"
+                    ]
+                  },
+                  "n": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "baselineMean": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "candidateMean": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "difference": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "standardError": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "ci95": {
+                    "type": "object",
+                    "nullable": true,
+                    "properties": {
+                      "lower": {
+                        "type": "number"
+                      },
+                      "upper": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "lower",
+                      "upper"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "minimumDetectableEffect": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "margin": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "verdict": {
+                    "type": "string",
+                    "nullable": true,
+                    "enum": [
+                      "non_inferior",
+                      "inferior",
+                      "inconclusive"
+                    ]
+                  }
+                },
+                "required": [
+                  "direction",
+                  "method",
+                  "n",
+                  "baselineMean",
+                  "candidateMean",
+                  "difference",
+                  "standardError",
+                  "ci95",
+                  "minimumDetectableEffect",
+                  "margin",
+                  "verdict"
+                ],
+                "additionalProperties": false
+              },
+              "costUsd": {
+                "type": "object",
+                "properties": {
+                  "direction": {
+                    "type": "string",
+                    "enum": [
+                      "higher_is_better",
+                      "lower_is_better"
+                    ]
+                  },
+                  "method": {
+                    "type": "string",
+                    "enum": [
+                      "wald",
+                      "agresti_min_wald"
+                    ]
+                  },
+                  "n": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "baselineMean": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "candidateMean": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "difference": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "standardError": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "ci95": {
+                    "type": "object",
+                    "nullable": true,
+                    "properties": {
+                      "lower": {
+                        "type": "number"
+                      },
+                      "upper": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "lower",
+                      "upper"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "minimumDetectableEffect": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "margin": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "verdict": {
+                    "type": "string",
+                    "nullable": true,
+                    "enum": [
+                      "non_inferior",
+                      "inferior",
+                      "inconclusive"
+                    ]
+                  }
+                },
+                "required": [
+                  "direction",
+                  "method",
+                  "n",
+                  "baselineMean",
+                  "candidateMean",
+                  "difference",
+                  "standardError",
+                  "ci95",
+                  "minimumDetectableEffect",
+                  "margin",
+                  "verdict"
+                ],
+                "additionalProperties": false
+              },
+              "latencyMs": {
+                "type": "object",
+                "properties": {
+                  "direction": {
+                    "type": "string",
+                    "enum": [
+                      "higher_is_better",
+                      "lower_is_better"
+                    ]
+                  },
+                  "method": {
+                    "type": "string",
+                    "enum": [
+                      "wald",
+                      "agresti_min_wald"
+                    ]
+                  },
+                  "n": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "baselineMean": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "candidateMean": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "difference": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "standardError": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "ci95": {
+                    "type": "object",
+                    "nullable": true,
+                    "properties": {
+                      "lower": {
+                        "type": "number"
+                      },
+                      "upper": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "lower",
+                      "upper"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "minimumDetectableEffect": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "margin": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "verdict": {
+                    "type": "string",
+                    "nullable": true,
+                    "enum": [
+                      "non_inferior",
+                      "inferior",
+                      "inconclusive"
+                    ]
+                  }
+                },
+                "required": [
+                  "direction",
+                  "method",
+                  "n",
+                  "baselineMean",
+                  "candidateMean",
+                  "difference",
+                  "standardError",
+                  "ci95",
+                  "minimumDetectableEffect",
+                  "margin",
+                  "verdict"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "passRate",
+              "score",
+              "costUsd",
+              "latencyMs"
+            ],
+            "additionalProperties": false
+          },
+          "baselineRunId": {
+            "type": "string"
+          },
+          "candidateRunId": {
+            "type": "string"
+          },
+          "datasetId": {
+            "type": "string"
+          },
+          "datasetVersion": {
+            "type": "integer",
+            "minimum": 0,
+            "exclusiveMinimum": true
+          }
+        },
+        "required": [
+          "n",
+          "discordantPairs",
+          "missingInBaseline",
+          "missingInCandidate",
+          "confidenceLevel",
+          "power",
+          "alpha",
+          "metrics",
+          "baselineRunId",
+          "candidateRunId",
+          "datasetId",
+          "datasetVersion"
+        ],
+        "additionalProperties": false
+      },
+      "ExperimentRunCreateBody": {
+        "type": "object",
+        "properties": {
+          "datasetId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "provider",
+              "external"
+            ],
+            "description": "Defaults to `provider`."
+          },
+          "variant": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "promptOverride": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "datasetVersion": {
+            "type": "integer",
+            "minimum": 0,
+            "exclusiveMinimum": true
+          },
+          "heldOut": {
+            "type": "object",
+            "properties": {
+              "count": {
+                "type": "integer",
+                "minimum": 0,
+                "exclusiveMinimum": true
+              },
+              "seed": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                ]
+              }
+            },
+            "required": [
+              "count",
+              "seed"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "datasetId"
+        ],
+        "additionalProperties": false
+      },
+      "ExternalItemResultsBody": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "datasetItemTraceId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "passed": {
+                  "type": "boolean"
+                },
+                "score": {
+                  "type": "number"
+                },
+                "costUsd": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "latencyMs": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "output": {
+                  "type": "string",
+                  "maxLength": 262144
+                },
+                "model": {
+                  "type": "string",
+                  "maxLength": 256
+                },
+                "promptTokens": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "completionTokens": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "totalTokens": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "error": {
+                  "type": "string",
+                  "maxLength": 8192
+                }
+              },
+              "required": [
+                "datasetItemTraceId",
+                "passed",
+                "latencyMs"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 500
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "DatasetItemCreateBody": {
+        "type": "object",
+        "properties": {
+          "traceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "input": {
+            "type": "string"
+          },
+          "output": {
+            "type": "string"
+          },
+          "split": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "description": "Defaults to `fixed`; a run draws held-out items from `held_out`."
+          },
+          "expected": {
+            "nullable": true
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": {
+              "nullable": true
+            }
+          }
+        },
         "additionalProperties": false
       },
       "AskCopilotResponse": {
