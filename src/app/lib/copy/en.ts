@@ -885,6 +885,8 @@ export const en = {
     askChanges: 'Ask for changes',
     changesPlaceholder: 'What should change? The agent continues from the branch it pushed.',
     sendBack: 'Send back',
+    waiveAcceptance: (id: string, statement: string) =>
+      `Accept the work without ${id}: ${statement}`,
     sentBack: 'Sent back to the agent.',
     sendBackWaiting: 'A send-back waits for its run to start. Withdraw it to correct the note.',
     withdraw: 'Withdraw send-back',

@@ -1146,6 +1146,8 @@ export const ptBR: Copy = {
     askChanges: 'Pedir mudanças',
     changesPlaceholder: 'O que deve mudar? O agente continua a partir da branch que ele enviou.',
     sendBack: 'Devolver',
+    waiveAcceptance: (id: string, statement: string) =>
+      `Aceitar o trabalho sem ${id}: ${statement}`,
     sentBack: 'Devolvido ao agente.',
     sendBackWaiting: 'Uma devolução espera a execução começar. Retire-a para corrigir a nota.',
     withdraw: 'Retirar devolução',
