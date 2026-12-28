@@ -22,6 +22,12 @@ describe('the scorers', () => {
     expect(scorerOf('charm')).toBeUndefined()
   })
 
+  it('keep verbosity informational: no outcome says it, so it files nothing (#1659)', () => {
+    expect(scorerOf('verbosity')!.calibrated).toBe(false)
+    expect(scorerOf('task_compliance')!.calibrated).toBeUndefined()
+    expect(scorerOf('efficiency')!.calibrated).toBeUndefined()
+  })
+
   it('list a scorer of rework that judges a whole task, uncalibrated so it files nothing (#1236)', () => {
     const rework = scorerOf('rework')!
     expect(SCORER_KEYS).toContain('rework')

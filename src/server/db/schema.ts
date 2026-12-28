@@ -1733,8 +1733,10 @@ export const scorerBackfill = pgTable(
 )
 
 /**
- * A person's label of one pass for one scorer (#1235), from the scorer's own judged labels: the calibration set a
- * judge is compared with. One per pass and scorer; a new label replaces the old one, with who gave it and when.
+ * A label of one pass for one scorer (#1235), from the scorer's own judged labels: the calibration set a judge is
+ * compared with. One per pass and scorer; a new label replaces the old one, with who gave it and when. `source` is
+ * `person` for the owner's label and `outcome` for one read from what happened to the pass afterwards (#1659); a
+ * person's label always wins over an outcome one.
  */
 export const scorerCalibrationLabel = pgTable(
   'scorer_calibration_label',
@@ -1747,6 +1749,9 @@ export const scorerCalibrationLabel = pgTable(
     label: text('label').notNull(),
     labelledBy: text('labelled_by').notNull(),
     labelledAt: timestamp('labelled_at', { withTimezone: true }).notNull().defaultNow(),
+    source: text('source', { enum: ['person', 'outcome'] })
+      .notNull()
+      .default('person'),
   },
   (t) => [uniqueIndex('scorer_calibration_label_run_scorer').on(t.runId, t.scorer)],
 )
