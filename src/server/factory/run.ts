@@ -183,6 +183,7 @@ import {
   Asked,
   BaseRed,
   QuotaStop,
+  quotaDetail,
   StageFailure,
   OutOfSandboxTime,
   type Continuation,
@@ -202,7 +203,7 @@ import {
 } from './agent-time'
 import type { RepoConfig } from './repo-config'
 import { labelsWithRepoChoice } from './repo-config'
-import { availableReviewer, type ReviewerCandidate } from './harness-registry'
+import { availableReviewer, quotaSkip, type ReviewerCandidate } from './harness-registry'
 import { reviewerQuotas } from './reviewer-quota'
 import {
   NEEDS_APPROVAL,
@@ -215,6 +216,7 @@ import {
   assertIsolated,
   createIsolatedSandbox,
   imageEgress,
+  missingSnapshot,
   restoreIsolatedSandbox,
   type IsolatedSandbox,
   type EgressRule,
@@ -342,12 +344,19 @@ async function selectReviewer(
   deps: RunTaskDeps,
   candidates: ReviewerCandidate[],
   builder: CodingHarness,
+  /** The agents this run already saw refused for quota, which no earlier stop has recorded yet. */
+  exhausted: ReadonlyMap<string, string> = new Map(),
 ) {
   const quotas = await reviewerQuotas(
     deps.db,
     candidates.map((agent) => agent.name),
   )
-  return availableReviewer(candidates, builder, quotas)
+  return availableReviewer(candidates, builder, new Map([...quotas, ...exhausted]))
+}
+
+/** When an agent's quota comes back, as the instant if it can be read, else in the agent's own words. */
+function quotaReset(stop: QuotaStop): string {
+  return quotaDetail(stop, new Date()).resumesAt ?? stop.resetsAt ?? 'an unknown time'
 }
 
 /** The result of running the checks on a commit: what ran, what it adds up to, and what to show. */
@@ -428,6 +437,12 @@ export class Run {
 
   /** The agent that writes the change plan: the builder, unless the owner chose another for the role. */
   private planner: CodingHarness | undefined
+  /** Nobody chose that planner: a quota that runs out hands the plan to the builder (#1584). */
+  private automaticPlanner = false
+  /** Why the builder plans instead of the default planner, for the plan stage. */
+  private plannerReason: string | undefined
+  /** The automatic reviewers this run saw refused for quota, and when each comes back. */
+  private readonly exhausted = new Map<string, string>()
   /** The security reviewer, when the deployment has one (`deps.security`); `securityRequired` says it must. */
   private security: CodingHarness | undefined
   private securityRequired = false
@@ -483,10 +498,11 @@ export class Run {
     private readonly baseSha: string,
     /** When the first sandbox started, which is when the run's time began to run out. */
     private readonly startedAt: number,
+    private readonly restored: boolean,
   ) {
     this.sessionStartedAt = startedAt
     this.cost = c.resuming?.costUsd ?? 0
-    this.sessionId = c.resuming?.sessionId
+    this.sessionId = restored ? c.resuming?.sessionId : undefined
     this.requestedChange = ownerRequest(c.continuation ?? c.startingOver)
   }
 
@@ -755,19 +771,28 @@ export class Run {
    * Creates the run's sandbox, or restores it when the run resumes. A run waits for a slot as long as it holds its
    * job (#405): only an abort ends the wait. The run's time starts when it has a sandbox, not while it waited.
    */
-  static async startSandbox(
-    c: RunContext,
-    spec: SandboxSpec,
-    prep: Preparation,
-  ): Promise<{ started: IsolatedSandbox; startedAt: number }> {
+  static async startSandbox(c: RunContext, spec: SandboxSpec, prep: Preparation) {
     const { deps, resuming } = c
     const slot = { limitMs: Infinity, signal: c.signal }
-    const started = await prep.step('sandbox', () =>
-      resuming
-        ? restoreIsolatedSandbox(deps.sandbox, resuming.snapshotId, withoutCredential(spec), slot)
-        : createIsolatedSandbox(deps.sandbox, withoutCredential(spec), slot),
-    )
-    return { started, startedAt: Date.now() }
+    const bare = withoutCredential(spec)
+    return prep.step('sandbox', async () => {
+      if (resuming) {
+        try {
+          const started = await restoreIsolatedSandbox(
+            deps.sandbox,
+            resuming.snapshotId,
+            bare,
+            slot,
+          )
+          return { started, startedAt: Date.now(), restored: true }
+        } catch (error) {
+          // A snapshot can belong to a previous provider account. Keep the answer claim and run budgets.
+          if (!missingSnapshot(error)) throw error
+        }
+      }
+      const started = await createIsolatedSandbox(deps.sandbox, bare, slot)
+      return { started, startedAt: Date.now(), restored: false }
+    })
   }
 
   static async open(given: RunContext): Promise<Run> {
@@ -793,7 +818,21 @@ export class Run {
         ? deps.reviewer(labels, builder.name)
         : deps.reviewer
     const reviewer = chosen ?? builder
-    const planner = deps.planner?.(labels, builder.name) ?? builder
+    const named = deps.planner?.(labels, builder.name)
+    let planner = named ?? builder
+    let plannerReason: string | undefined
+    // A default planner whose quota is known to be out is skipped; one someone chose waits for it.
+    const automaticPlanner =
+      named !== undefined &&
+      named.name !== builder.name &&
+      (deps.automaticPlanner?.(labels) ?? false)
+    if (automaticPlanner) {
+      const reset = (await reviewerQuotas(deps.db, [named.name])).get(named.name)
+      if (reset) {
+        planner = builder
+        plannerReason = quotaSkip(named.name, reset)
+      }
+    }
     const chosenMerger = typeof deps.merger === 'function' ? deps.merger(labels) : deps.merger
     const merger = chosenMerger ?? builder
     const security = await deps.security?.(labels)
@@ -828,12 +867,13 @@ export class Run {
     const sandboxRun = randomUUID()
     await deps.db.update(task).set({ sandboxRun }).where(eq(task.id, c.taskId))
     spec.owner = { owner: 'task', taskId: c.taskId, run: sandboxRun }
-    const { started, startedAt } = await Run.startSandbox(c, spec, prep)
+    const { started, startedAt, restored } = await Run.startSandbox(c, spec, prep)
     c.state.sandbox = started
     const sandbox = await Run.withFreshCredentials(c, started, spec.egress)
     c.state.sandbox = sandbox
     // The snapshot did its job; keeping it only costs storage.
-    if (resuming) await deps.sandbox.deleteSnapshot?.(resuming.snapshotId).catch(() => {})
+    if (restored && resuming)
+      await deps.sandbox.deleteSnapshot?.(resuming.snapshotId).catch(() => {})
     // A renewed session replaces the sandbox, so an abort stops the one the run is in when it comes.
     c.signal?.addEventListener('abort', () => void c.state.sandbox?.stop().catch(() => {}), {
       once: true,
@@ -843,7 +883,7 @@ export class Run {
     const online: GithubStep = (step) => gateOf(spec.egress).during(step)
     const withToken: ReadTokenStep = (step, token) => gateOf(spec.egress).during(step, token)
     const { repoDir, baseSha } = await prep.step('clone', () =>
-      Run.checkout(c, sandbox.backend, online, withToken),
+      Run.checkout(c, sandbox.backend, online, withToken, restored),
     )
     // A restored disk can still hold another role's or a formerly trusted pass's files.
     if (c.resuming) await must(sandbox.backend, resetSkills)
@@ -867,12 +907,15 @@ export class Run {
         repoDir,
         baseSha,
         startedAt,
+        restored,
       )
       run.instructions = await activeConfiguration(deps.db, c.row.repository, 'instructions')
       if (c.knowledge !== false) {
         run.checkoutSkills = await checkoutSkills(sandbox.backend, repoDir, c.row.repository)
       }
       run.planner = planner
+      run.automaticPlanner = automaticPlanner && planner !== builder
+      run.plannerReason = plannerReason
       run.security = security
       run.securityRequired = deps.security !== undefined
       run.merger = merger
@@ -962,9 +1005,10 @@ export class Run {
     backend: SandboxBackend,
     online: GithubStep,
     withToken: ReadTokenStep,
+    restored: boolean,
   ) {
     const { resuming, continuation, branch, row } = c
-    if (resuming) return { repoDir: resuming.repoDir, baseSha: resuming.baseSha }
+    if (restored && resuming) return { repoDir: resuming.repoDir, baseSha: resuming.baseSha }
     const { repoDir } = await cloneRepository(
       backend,
       {
@@ -975,7 +1019,7 @@ export class Run {
       online,
     )
     const baseSha = (await must(backend, `git -C ${repoDir} rev-parse HEAD`)).stdout.trim()
-    if (continuation) {
+    if (continuation || (resuming && (await c.api.branchHead(row.repository, c.token, branch)))) {
       // The agent's earlier work is on the remote branch; start from it, not from the default branch.
       const network = networkGit(repoDir, githubUrl(row.repository))
       await must(backend, network.prepare)
@@ -1585,7 +1629,8 @@ export class Run {
     const guided = this.c.continuation?.conversation ? this.c.continuation.feedback : undefined
     if (guided !== undefined) return this.guidedPass(guided, timeoutMs)
     if (resuming) {
-      if (!builder.resume) throw new StageFailure(`${builder.name} cannot resume a session`)
+      if (this.restored && !builder.resume)
+        throw new StageFailure(`${builder.name} cannot resume a session`)
       await this.restoreWaitingState(resuming)
       await enterRunStage(deps.db, taskId, 'build', {
         ...agentFacts(builder),
@@ -1603,17 +1648,26 @@ export class Run {
             ? `\n\nThe answer above is the owner's change request. ${OWNER_CHANGE_RULE}`
             : `\n\nOwner's change request:\n\n${this.requestedChange}\n\n${OWNER_CHANGE_RULE}`
       }
-      return this.settle(builder, 'builder', resuming.attempt, (onEvent, live, selection) =>
-        builder.resume!(backend, resuming.sessionId, {
+      if (!this.restored) {
+        const context = this.plan
+          ? givenPlanPrompt(this.buildInput(), this.plan, 'the planner')
+          : buildPrompt(this.buildInput())
+        prompt = `${context}\n\nThe previous sandbox was lost. Check the checkout for earlier work.\n\n${prompt}`
+      }
+      return this.settle(builder, 'builder', resuming.attempt, (onEvent, live, selection) => {
+        const input = {
           onEvent,
           ...selection,
           live,
           cwd: repoDir,
           timeoutMs,
           prompt: withInstructions(this.instructions, 'builder', prompt),
-          role: 'builder',
-        }),
-      )
+          role: 'builder' as const,
+        }
+        return this.restored
+          ? builder.resume!(backend, resuming.sessionId, input)
+          : builder.run(backend, input)
+      })
     }
     await enterRunStage(deps.db, taskId, 'build', {
       ...agentFacts(builder),
@@ -1707,7 +1761,7 @@ export class Run {
    * builder's uncommitted work, which putting the checkout back after the install would throw away.
    */
   private async installProject(): Promise<void> {
-    if (this.c.resuming) return
+    if (this.restored) return
     this.installed = await prepareInstall(
       this.backend,
       this.repoDir,
@@ -1763,24 +1817,38 @@ export class Run {
       )
     }
     state.current = 'plan'
-    await enterRunStage(deps.db, taskId, 'plan', agentFacts(planner))
+    const { plannerReason } = this
+    await enterRunStage(deps.db, taskId, 'plan', {
+      ...agentFacts(planner),
+      ...(plannerReason ? { plannerReason } : {}),
+    })
     const prompt = changePlanPrompt(this.buildInput())
-    const first = await this.settle(planner, 'planner', 1, (onEvent, _live, selection) =>
-      planner.run(this.backend, {
-        onEvent,
-        ...selection,
-        cwd: this.repoDir,
-        timeoutMs,
-        prompt: withInstructions(this.instructions, 'planner', prompt),
-        role: 'planner',
-      }),
-    )
-    if (!first.ok) throw new StageFailure(`the agent did not finish the plan: ${first.summary}`)
-    // The planner's session is the builder's only when they are the same agent.
-    const session = first.sessionId ?? (apart ? undefined : this.sessionId)
-    if (!apart) this.sessionId = session
-    const plan =
-      parseNewChangePlan(first.summary) ?? (await this.planAgain(planner, session, timeoutMs))
+    let plan: ChangePlan
+    try {
+      const first = await this.settle(planner, 'planner', 1, (onEvent, _live, selection) =>
+        planner.run(this.backend, {
+          onEvent,
+          ...selection,
+          cwd: this.repoDir,
+          timeoutMs,
+          prompt: withInstructions(this.instructions, 'planner', prompt),
+          role: 'planner',
+        }),
+      )
+      if (!first.ok) throw new StageFailure(`the agent did not finish the plan: ${first.summary}`)
+      // The planner's session is the builder's only when they are the same agent.
+      const session = first.sessionId ?? (apart ? undefined : this.sessionId)
+      if (!apart) this.sessionId = session
+      plan =
+        parseNewChangePlan(first.summary) ?? (await this.planAgain(planner, session, timeoutMs))
+    } catch (error) {
+      // The factory chose that planner, so its quota is no reason to stop the task: the builder plans (#1584).
+      if (!(error instanceof QuotaStop) || !apart || !this.automaticPlanner) throw error
+      this.planner = undefined
+      this.automaticPlanner = false
+      this.plannerReason = quotaSkip(planner.name, quotaReset(error))
+      return this.planChange()
+    }
     const discarded = await this.discardEdits()
     await deps.db.insert(changePlan).values({
       taskId,
@@ -2239,11 +2307,49 @@ export class Run {
     return { changed: !(await this.hasNothingToCommit()), summary: result.summary }
   }
 
+  /**
+   * A pass of the reviewer. A reviewer the factory picked itself that is refused for quota hands the pass to the
+   * next one, down to the builder in a fresh session, rather than stopping the task until the reset (#1584). An
+   * agent someone chose, or the builder, keeps the quota stop. `reason` is the newest skip reason, when it moved.
+   */
+  private async reviewerPass(
+    attempt: number,
+    stage: () => Record<string, unknown>,
+    call: PassCall,
+    config?: SkillConfig,
+  ): Promise<{ result: HarnessResult; reason?: string }> {
+    let reason: string | undefined
+    for (;;) {
+      try {
+        return {
+          result: await this.settle(this.reviewer, 'reviewer', attempt, call, config),
+          reason,
+        }
+      } catch (error) {
+        if (!(error instanceof QuotaStop) || !this.candidates.length) throw error
+        if (this.reviewer === this.builder) throw error
+        this.exhausted.set(this.reviewer.name, quotaReset(error))
+        reason = await this.chooseReviewer()
+        // The next reviewer reads its own skills.
+        config = undefined
+        await enterRunStage(this.c.deps.db, this.c.taskId, 'review', {
+          ...(reason ? { reviewerReason: reason } : {}),
+          ...stage(),
+        })
+      }
+    }
+  }
+
   /** A quota can expire or another task can hit it between two rounds of the same run. */
   private async chooseReviewer() {
     if (!this.candidates.length) return
     const { deps } = this.c
-    const { reviewer, reason } = await selectReviewer(deps, this.candidates, this.builder)
+    const { reviewer, reason } = await selectReviewer(
+      deps,
+      this.candidates,
+      this.builder,
+      this.exhausted,
+    )
     if (reviewer !== this.reviewer) {
       const lens = deps.lens?.(reviewer.name) ?? reviewer
       for (const agent of [reviewer, lens]) {
@@ -2268,15 +2374,18 @@ export class Run {
   private async reviewClaim(claim: string): Promise<ReviewVerdict> {
     const { deps, taskId, row, issue, state } = this.c
     state.current = 'review'
-    const reviewerReason = await this.chooseReviewer()
-    await enterRunStage(deps.db, taskId, 'review', {
-      ...(reviewerReason ? { reviewerReason } : {}),
+    let reviewerReason = await this.chooseReviewer()
+    const stage = () => ({
       sha: this.baseSha,
       attempt: 1,
       reviewer: this.reviewer.name,
       resolved: true,
     })
-    const result = await this.settle(this.reviewer, 'reviewer', 1, (onEvent, live, selection) =>
+    await enterRunStage(deps.db, taskId, 'review', {
+      ...(reviewerReason ? { reviewerReason } : {}),
+      ...stage(),
+    })
+    const pass = await this.reviewerPass(1, stage, (onEvent, live, selection) =>
       this.reviewer.run(this.backend, {
         onEvent,
         ...selection,
@@ -2299,6 +2408,8 @@ export class Run {
         ),
       }),
     )
+    const result = pass.result
+    reviewerReason = pass.reason ?? reviewerReason
     // The reviewer reads and does not write. If it wrote anyway, none of it counts.
     await must(this.backend, `git -C ${this.repoDir} reset --hard ${this.baseSha}`)
     await must(this.backend, `git -C ${this.repoDir} clean -fd`)
@@ -3017,12 +3128,11 @@ export class Run {
     const { deps, taskId, row, issue, branch, state } = this.c
     state.current = 'review'
     await this.roomFor('the review', this.reviewMs)
-    const reviewerReason = await this.chooseReviewer()
+    let reviewerReason = await this.chooseReviewer()
+    const stage = () => ({ sha, attempt, ...reviewerFacts(this.reviewer) })
     await enterRunStage(deps.db, taskId, 'review', {
       ...(reviewerReason ? { reviewerReason } : {}),
-      sha,
-      attempt,
-      ...reviewerFacts(this.reviewer),
+      ...stage(),
     })
     // The integration branch as it is now: a merge of it into the work is not the work's change (#348).
     const base = await reviewBase(this.backend, this.repoDir, {
@@ -3047,7 +3157,7 @@ export class Run {
     // Finish the catalog read before starting the proof, so both passes can start together.
     const config = await this.skillConfig(this.reviewer)
     const proving = this.resolvedMerge ? Promise.resolve(undefined) : this.provesTests(sha)
-    const result = await alongside(proving, () => {
+    const pass = await alongside(proving, () => {
       const review: PassCall = (onEvent, live, selection) =>
         this.reviewer.run(this.backend, {
           onEvent,
@@ -3094,8 +3204,10 @@ export class Run {
                 }),
           ),
         })
-      return this.settle(this.reviewer, 'reviewer', attempt, review, config)
+      return this.reviewerPass(attempt, stage, review, config)
     })
+    const result = pass.result
+    reviewerReason = pass.reason ?? reviewerReason
     const proved = addsProofFinding(this.testProofMode(), await proving)
     this.touched = touched
     this.gateScripts = gateScripts

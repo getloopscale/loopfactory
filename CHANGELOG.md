@@ -23,6 +23,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The factory runs on LoopZero 0.22 (`loopzero` 0.22.5, `loopzero-agents` 0.18, `loopzero-sdk` 0.26) and needs Node 22.19 or later. `pnpm build` writes the panel to `node_modules/.loopzero`, where `loopzero start` now reads it, and still leaves the running release alone until the restart. What the assistants record about their conversations goes to `~/.loopzero/projects/`, or to `LOOPZERO_STATE_DIR` when it is set, in place of `.data/agent-sessions` and `.loopzero/memory` in the checkout
 - Everything the factory names after itself is now `loopfactory`: the systemd units, the check run (`loopfactory/verify`), the sandbox images and E2B templates, the comment markers, the panel's cookie, the backup folder and the desktop app. Before this version starts, install the units under their new names, build the templates with `pnpm e2b:template` and move the backup folder. Issues and pull requests that carry a marker written before it are no longer recognised as the factory's, and the owner signs in to the panel again (#1700)
 - The evaluation cases run on `getloopscale/loopfactory-playground` only. The cases on frozen copies of the framework LoopZero replaced are gone, and a migration takes their repositories off the panel (#1700)
 - The panel uses `loopzero-ui` 0.17 and `@getloopscale/ui` 0.41: panels, fields and buttons share one outline color, one corner per role and one inner spacing, and cards have no shadow. The state of a task, a plan or a repository starts with a capital, such as "In review", in place of all capitals
@@ -158,6 +159,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A tab left open during a deploy moves to the new version by itself. It used to show "Something went wrong" until the page was reloaded.
 - On a narrow screen, the buttons and tags of a row move under its text when less than 128px is left for it, so a repository keeps its name. A long note beside a page title wraps instead of running off the screen.
 - A task waiting on the builder's question can be answered on its own page, as on the business board, instead of only in a comment on the issue. When the agent asked before any check ran, the question and the Evidence tab say that no check ran and that the checks run after the answer, instead of a bare "No checks have run yet." (#1693)
 - The factory's crons no longer lose a tick when its timer fires a millisecond early. The scheduler counted the next tick from that moment and the two attempts lost the lock to each other, which dropped 883 ticks a day in production, the self-deploy passes among them. A patch of `loopzero` 0.8.0 holds the fix until a release has it (getloopscale/loopzero#214).

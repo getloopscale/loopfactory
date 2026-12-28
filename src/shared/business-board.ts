@@ -241,6 +241,7 @@ export type BusinessCard = {
   question: {
     id: number
     text: string
+    automaticAnswerAt?: string
     /** The deleted test files the newest review holds as major, which the owner may waive in the answer (#1642). */
     waivable?: string[]
   } | null

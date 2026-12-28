@@ -154,6 +154,7 @@ export const en = {
     openJourneys: 'See what was checked',
     closeJourneys: 'Hide what was checked',
     question: 'The question',
+    automaticAnswer: (when: string) => `The factory may answer automatically after ${when}.`,
     answerLabel: 'Your answer',
     waiveDeletedTest: (path: string) =>
       `The deletion of ${path} is wanted: withdraw the review's finding for it`,

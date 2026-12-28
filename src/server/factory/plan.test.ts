@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { attachesGithubCredential } from './credential-renewal'
 import { FakeSandbox } from './fake-sandbox'
-import type { CodingHarness, HarnessInput } from './harness'
+import { FORBIDDEN_PATHS, type CodingHarness, type HarnessInput } from './harness'
 import { MAX_ITEMS, parsePlan, planPrompt, runPlanner, type PlanDeps } from './plan'
 import type { EgressRule } from './sandbox'
 
@@ -10,6 +10,66 @@ const issue = (n: number) => ({ title: `Issue ${n}`, body: `Do ${n}` })
 const ending = (plan: object) => `I read the repository.\n\n${JSON.stringify(plan)}`
 
 describe('parsePlan', () => {
+  it('excludes a step that declares .github/workflows/ci.yml in its files', () => {
+    const step = { title: 'Set up CI', body: 'Run the tests.', files: ['.github/workflows/ci.yml'] }
+    const draft = parsePlan(ending({ issues: [issue(1), step, issue(2)] }))!
+    expect(draft.items).toEqual([issue(1), issue(2)])
+    expect(draft.summary).toContain('Left to a person: Set up CI (a change under .github/)')
+  })
+
+  it('keeps a step that declares README.md, without its files', () => {
+    const step = { title: 'Document the CLI', body: 'Describe the commands.', files: ['README.md'] }
+    expect(parsePlan(ending({ summary: 'One step.', issues: [step] }))).toEqual({
+      summary: 'One step.',
+      items: [{ title: step.title, body: step.body }],
+    })
+  })
+
+  it.each([
+    ['Set up CI with GitHub Actions', 'Create a GitHub Actions workflow that runs the tests.'],
+    ['Publish packages', 'Update GitHub issue #42 when the release is out.'],
+    ['Add a CI badge', 'Link to https://github.com/o/app/blob/main/.github/workflows/ci.yml.'],
+  ])('keeps a step that only mentions GitHub in its text: %s', (title, body) => {
+    const step = { title, body }
+    expect(parsePlan(ending({ summary: 'One step.', issues: [step] }))).toEqual({
+      summary: 'One step.',
+      items: [step],
+    })
+  })
+
+  it.each([
+    ['Add CI', 'Create `.github/workflows/ci.yml` to run tests.'],
+    ['Update .github/CODEOWNERS', 'Add a reviewer.'],
+    ['Add CI', 'Create [ci.yml](./.github/workflows/ci.yml).'],
+  ])('excludes a step that names a path under .github/ in its text: %s', (title, body) => {
+    const draft = parsePlan(ending({ issues: [{ title, body }] }))!
+    expect(draft.items).toEqual([])
+    expect(draft.summary).toContain(`Left to a person: ${title} (a change under .github/)`)
+  })
+
+  it('keeps explicit and detected work visible ahead of a long summary', () => {
+    const draft = parsePlan(
+      ending({
+        summary: 'S'.repeat(600),
+        leftToPerson: [' Add CI ', 'Add CI', null, ''],
+        issues: [issue(1), { title: 'Release', body: 'Edit .github/release.yml' }],
+      }),
+    )!
+    expect(draft.summary).toMatch(
+      /^Left to a person: Add CI; Release \(a change under \.github\/\)/,
+    )
+    expect(draft.summary).toHaveLength(600)
+    expect(draft.items).toEqual([issue(1)])
+  })
+
+  it('keeps a human-only answer distinct from malformed output and marks truncation', () => {
+    const draft = parsePlan(ending({ issues: [], leftToPerson: ['W'.repeat(700)] }))!
+    expect(draft.items).toEqual([])
+    expect(draft.summary).toHaveLength(600)
+    expect(draft.summary.endsWith('…')).toBe(true)
+    expect(parsePlan(ending({ issues: [], leftToPerson: [null, ' '] }))).toBeUndefined()
+  })
+
   it('reads the summary and the issues from the object the agent ended with', () => {
     const draft = parsePlan(ending({ summary: 'Two steps.', issues: [issue(1), issue(2)] }))
     expect(draft).toEqual({ summary: 'Two steps.', items: [issue(1), issue(2)] })
@@ -65,6 +125,16 @@ describe('parsePlan', () => {
 })
 
 describe('planPrompt', () => {
+  it('separates work the builder cannot do into leftToPerson', () => {
+    const prompt = planPrompt({ repo: 'o/app', goal: 'Add CI' })
+    for (const path of FORBIDDEN_PATHS) expect(prompt).toContain(path)
+    expect(prompt).toContain('GitHub Actions workflows')
+    expect(prompt).toContain('publish packages')
+    expect(prompt).toContain('edit GitHub issues or pull requests')
+    expect(prompt).toContain('"leftToPerson"')
+    expect(prompt).toContain('"files"')
+  })
+
   it('names the repository and the goal, forbids changes, and asks for independent issues', () => {
     const prompt = planPrompt({ repo: 'o/app', goal: 'Add a CLI' })
     expect(prompt).toContain('o/app')

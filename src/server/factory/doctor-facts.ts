@@ -53,6 +53,7 @@ import { readReaperFacts } from './sandbox-reaper-facts'
 import type { IsolatedSandboxProvider } from './sandbox'
 import { openRouterFacts } from './openrouter-health'
 import { loadRepoConfig, type RepoConfig } from './repo-config'
+import { ownMessage as message } from './error-message'
 
 /**
  * Reads what the doctor decides over: the repository on GitHub, the App, and the failed runs in the
@@ -94,8 +95,6 @@ const RECENT = 5
 const WORKFLOWS = '.github/workflows'
 /** The most workflow files read to find one that runs on a tag. */
 const MAX_WORKFLOWS = 20
-
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 async function attempt<T>(what: DoctorTried, work: () => Promise<T>): Promise<Read<T>> {
   try {

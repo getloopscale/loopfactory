@@ -7,6 +7,7 @@ import type { GithubApi } from '../github/pulls'
 
 import { completeRelease, isResolvedAnchor, latestPreRelease } from './deliver'
 import { decideWaitingRelease, type ReleaseStep } from './release-wait'
+import { ownMessage as message } from './error-message'
 
 export type AwaitReleaseDeps = {
   db: Database
@@ -24,8 +25,6 @@ export type AwaitReleaseResult = {
 }
 
 type Waiting = typeof releaseWait.$inferSelect
-
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /**
  * GitHub merged the release pull request at the pinned head: the release finishes as a direct merge does,
