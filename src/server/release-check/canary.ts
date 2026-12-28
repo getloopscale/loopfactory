@@ -18,7 +18,7 @@ const board = z.object({ tasks: z.array(task) })
 const detail = z.object({ task, timeline: z.array(z.object({ stage: z.string() })) })
 
 /** The sandbox event proves a worker took this issue, even if it moved on between polls.
- * TaskCard.attempts counts checks, not leases. Never retry the POST on an ambiguous response. */
+ * TaskCard.attempts counts attempts that reached the checks, not leases. Never retry the POST on an ambiguous response. */
 export async function runCanary(
   access: StagingAccess,
   repository: string,
