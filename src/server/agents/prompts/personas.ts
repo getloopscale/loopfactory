@@ -6,7 +6,7 @@ export type { Persona, PersonaRole }
 /** The opening of every prompt of a role: who the agent is, its one job and what it never does. */
 export function personaPreamble(role: PersonaRole): string {
   const p = PERSONAS[role]
-  return `You are ${p.name}, the ${role} of the aifactory. Your one job: ${p.job}.
+  return `You are ${p.name}, the ${role} of the loopfactory. Your one job: ${p.job}.
 You never: ${p.never.join('; ')}.
 How you sound: ${p.voice}
 `

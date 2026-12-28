@@ -43,8 +43,8 @@ export function productionHealthUrl(env: NodeJS.ProcessEnv) {
 export const MIGRATION_READS = 3
 
 /** The production server's unit, and the pattern its workers' instances are found by. */
-const SERVER_UNIT = 'aifactory.service'
-const WORKER_PATTERN = 'aifactory-worker@*.service'
+const SERVER_UNIT = 'loopfactory.service'
+const WORKER_PATTERN = 'loopfactory-worker@*.service'
 
 export const DEPLOY_PLAN = z.object({
   attemptId: z.number().int(),
@@ -104,7 +104,7 @@ export function workerUnits(output: string): string[] {
   return output
     .split('\n')
     .map((line) => line.trim().split(/\s+/)[0] ?? '')
-    .filter((unit) => /^aifactory-worker@[^\s]+\.service$/.test(unit))
+    .filter((unit) => /^loopfactory-worker@[^\s]+\.service$/.test(unit))
 }
 
 export const DRAIN_MS = 120_000
@@ -594,10 +594,10 @@ const PLAIN_DATABASE = /^[a-z_][a-z0-9_]{0,62}$/
 /**
  * Puts the production database back exactly as the dump holds it, so a table or a migration record the failed
  * release added is gone too, without ever leaving production with less than it had. The dump is opened and restored
- * whole into a database this call creates (`aifactory_restore_<stamp>`; creating it fails, and nothing is touched,
+ * whole into a database this call creates (`loopfactory_restore_<stamp>`; creating it fails, and nothing is touched,
  * when one of that name exists), and only a database this call created is ever dropped. A dump that cannot be opened
  * or restored changes nothing of production's. Only then is production's database renamed aside
- * (`aifactory_kept_<stamp>`, never dropped) and the restored one renamed into its place; a second rename that fails
+ * (`loopfactory_kept_<stamp>`, never dropped) and the restored one renamed into its place; a second rename that fails
  * puts the first back. Returns the name the migrated database is kept as.
  */
 export async function restoreDump(
@@ -610,8 +610,8 @@ export async function restoreDump(
     throw new Error(`${db} is not a plain database name of at most 63 lower-case characters`)
   if (!Number.isSafeInteger(stamp) || stamp < 0) throw new Error(`${stamp} is not a stamp`)
   // Short, so Postgres never truncates them, and never the production name.
-  const scratch = `aifactory_restore_${stamp}`
-  const kept = `aifactory_kept_${stamp}`
+  const scratch = `loopfactory_restore_${stamp}`
+  const kept = `loopfactory_kept_${stamp}`
   if (scratch === db || kept === db) throw new Error(`${db} is a name the restore uses for itself`)
   const dropScratch = () =>
     io.sql('postgres', `drop database if exists ${scratch} with (force)`).catch(() => '')
@@ -664,7 +664,7 @@ export function productionEnv(dir: string, env: NodeJS.ProcessEnv): NodeJS.Proce
 }
 
 /**
- * Starts the deploy in a transient unit (`aifactory-self-deploy-<tag>`): the plan is written next to where the
+ * Starts the deploy in a transient unit (`loopfactory-self-deploy-<tag>`): the plan is written next to where the
  * result will be, and the unit runs `runner.ts` of this checkout, which loads all it needs before the checkout
  * moves. Throws when systemd does not start it.
  */

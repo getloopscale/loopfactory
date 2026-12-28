@@ -539,8 +539,8 @@ describe('setup', () => {
       </MemoryRouter>,
     )
     await waitFor(() => expect(screen.getByText('Not ready yet')).toBeDefined())
-    expect(screen.getAllByText('needed')).toHaveLength(2)
-    expect(screen.getByText('ready')).toBeDefined()
+    expect(screen.getAllByText('Needed')).toHaveLength(2)
+    expect(screen.getByText('Ready')).toBeDefined()
     const github = screen.getByRole('link', { name: 'Install it and choose repositories' })
     expect(github.getAttribute('href')).toBe('https://github.com/apps/x/installations/new')
     expect(github.getAttribute('target')).toBe('_blank')
@@ -576,7 +576,7 @@ describe('setup', () => {
       </MemoryRouter>,
     )
     await waitFor(() => expect(screen.getByText('Ready to build')).toBeDefined())
-    expect(screen.getByText('check')).toBeDefined()
+    expect(screen.getByText('Check')).toBeDefined()
     const before = calls.length
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
     await waitFor(() => expect(calls.length).toBeGreaterThan(before))
@@ -596,8 +596,8 @@ describe('repositories', () => {
     mount()
     await waitFor(() => expect(screen.getByText('paulo/app')).toBeDefined())
     expect(screen.getByText('paulo/other')).toBeDefined()
-    expect(screen.getByText('enabled')).toBeDefined()
-    expect(screen.getByText('public')).toBeDefined()
+    expect(screen.getByText('Enabled')).toBeDefined()
+    expect(screen.getByText('Public')).toBeDefined()
     const installations = within(screen.getByRole('list', { name: 'Installations' }))
     expect(installations.getByText(/Installed on paulo, every repository/)).toBeDefined()
     expect(installations.getByRole('link', { name: 'Manage on GitHub' }).getAttribute('href')).toBe(
@@ -1362,7 +1362,7 @@ describe('a plan', () => {
     await waitFor(() => expect(screen.getByRole('link', { name: 'Issue #101' })).toBeDefined())
     expect((screen.getByLabelText('Title of issue 1') as HTMLInputElement).disabled).toBe(true)
     expect(screen.queryByLabelText('Remove issue 1')).toBeNull()
-    expect(screen.getByText('started')).toBeDefined()
+    expect(screen.getByText('Started')).toBeDefined()
     expect(screen.queryByRole('button', { name: 'Confirm steps and start' })).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Start this one' }))

@@ -1,4 +1,4 @@
-# aifactory desktop
+# loopfactory desktop
 
 A packaged client of the panel (Electron). It holds no factory logic: a window on the panel and a tray that shows how many inbox items wait. The server stays a service on one machine.
 

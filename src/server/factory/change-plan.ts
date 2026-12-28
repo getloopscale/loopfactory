@@ -15,11 +15,41 @@ export type Acceptance = {
    * work is published (an analysis, a deployment, a release). Absent means the sandbox: the code and a test (#718).
    */
   where?: 'after_publish'
+  /**
+   * The owner waived the entry when sending the work back, with this note (#1684). Never in a stored plan: a run
+   * marks it from the owner's send-backs (`withWaivers`), and the review does not hold it.
+   */
+  waived?: string
 }
 
 /** An entry only a published commit can show: never held in the review, confirmed after publishing. */
 export function afterPublish(entry: Acceptance): boolean {
   return entry.where === 'after_publish'
+}
+
+/** An entry the owner waived in a send-back: never held in the review, listed in the pull request as waived. */
+export function waived(entry: Acceptance): boolean {
+  return entry.waived !== undefined
+}
+
+/** An entry the review holds the work against: the sandbox can show it and the owner did not waive it. */
+export function held(entry: Acceptance): boolean {
+  return !afterPublish(entry) && !waived(entry)
+}
+
+/** An acceptance id the owner waived, with the note of the send-back that waived it. */
+export type AcceptanceWaiver = { id: string; note: string }
+
+/** The plan with the entries the owner waived marked, the latest note winning for an id waived twice. */
+export function withWaivers(plan: ChangePlan, waivers: AcceptanceWaiver[]): ChangePlan {
+  if (waivers.length === 0 || !plan.acceptance) return plan
+  return {
+    ...plan,
+    acceptance: plan.acceptance.map((entry) => {
+      const waiver = [...waivers].reverse().find((w) => w.id === entry.id)
+      return waiver ? { ...entry, waived: waiver.note } : entry
+    }),
+  }
 }
 
 export type ChangePlan = {
@@ -94,6 +124,11 @@ export function implementPlanPrompt(input: { discarded: boolean }): string {
     'Hold to the files the plan names. If the work needs a file the plan does not name, change it and say why in your final summary: a reviewer compares the diff with the plan, and a file outside it with no reason is sent back.',
     'Finish with a short summary of what you changed.',
   ].join('\n\n')
+}
+
+function oneLine(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat.length > TEXT_MAX ? `${flat.slice(0, TEXT_MAX)}…` : flat
 }
 
 function texts(value: unknown, max = MAX_ITEMS): string[] {
@@ -225,11 +260,26 @@ export function renderChangePlan(plan: ChangePlan): string {
       : plan.files.map((f) => `- \`${f.path}\`${f.why ? `: ${f.why}` : ''}`)
   const entries = plan.acceptance ?? []
   const acceptance = entries
-    .filter((a) => !afterPublish(a))
+    .filter(held)
     .map((a) => `- **${a.id}**: ${a.statement}${a.evidence ? ` (evidence: ${a.evidence})` : ''}`)
-  const confirm = entries.filter(afterPublish).map((a) => `- [ ] **${a.id}**: ${a.statement}`)
+  const confirm = entries
+    .filter((a) => afterPublish(a) && !waived(a))
+    .map((a) => `- [ ] **${a.id}**: ${a.statement}`)
+  const dropped = entries
+    .filter(waived)
+    .map((a) => `- **${a.id}**: ${a.statement} (the owner: ${oneLine(a.waived!)})`)
   return [
     ...(acceptance.length > 0 ? ['**Acceptance**', '', ...acceptance, ''] : []),
+    ...(dropped.length > 0
+      ? [
+          '**Waived by the owner**',
+          '',
+          'The owner accepted the work without these when sending it back.',
+          '',
+          ...dropped,
+          '',
+        ]
+      : []),
     ...(confirm.length > 0
       ? [
           '**To confirm after publishing**',

@@ -12,7 +12,7 @@ import { Palette } from './Palette'
 
 beforeEach(() => {
   window.localStorage.clear()
-  window.localStorage.setItem('aifactory.language', 'en')
+  window.localStorage.setItem('loopfactory.language', 'en')
   // cmdk scrolls the chosen item into view and watches its list, which jsdom has no way to do.
   Element.prototype.scrollIntoView = vi.fn()
   vi.stubGlobal(

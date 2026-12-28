@@ -62,7 +62,7 @@ describe('createCheckRun', () => {
     const { fetch, calls } = fakeFetch({ 'POST /check-runs': { status: 201 } })
 
     await createGithubApi(fetch).createCheckRun('o/r', 'tok', {
-      name: 'aifactory/verify',
+      name: 'loopfactory/verify',
       headSha: 'abc',
       conclusion: 'failure',
       title: 't',
@@ -74,7 +74,7 @@ describe('createCheckRun', () => {
       url: '/check-runs',
       auth: 'Bearer tok',
       body: {
-        name: 'aifactory/verify',
+        name: 'loopfactory/verify',
         head_sha: 'abc',
         status: 'completed',
         conclusion: 'failure',

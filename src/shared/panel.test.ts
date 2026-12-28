@@ -215,14 +215,14 @@ describe('a failure that passes by itself', () => {
     expect(retryableFailure({ error: '403: team is blocked: credit_exhausted' })).toBe(
       'environment',
     )
-    expect(retryableFailure({ error: "404: template 'aifactory-sandbox' not found" })).toBe(
+    expect(retryableFailure({ error: "404: template 'loopfactory-sandbox' not found" })).toBe(
       'environment',
     )
     expect(
-      retryableFailure({ error: "404: template 'aifactory-sandbox-browser:1' not found" }),
+      retryableFailure({ error: "404: template 'loopfactory-sandbox-browser:1' not found" }),
     ).toBe('environment')
     expect(
-      retryableFailure({ error: "404: template 'aifactory-sandbox-other' not found" }),
+      retryableFailure({ error: "404: template 'loopfactory-sandbox-other' not found" }),
     ).toBeNull()
     expect(retryableFailure({ error: "404: template 'invoice' not found" })).toBeNull()
     expect(retryableFailure({ error: 'expected 200 but got 404 from /api/x' })).toBeNull()

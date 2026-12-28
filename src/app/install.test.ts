@@ -49,7 +49,7 @@ describe('a push without a title', () => {
     await done
     expect(showNotification).toHaveBeenCalledWith(
       'LoopFactory',
-      expect.objectContaining({ tag: 'aifactory' }),
+      expect.objectContaining({ tag: 'loopfactory' }),
     )
   })
 })

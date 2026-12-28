@@ -401,7 +401,7 @@ function deps(sandbox: FakeSandbox, overrides: Partial<RunTaskDeps> = {}): RunTa
     // The tests of the plan turn it on; the rest measure what follows it.
     planFirst: false,
     pushRetryDelayMs: 0,
-    author: { name: 'aifactory[bot]', email: 'bot@users.noreply.github.com' },
+    author: { name: 'loopfactory[bot]', email: 'bot@users.noreply.github.com' },
     fetchIssue: async () => ({
       number: 7,
       title: 'Add truncate',
@@ -476,7 +476,7 @@ const changed = (extra?: (command: string) => Reply | undefined) => {
 }
 
 /** Whether a command runs on the checkout of the integration branch the run makes to blame a red base (#219). */
-const onBase = (command: string) => command.startsWith('cd /tmp/aifactory-base &&')
+const onBase = (command: string) => command.startsWith('cd /tmp/loopfactory-base &&')
 
 /** The push commands a run sent, from `push` on. */
 const pushesOf = (sandbox: FakeSandbox) =>
@@ -541,7 +541,7 @@ class RealGit {
   }
 
   static async open(): Promise<RealGit> {
-    const root = await mkdtemp(join(tmpdir(), 'aifactory-git-'))
+    const root = await mkdtemp(join(tmpdir(), 'loopfactory-git-'))
     const remote = join(root, 'remote.git')
     const work = join(root, 'work')
     const seed = join(root, 'seed')
@@ -1357,7 +1357,7 @@ describe('runTask', () => {
     const rows = await getDb().select().from(evidence).where(eq(evidence.taskId, id))
     expect(rows).toMatchObject([{ name: 'test', sha: 'abc123def', exitCode: 0, passed: true }])
     expect(seen.checkRuns).toMatchObject([
-      { name: 'aifactory/verify', headSha: 'abc123def', conclusion: 'success' },
+      { name: 'loopfactory/verify', headSha: 'abc123def', conclusion: 'success' },
     ])
     expect(seen.pulls).toEqual(['factory/7'])
     const [row] = await getDb().select().from(task).where(eq(task.id, id))
@@ -1806,7 +1806,7 @@ describe('runTask', () => {
       expect(pushed.length).toBeGreaterThanOrEqual(2)
       for (const line of pushed) {
         expect(line).toBe(
-          'Paulo Owner <paulo@example.com>|aifactory[bot] <bot@users.noreply.github.com>|',
+          'Paulo Owner <paulo@example.com>|loopfactory[bot] <bot@users.noreply.github.com>|',
         )
       }
       const head = git.remoteHead('factory/7')
@@ -3500,7 +3500,7 @@ describe('runTask review loop', () => {
         passed: false,
         output: expect.stringContaining('expected 2, got 3'),
       })
-      expect(sandbox.backend.commands).toContain('cd /tmp/aifactory-base && npm test')
+      expect(sandbox.backend.commands).toContain('cd /tmp/loopfactory-base && npm test')
       const stages = await stagesOf(id)
       expect(stages).not.toContain('review')
       expect(stages).not.toContain('merge')
@@ -3560,7 +3560,7 @@ describe('runTask review loop', () => {
 
     expect(result).toMatchObject({ status: 'failed', stage: 'verify' })
     expect(reworks).toBe(1)
-    expect(sandbox.backend.commands).toContain('cd /tmp/aifactory-base && npm test')
+    expect(sandbox.backend.commands).toContain('cd /tmp/loopfactory-base && npm test')
     const failed = (
       await getDb().select().from(stageEvent).where(eq(stageEvent.stage, 'failed'))
     )[0]
@@ -3598,7 +3598,7 @@ describe('runTask review loop', () => {
     }
     const sandbox = new FakeSandbox(
       changed((c) =>
-        c.endsWith('npm test') && !c.startsWith('cd /tmp/aifactory-base')
+        c.endsWith('npm test') && !c.startsWith('cd /tmp/loopfactory-base')
           ? { exitCode: 1, stdout: 'expected 2, got 3' }
           : undefined,
       ),
@@ -4171,6 +4171,7 @@ describe('runTask continuing from a branch a person sent back', () => {
     note: string,
     overrides: Partial<RunTaskDeps>,
     sandbox = new FakeSandbox(changed()),
+    waive: string[] = [],
   ) {
     const queued: { taskId: number; decisionId?: number; feedback?: string }[] = []
     await requestChanges(
@@ -4185,6 +4186,7 @@ describe('runTask continuing from a branch a person sent back', () => {
       },
       id,
       note,
+      waive,
     )
     const [decided] = await getDb()
       .select()
@@ -4232,6 +4234,71 @@ describe('runTask continuing from a branch a person sent back', () => {
       expect(prompt).toContain(note)
       expect(prompt).toContain("owner's request takes precedence")
     }
+  })
+
+  it('leaves an acceptance id the owner waived out of the review, so an approval delivers (#1684)', async () => {
+    const id = await seedTask()
+    branchPushed()
+    await getDb()
+      .update(task)
+      .set({ stage: 'handoff', headSha: 'oldsha1', pullRequestUrl: PR_URL })
+      .where(eq(task.id, id))
+    await getDb()
+      .insert(changePlan)
+      .values({
+        taskId: id,
+        baseSha: 'cut0001',
+        harness: 'fake-agent',
+        plan: {
+          acceptance: [
+            { id: 'A1', statement: 'it truncates', evidence: 'truncate.test.js' },
+            {
+              id: 'A17',
+              statement: 'the workflow declares push and pull_request triggers',
+              evidence: '.github/workflows/ci.yml',
+            },
+          ],
+          files: [{ path: 'src/truncate.js', why: 'the function' }],
+          order: [],
+          risks: [],
+          proof: [],
+          outOfScope: [],
+        },
+      })
+    const note = 'Deliver without the workflow: a person adds ci.yml later.'
+    // The reviewer says A17 is not met, as the round before the fix did: a waived id is not held either way.
+    const reviewer = reviewerSaying(
+      'Looked at it.\n' +
+        verdictBlock({
+          verdict: 'approve',
+          summary: 'The missing CI workflow is accepted by the owner.',
+          findings: [],
+          acceptance: [
+            { id: 'A1', met: true, where: 'truncate.test.js' },
+            { id: 'A17', met: false, where: 'no .github/workflows/ci.yml' },
+          ],
+        }),
+    )
+    const { result } = await sendBackAndRun(
+      id,
+      note,
+      { harness: resumableBuilder(), reviewer },
+      undefined,
+      ['A17'],
+    )
+
+    expect(result).toMatchObject({ status: 'done' })
+    expect(reviewer.prompts).toHaveLength(1)
+    const prompt = reviewer.prompts[0]!
+    expect(prompt).toContain('- A1: it truncates (evidence: truncate.test.js)')
+    expect(prompt).not.toContain(
+      '- A17: the workflow declares push and pull_request triggers (evidence',
+    )
+    expect(prompt).toContain('The owner waived these')
+    const [round] = await reviewsOf(id)
+    expect(round.findings as Finding[]).not.toContainEqual(
+      expect.objectContaining({ class: 'acceptance' }),
+    )
   })
 
   /** A task that ended resolved with no change: no pull request, and no branch on GitHub. */
@@ -6724,7 +6791,7 @@ describe('runTask waiting for an answer', () => {
     expect(sandbox.snapshots).toEqual(['snap-1'])
     expect(sandbox.backend.commands.some((c) => c.includes('push origin'))).toBe(false)
     expect(seen.comments).toHaveLength(1)
-    expect(seen.comments[0]).toContain('aifactory:question')
+    expect(seen.comments[0]).toContain('loopfactory:question')
     expect(seen.comments[0]).toContain('Should max count the ellipsis?')
     const [stored] = await getDb().select().from(question).where(eq(question.taskId, id))
     expect(stored).toMatchObject({
@@ -11135,7 +11202,7 @@ describe('runTask merging the integration branch before integrating (#227)', () 
           if (command.includes('rev-list --count')) return { stdout: merged ? '1\n' : '0\n' }
           if (command.endsWith('rev-parse HEAD') && merged) return { stdout: `${merge}\n` }
           if (command.endsWith('run-integration')) {
-            return command.includes('aifactory-base')
+            return command.includes('loopfactory-base')
               ? { exitCode: options.baseExit ?? 0 }
               : { exitCode: options.integrationExit ?? 0, stdout: 'integration output' }
           }

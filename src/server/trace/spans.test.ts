@@ -35,7 +35,7 @@ describe('passToOtlp', () => {
   it('carries the root attributes, the session and one child per step', () => {
     const payload = passToOtlp(run, task, events)
     expect(payload.resourceSpans[0]!.resource.attributes).toEqual([
-      { key: 'service.name', value: { stringValue: 'aifactory' } },
+      { key: 'service.name', value: { stringValue: 'loopfactory' } },
     ])
     const [root, ...children] = spans(payload)
     expect(root!.name).toBe('builder pass')
@@ -78,6 +78,15 @@ describe('passToOtlp', () => {
     expect(spanIdOf(7, 10)).toMatch(/^[0-9a-f]{16}$/)
     expect(traceIdOf(8)).not.toBe(traceIdOf(7))
     expect(spanIdOf(8, 10)).not.toBe(spanIdOf(7, 10))
+  })
+
+  // LoopTrace never replaces a span, and an outcome or a verdict reaches a pass's trace days after the pass was
+  // sent, by these ids alone. Changing how they are derived splits every pass already sent from what comes later,
+  // as a rename did on 2026-12-28, so the values are pinned here.
+  it('keeps the ids of a pass the same across releases', () => {
+    expect(traceIdOf(7)).toBe('21510431504842bd1ae6668fcaa8608f')
+    expect(spanIdOf(7, 'root')).toBe('2202b01da0a957e9')
+    expect(spanIdOf(7, 10)).toBe('d50c45ba2dc8dfee')
   })
 
   it('puts the redacted input.value and output.value on the root and on each step', () => {

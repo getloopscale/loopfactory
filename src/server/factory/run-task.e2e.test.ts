@@ -25,7 +25,7 @@ const runTask = async (...args: Parameters<typeof runOnly>) =>
 // the GitHub App token, the Vercel Sandbox and its firewall, a clone and a push of a private
 // repository, and the stage history in Postgres. `pnpm test:e2e` fails fast when a credential is
 // missing, because a skipped suite reads as a passing one.
-const REPO = 'paulohenriquevn/aifactory-playground'
+const REPO = 'getloopscale/loopfactory-playground'
 const ISSUE = 1
 
 const required = (name: string): string => {
@@ -136,7 +136,7 @@ describe('the factory against the real services', () => {
         reviewer: scriptedReviewer,
         author: {
           name: 'loopscalefactory[bot]',
-          email: 'aifactory@users.noreply.github.com',
+          email: 'loopfactory@users.noreply.github.com',
         },
       },
       created.id,
@@ -182,7 +182,7 @@ describe('the factory against the real services', () => {
       check_runs: { name: string; conclusion: string }[]
     }
     expect(checks.check_runs).toContainEqual(
-      expect.objectContaining({ name: 'aifactory/verify', conclusion: 'success' }),
+      expect.objectContaining({ name: 'loopfactory/verify', conclusion: 'success' }),
     )
     const pulls = (await api('/pulls?state=all&head=paulohenriquevn:factory/1')) as {
       html_url: string

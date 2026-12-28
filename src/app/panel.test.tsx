@@ -291,7 +291,7 @@ describe('task page', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Add truncate' })).toBeDefined())
     expect(screen.getByText('claude-code, attempt 1')).toBeDefined()
     expect(screen.getByText('npm test')).toBeDefined()
-    expect(screen.getByText('passed')).toBeDefined()
+    expect(screen.getByText('Passed')).toBeDefined()
     expect(screen.getByText('# pass 6')).toBeDefined()
     expect(screen.getByText('Attempt 1: changes')).toBeDefined()
     expect(screen.getByText(/reject max below 1/)).toBeDefined()
@@ -461,6 +461,71 @@ describe('task page', () => {
     expect(screen.getByText('paulo answered: Yes')).toBeDefined()
   })
 
+  describe('an open question with no checks run (#1693)', () => {
+    const asking = () =>
+      detail({
+        task: { ...base, stage: 'waiting', column: 'waiting', headSha: null },
+        evidence: [],
+        questions: [
+          {
+            id: 1,
+            body: 'Earlier?',
+            askedAt: '2026-11-04T10:00:00Z',
+            answer: 'Yes',
+            answeredBy: 'paulo',
+            answeredAt: '2026-11-04T10:01:00Z',
+          },
+          {
+            id: 7,
+            body: 'Proceed with docs/status.md?',
+            askedAt: '2026-11-04T10:10:00Z',
+            answer: null,
+            answeredBy: null,
+            answeredAt: null,
+          },
+        ],
+      })
+
+    it('answers the waiting question from the task page', async () => {
+      const calls = serve({
+        'GET /api/panel/tasks/5': asking(),
+        'POST /api/requests/5/answer': { taskId: 5, questionId: 7, commentId: '1' },
+      })
+      renderTask()
+      await screen.findByText('Proceed with docs/status.md?')
+      // One box, for the open question only.
+      const boxes = screen.getAllByRole('textbox', { name: en.requests.answerLabel })
+      expect(boxes).toHaveLength(1)
+      fireEvent.change(boxes[0]!, { target: { value: 'Keep it unchanged' } })
+      fireEvent.click(screen.getByRole('button', { name: en.requests.send }))
+      expect(await screen.findByText(en.requests.answered)).toBeDefined()
+      const sent = calls.find((c) => c.method === 'POST')
+      expect(sent?.url).toBe('/api/requests/5/answer')
+      expect(sent?.body).toEqual({ questionId: 7, text: 'Keep it unchanged' })
+    })
+
+    it('says no check ran because the agent asked, on the question and in Evidence', async () => {
+      serve({ 'GET /api/panel/tasks/5': asking() })
+      renderTask()
+      const questions = await screen.findByRole('region', { name: en.task.questions })
+      expect(within(questions).getByText(en.task.noChecksAsked)).toBeDefined()
+      const evidence = screen.getByRole('region', { name: en.task.evidence })
+      expect(within(evidence).getByText(en.task.noChecksAsked)).toBeDefined()
+      expect(within(evidence).queryByText(en.task.noChecks)).toBeNull()
+    })
+
+    it('offers no answer box once the task is not waiting', async () => {
+      serve({
+        'GET /api/panel/tasks/5': { ...asking(), task: { ...base, stage: 'failed' } },
+      })
+      renderTask()
+      await screen.findByText('Proceed with docs/status.md?')
+      expect(screen.queryByRole('textbox', { name: en.requests.answerLabel })).toBeNull()
+      expect(screen.queryByText(en.task.noChecksAsked)).toBeNull()
+      expect(screen.getByText(en.task.noChecks)).toBeDefined()
+    })
+  })
+
   it('puts the question before the conversation', async () => {
     serve({
       'GET /api/panel/tasks/5': detail({
@@ -614,6 +679,36 @@ describe('task actions', () => {
       url: '/api/panel/tasks/5/changes',
       body: { note: 'Rename the helper.' },
     })
+  })
+
+  it('waives an acceptance id of the latest plan with the send-back (#1684)', async () => {
+    const calls = serve({ 'POST /api/panel/tasks/5/changes': { decisionId: 1 } })
+    const plan = {
+      id: 1,
+      baseSha: 'abc',
+      harness: 'claude-code',
+      acceptance: [
+        { id: 'A1', statement: 'it truncates', evidence: 'x' },
+        { id: 'A17', statement: 'the CI workflow runs the tests', evidence: 'ci.yml' },
+      ],
+      files: [],
+      order: [],
+      risks: [],
+      proof: [],
+      outOfScope: [],
+      at: '2026-11-04T10:01:00Z',
+    }
+    render(<TaskActions detail={detail({ plans: [plan] })} onDone={noop} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for changes' }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Deliver without CI.' } })
+    fireEvent.click(
+      screen.getByRole('checkbox', {
+        name: 'Accept the work without A17: the CI workflow runs the tests',
+      }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Send back' }))
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0].body).toEqual({ note: 'Deliver without CI.', waive: ['A17'] })
   })
 
   it('shows the reason when the server refuses', async () => {

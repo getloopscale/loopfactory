@@ -19,7 +19,7 @@
 # The settings are written with `go env -w`, so a child started with only PATH and HOME, and an E2B sandbox, which
 # ignores ENV, see them too. GOPROXY has no `direct`: a module never comes from github.com, whose rule may carry the
 # factory's credential.
-ARG BASE=aifactory-sandbox:5
+ARG BASE=loopfactory-sandbox:5
 FROM ${BASE}
 ARG GO_VERSION=1.26.12
 ARG TASK_VERSION=3.44.0

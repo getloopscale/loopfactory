@@ -107,27 +107,27 @@ describe('stageLabel', () => {
       'cancelled',
     ]
     expect(all.map((s) => stageLabel(s))).toEqual([
-      'queued',
-      'starting sandbox',
-      'planning',
-      'building',
-      'pushing',
-      'running checks',
-      'in review',
-      'waiting for you',
-      'opening pull request',
-      'pull request open',
-      'released',
-      'handed to a person',
-      'failed',
-      'cancelled',
+      'Queued',
+      'Starting sandbox',
+      'Planning',
+      'Building',
+      'Pushing',
+      'Running checks',
+      'In review',
+      'Waiting for you',
+      'Opening pull request',
+      'Pull request open',
+      'Released',
+      'Handed to a person',
+      'Failed',
+      'Cancelled',
     ])
   })
 
   it('calls a task delivered without a pull request already resolved, before anything else', () => {
-    expect(stageLabel('done', { resolved: true })).toBe('already resolved')
-    expect(stageLabel('done', { resolved: true, integrated: true })).toBe('already resolved')
-    expect(stageLabel('done', { resolved: false })).toBe('pull request open')
+    expect(stageLabel('done', { resolved: true })).toBe('Already resolved')
+    expect(stageLabel('done', { resolved: true, integrated: true })).toBe('Already resolved')
+    expect(stageLabel('done', { resolved: false })).toBe('Pull request open')
   })
 })
 
@@ -282,21 +282,21 @@ describe('describeEvent', () => {
 
 describe('stageLabel with what is known of the task', () => {
   it('calls a merged task integrated, and a failure that passes by itself a wait', () => {
-    expect(stageLabel('done', { integrated: true })).toBe('integrated')
-    expect(stageLabel('done', { integrated: false })).toBe('pull request open')
-    expect(stageLabel('failed', { retryable: 'quota' })).toBe('waiting for the limit')
-    expect(stageLabel('failed', { retryable: 'environment' })).toBe('will retry')
-    expect(stageLabel('failed', { retryable: 'deploy' })).toBe('will retry')
-    expect(stageLabel('failed', { retryable: 'blocked' })).toBe('waiting for another issue')
-    expect(stageLabel('failed', { retryable: 'base' })).toBe('waiting for the base to pass')
-    expect(stageLabel('build', { retryable: 'base' })).toBe('building')
-    expect(stageLabel('failed', { retryable: null })).toBe('failed')
-    expect(stageLabel('build', { integrated: true, retryable: 'quota' })).toBe('building')
+    expect(stageLabel('done', { integrated: true })).toBe('Integrated')
+    expect(stageLabel('done', { integrated: false })).toBe('Pull request open')
+    expect(stageLabel('failed', { retryable: 'quota' })).toBe('Waiting for the limit')
+    expect(stageLabel('failed', { retryable: 'environment' })).toBe('Will retry')
+    expect(stageLabel('failed', { retryable: 'deploy' })).toBe('Will retry')
+    expect(stageLabel('failed', { retryable: 'blocked' })).toBe('Waiting for another issue')
+    expect(stageLabel('failed', { retryable: 'base' })).toBe('Waiting for the base to pass')
+    expect(stageLabel('build', { retryable: 'base' })).toBe('Building')
+    expect(stageLabel('failed', { retryable: null })).toBe('Failed')
+    expect(stageLabel('build', { integrated: true, retryable: 'quota' })).toBe('Building')
   })
 
   it('says a finished task waits for the repository checks, rather than that it is not integrated', () => {
-    expect(stageLabel('done', { waitingForChecks: true })).toBe('waiting for CI')
-    expect(stageLabel('handoff', { waitingForChecks: true })).toBe('handed to a person')
+    expect(stageLabel('done', { waitingForChecks: true })).toBe('Waiting for CI')
+    expect(stageLabel('handoff', { waitingForChecks: true })).toBe('Handed to a person')
   })
 })
 
@@ -331,7 +331,7 @@ describe('in both languages', () => {
 
   it('says things differently in Portuguese', () => {
     expect(ago(before(120), now, DICTIONARIES['pt-BR'].time)).toBe('há 2min')
-    expect(stageLabel('intake', {}, DICTIONARIES['pt-BR'].stages)).toBe('na fila')
+    expect(stageLabel('intake', {}, DICTIONARIES['pt-BR'].stages)).toBe('Na fila')
   })
 })
 

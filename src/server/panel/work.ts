@@ -479,7 +479,7 @@ export async function enabledRepository(deps: Pick<WorkDeps, 'db'>, fullName: st
   return row
 }
 
-const FOOTER = (what: string) => `\n\n---\n_${what} from the aifactory panel._`
+const FOOTER = (what: string) => `\n\n---\n_${what} from the loopfactory panel._`
 
 export async function readyFactoryLabel(
   deps: { issues: Pick<IssuesApi, 'ensureLabel'> },

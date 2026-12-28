@@ -23,7 +23,7 @@ import { ItemId } from '../../components/ui/ItemId'
 import { ago } from '../../lib/format'
 import { useResource } from '../../lib/live'
 
-const SEEN_KEY = 'aifactory.floor.decisionsSeen'
+const SEEN_KEY = 'loopfactory.floor.decisionsSeen'
 const BADGE: Record<
   CoordinatorActionView['outcome'],
   'success' | 'warning' | 'destructive' | 'default'

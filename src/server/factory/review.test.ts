@@ -1154,6 +1154,43 @@ describe('acceptance in the review', () => {
     expect(withAcceptance(parseVerdict(text), acceptance, text).findings).toHaveLength(1)
   })
 
+  it('never holds an id the owner waived, even one the answer marks not met (#1684)', () => {
+    const waived = [
+      { id: 'A1', statement: 'it truncates', evidence: 'x' },
+      {
+        id: 'A17',
+        statement: 'the CI workflow runs the tests',
+        evidence: 'ci.yml',
+        waived: 'no CI',
+      },
+    ]
+    const text = answer([
+      { id: 'A1', met: true, where: 'x' },
+      { id: 'A17', met: false, where: 'no .github/workflows/ci.yml' },
+    ])
+    const read = withAcceptance(parseVerdict(text), waived, text)
+    expect(read.verdict).toBe('approve')
+    expect(read.findings).toEqual([])
+    // Every held id waived: nothing left to hold, the answer stands as it is.
+    const only = [waived[1]!]
+    expect(withAcceptance(parseVerdict(text), only, text).verdict).toBe('approve')
+  })
+
+  it('tells the reviewer not to answer a waived id', () => {
+    const prompt = reviewPrompt({
+      ...base,
+      plan: '**Files**',
+      acceptance: [
+        { id: 'A1', statement: 'it truncates', evidence: 'x' },
+        { id: 'A17', statement: 'the CI workflow runs the tests', evidence: 'ci.yml', waived: 'n' },
+      ],
+    })
+    expect(prompt).toContain('The owner waived these')
+    expect(prompt).toContain('- A17: the CI workflow runs the tests')
+    expect(prompt).not.toContain('- A17: the CI workflow runs the tests (evidence')
+    expect(prompt).toContain('- A1: it truncates (evidence: x)')
+  })
+
   it('reviews a plan stored before the field as it was', () => {
     const text = '{"verdict":"approve","summary":"s","findings":[]}'
     expect(withAcceptance(parseVerdict(text), undefined, text).verdict).toBe('approve')
@@ -1336,10 +1373,10 @@ describe('the manifest keys a gate or pnpm reads (#977)', () => {
   it.each(['prettier', 'jscpd', 'eslintConfig', 'pnpm', 'overrides', 'packageManager'])(
     'names "%s" when it changes, is added or is removed',
     (key) => {
-      const base = { name: 'aifactory', [key]: { a: 1 } }
+      const base = { name: 'loopfactory', [key]: { a: 1 } }
       expect(changedGateKeys(manifest(base), manifest({ ...base, [key]: { a: 2 } }))).toEqual([key])
-      expect(changedGateKeys(manifest({ name: 'aifactory' }), manifest(base))).toEqual([key])
-      expect(changedGateKeys(manifest(base), manifest({ name: 'aifactory' }))).toEqual([key])
+      expect(changedGateKeys(manifest({ name: 'loopfactory' }), manifest(base))).toEqual([key])
+      expect(changedGateKeys(manifest(base), manifest({ name: 'loopfactory' }))).toEqual([key])
     },
   )
 

@@ -137,7 +137,7 @@ export function fingerprint(input: FingerprintInput): string {
 /** The folder of the records: under the git common directory (`.git` of the main checkout), which linked worktrees share. */
 export function receiptsFolder(root: string, commonDir: string): string {
   const common = isAbsolute(commonDir) ? commonDir : resolve(root, commonDir)
-  return join(common, 'aifactory-evals', 'passes')
+  return join(common, 'loopfactory-evals', 'passes')
 }
 
 export type Pass = {

@@ -1,5 +1,5 @@
 [Unit]
-Description=aifactory staging (panel, crons and one job worker)
+Description=loopfactory staging (panel, crons and one job worker)
 After=network-online.target
 
 [Service]
@@ -16,7 +16,7 @@ Environment=FACTORY_JOBS=on
 Environment=DATABASE_URL=
 EnvironmentFile=@ROOT@/.env.local
 ExecStartPre=@NODE_BIN@/pnpm run db:check
-# deployStaging restarts this unit and its aifactory-staging-worker@ instances. Override the worker and split-process
+# deployStaging restarts this unit and its loopfactory-staging-worker@ instances. Override the worker and split-process
 # flags even from .env.local.
 ExecStart=/usr/bin/env FACTORY_SELF_DEPLOY_MODE=off FACTORY_JOBS=on FACTORY_SERVER_ONLY=0 FACTORY_WORKER_ONLY=0 @ROOT@/node_modules/.bin/loopzero start
 Restart=always
