@@ -306,8 +306,8 @@ describe('the agents page', () => {
         (li) =>
           li.textContent?.includes(tools.list_tasks) || li.textContent?.includes(tools.retry_task),
       )
-    expect(rows[0].textContent).toContain('só lê')
-    expect(rows[1].textContent).toContain('muda algo, pede seu OK')
+    expect(rows[0].textContent).toContain('Só lê')
+    expect(rows[1].textContent).toContain('Muda algo, pede seu OK')
   })
 
   it('shows the instructions whole, with the places a task fills in marked, and one tab for each variant', async () => {

@@ -291,7 +291,7 @@ describe('task page', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Add truncate' })).toBeDefined())
     expect(screen.getByText('claude-code, attempt 1')).toBeDefined()
     expect(screen.getByText('npm test')).toBeDefined()
-    expect(screen.getByText('passed')).toBeDefined()
+    expect(screen.getByText('Passed')).toBeDefined()
     expect(screen.getByText('# pass 6')).toBeDefined()
     expect(screen.getByText('Attempt 1: changes')).toBeDefined()
     expect(screen.getByText(/reject max below 1/)).toBeDefined()
