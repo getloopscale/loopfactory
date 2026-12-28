@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { errorMessage, isTransientFetchError } from './error-message'
+import { errorMessage, isTransientFetchError, ownMessage } from './error-message'
 
 const fetchFailed = (cause: unknown) => new TypeError('fetch failed', { cause })
 
@@ -82,5 +82,21 @@ describe('errorMessage with an AggregateError as the cause of a fetch failure', 
     const text = errorMessage(e)
     expect(text).toContain('ECONNREFUSED ::1:443')
     expect(text).toContain('ETIMEDOUT 1.2.3.4:443')
+  })
+})
+
+describe('ownMessage', () => {
+  it('is the message of an error and the text of anything else', () => {
+    expect(ownMessage(new Error('boom'))).toBe('boom')
+    expect(ownMessage('text')).toBe('text')
+    expect(ownMessage(42)).toBe('42')
+    expect(ownMessage(undefined)).toBe('undefined')
+  })
+
+  it('leaves the cause out', () => {
+    expect(ownMessage(new Error('a', { cause: new Error('b') }))).toBe('a')
+    expect(ownMessage(fetchFailed(Object.assign(new Error('read'), { code: 'ECONNRESET' })))).toBe(
+      'fetch failed',
+    )
   })
 })

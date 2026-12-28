@@ -19,6 +19,7 @@ import { loadRepoConfig, labelsWithRepoChoice } from './repo-config'
 import { mergeEgress } from './run-support'
 import type { Recipient } from '../knowledge/store'
 import { createIsolatedSandbox, type IsolatedSandboxProvider, type SandboxOwner } from './sandbox'
+import { ownMessage as message } from './error-message'
 
 /** More than this is not a plan an owner will read, and each item is a run that costs money. */
 export const MAX_ITEMS = 10
@@ -95,8 +96,6 @@ export type PlanDeps = {
   /** Where the knowledge base comes from, the same source the runs read. */
   knowledge?: KnowledgeSource
 }
-
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 export type PlannerSession = {
   repository: string
