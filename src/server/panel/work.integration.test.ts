@@ -327,7 +327,7 @@ describe('the repositories page', () => {
     await saveRepository(deps(), 'paulo/app', { fixes: ['  pnpm prettier --write .  '] })
     const [row] = await getDb().select().from(repository)
     expect(row.fixes).toEqual(['pnpm prettier --write .'])
-    for (const fixes of [[''], ['a\nb'], ['x'.repeat(501)], Array(9).fill('x')]) {
+    for (const fixes of [[''], ['a\nb'], ['x'.repeat(2001)], Array(9).fill('x')]) {
       await expect(saveRepository(deps(), 'paulo/app', { fixes })).rejects.toThrow()
     }
   })
