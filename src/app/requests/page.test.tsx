@@ -605,6 +605,32 @@ describe('the business board', () => {
     })
   })
 
+  it('lets only the owner mark an answer as a change of scope or acceptance (#1649)', async () => {
+    const asked = card({ column: 'needs_answer', question: { id: 21, text: 'Restore it?' } })
+    serve({ role: 'pm', cards: [asked] })
+    render(<Page />)
+    expect(await screen.findByText('Restore it?')).toBeDefined()
+    expect(screen.queryByRole('checkbox', { name: en.requests.changesAcceptance })).toBeNull()
+    cleanup()
+    const calls = serve(
+      { role: 'owner', cards: [asked] },
+      { 'POST /api/requests/1/answer': { ok: true } },
+    )
+    render(<Page />)
+    expect(await screen.findByText('Restore it?')).toBeDefined()
+    fireEvent.change(screen.getByLabelText(en.requests.answerLabel), {
+      target: { value: '(a) update the acceptance list.' },
+    })
+    fireEvent.click(screen.getByRole('checkbox', { name: en.requests.changesAcceptance }))
+    fireEvent.click(screen.getByRole('button', { name: en.requests.send }))
+    expect(await screen.findByText(en.requests.answered)).toBeDefined()
+    expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
+      questionId: 21,
+      text: '(a) update the acceptance list.',
+      changesAcceptance: true,
+    })
+  })
+
   it('creates a request, with a description that asks for acceptance criteria for a feature', async () => {
     const calls = serve({}, { 'POST /api/requests': { number: 100, url: 'u' } })
     render(<Page />)

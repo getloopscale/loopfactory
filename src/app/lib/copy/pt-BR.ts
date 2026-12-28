@@ -412,6 +412,8 @@ export const ptBR: Copy = {
     answerLabel: 'Sua resposta',
     waiveDeletedTest: (path: string) =>
       `A remoção de ${path} é desejada: retirar o apontamento da revisão sobre ele`,
+    changesAcceptance:
+      'Esta resposta muda o que o trabalho deve fazer: a revisão avalia o trabalho por ela',
     send: 'Enviar resposta',
     answered: 'Resposta enviada. O trabalho continua.',
     priority: 'Prioridade',

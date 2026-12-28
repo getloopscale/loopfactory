@@ -15,6 +15,8 @@ export const POST = route()
       text: z.string().max(4_000),
       /** Deleted test files the owner waives with this answer (#1642). */
       waiveDeletedTests: z.array(z.string().min(1).max(500)).max(20).optional(),
+      /** The owner's answer changes scope or acceptance: the reviewer holds the work against it (#1649). */
+      changesAcceptance: z.boolean().optional(),
     }),
   )
   .handler(async ({ params, body, ctx }) => {
@@ -28,6 +30,7 @@ export const POST = route()
         body.text,
         undefined,
         body.waiveDeletedTests,
+        body.changesAcceptance,
       )
     } catch (error) {
       return refusal(error)
