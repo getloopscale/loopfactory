@@ -2499,7 +2499,7 @@ export const ptBR: Copy = {
     approveTask: {
       title: 'Aprovar o pull request',
       request: (id: string) =>
-        `Aprovar o PR da tarefa ${id}, no commit em que ele está agora. Isso não faz merge nem release.`,
+        `Aprovar o PR da tarefa ${id}, no commit em que ele está agora. Uma tarefa entregue a uma pessoa vai então para o branch de integração; nada é publicado.`,
     },
     updateRepository: {
       title: 'Salvar configurações',
