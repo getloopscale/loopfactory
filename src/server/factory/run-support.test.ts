@@ -589,6 +589,14 @@ describe('handoffComment', () => {
     ])
   })
 
+  it('says that approving takes the commit to the integration branch and releases nothing', () => {
+    const comment = handoffComment(base)
+    expect(comment).toContain(
+      `**${en.taskActions.approve}**: the factory takes this commit to the integration branch and releases nothing.`,
+    )
+    expect(comment).not.toContain('merges nothing')
+  })
+
   it('lists the decisions outcome() allows in handoff and none it refuses', () => {
     const comment = handoffComment(base)
     const allowed = HANDOFF_DECISIONS.filter(

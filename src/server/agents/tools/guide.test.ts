@@ -8,7 +8,36 @@ const store = vi.hoisted(() => ({
 vi.mock('../../code/store', () => store)
 vi.mock('../../db', () => ({ getDb: () => ({}) }))
 
-import { CODE_EVENTS_PAGE, codeSessionTool, codeSessionsTool } from './guide'
+/** The task approve_task reads, and the approvals it records. */
+const tasks = vi.hoisted(() => ({
+  row: { id: 9, stage: 'done', headSha: 'bbbbbbb2222' } as Record<string, unknown>,
+  inserted: [] as unknown[],
+}))
+vi.mock('../../panel/deps', () => {
+  /** A query of any shape: every step returns the chain, and awaiting it gives `rows`. */
+  const chain = (rows: () => unknown[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, key) =>
+        key === 'then'
+          ? (resolve: (v: unknown) => void, reject: (e: unknown) => void) =>
+              Promise.resolve().then(rows).then(resolve, reject)
+          : () => chain(rows),
+    })
+  return {
+    actionDeps: () => ({
+      db: {
+        select: () => chain(() => [tasks.row]),
+        insert: () => {
+          tasks.inserted.push(tasks.row.headSha)
+          return chain(() => [{ id: 3 }])
+        },
+      },
+    }),
+    workDeps: () => ({}),
+  }
+})
+
+import { approveTool, CODE_EVENTS_PAGE, codeSessionTool, codeSessionsTool } from './guide'
 
 /** The handler answers with the JSON the model reads. */
 const run = async (t: unknown, input: unknown) =>
@@ -83,5 +112,36 @@ describe('the code session tools of the Code Mode guide', () => {
 
   it('bounds the page', () => {
     expect(CODE_EVENTS_PAGE).toBe(100)
+  })
+})
+
+describe('approve_task', () => {
+  const approveWith = (input: unknown) =>
+    (approveTool as unknown as { handler: (i: unknown) => Promise<string> }).handler(input)
+
+  beforeEach(() => {
+    tasks.inserted = []
+  })
+
+  it('refuses a head that moved since the commit the owner saw, naming both', async () => {
+    await expect(approveWith({ id: 9, sha: 'aaaaaaa1111' })).rejects.toThrow(
+      /aaaaaaa1111.*bbbbbbb2222/,
+    )
+    expect(tasks.inserted).toEqual([])
+  })
+
+  it('approves at the current head when sha matches or is left out', async () => {
+    expect(await approveWith({ id: 9, sha: 'bbbbbbb2222' })).toBe(
+      'Task 9 was approved at bbbbbbb2222.',
+    )
+    expect(await approveWith({ id: 9 })).toBe('Task 9 was approved at bbbbbbb2222.')
+    expect(tasks.inserted).toEqual(['bbbbbbb2222', 'bbbbbbb2222'])
+  })
+
+  it('no longer says an approval merges nothing', () => {
+    const text = JSON.stringify(approveTool)
+    expect(text).not.toContain('does not merge')
+    expect(text).toContain('integration branch')
+    expect(text).toContain('releases nothing')
   })
 })
