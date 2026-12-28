@@ -158,6 +158,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The outcome of each pass reaches LoopTrace with its score. The score went as an OTLP integer, which OTLP JSON writes as a string, and LoopTrace keeps only a number, so every outcome arrived with a label and no score, and the monitor of a configuration watch could never breach. It now goes as a double. Outcomes already sent stay unscored in LoopTrace and count in a monitor's window as passes that did not go bad, until 30 newer outcomes push them out (#1669)
 - On a narrow screen, the buttons and tags of a row move under its text when less than 128px is left for it, so a repository keeps its name. A long note beside a page title wraps instead of running off the screen.
 - A task waiting on the builder's question can be answered on its own page, as on the business board, instead of only in a comment on the issue. When the agent asked before any check ran, the question and the Evidence tab say that no check ran and that the checks run after the answer, instead of a bare "No checks have run yet." (#1693)
 - The factory's crons no longer lose a tick when its timer fires a millisecond early. The scheduler counted the next tick from that moment and the two attempts lost the lock to each other, which dropped 883 ticks a day in production, the self-deploy passes among them. A patch of `loopzero` 0.8.0 holds the fix until a release has it (getloopscale/loopzero#214).
