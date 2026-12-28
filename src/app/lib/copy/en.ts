@@ -157,6 +157,8 @@ export const en = {
     answerLabel: 'Your answer',
     waiveDeletedTest: (path: string) =>
       `The deletion of ${path} is wanted: withdraw the review's finding for it`,
+    changesAcceptance:
+      'This answer changes what the work must do: the review holds the work against it',
     send: 'Send answer',
     answered: 'Answer sent. The work goes on.',
     priority: 'Priority',

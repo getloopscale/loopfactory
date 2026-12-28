@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Each coordinator pass logs `release_train_skipped` with every enabled repository the release train reads no release for and why: it keeps its own merge, or its release mode is `manual` (#1550)
 - A `go` sandbox image for Go repositories, chosen on the page of the repository like `browser`: Go, `task` and `golangci-lint` on top of the default image (`ops/sandbox/Dockerfile.go`), modules from `proxy.golang.org` checked against `sum.golang.org`, both on the allowlist without a credential, and a newer Go that `go.work` or `go.mod` declares fetched the same way. The Docker provider builds it on first use, E2B starts from `pnpm e2b:template --go`, and Vercel Sandbox refuses it. The doctor reads `go.work` and `go.mod` and says when a Go repository needs the Go image or checks of its own (#1553)
 - A repository can set a commit author (name and email) under its settings, and every commit the factory makes there carries it: the builder's, the merge agent's and the factory's own merges, with no trailer. The GitHub App stays the committer and the commits stay unsigned, so GitHub shows no Verified badge; merges GitHub makes itself keep the App as author. Without it nothing changes (#1551)
 - The panel signs its owner in with GitHub or Google, through the LoopZero plugins `loopzero-auth-github`, `loopzero-auth-google` and `loopzero-auth-access`. Only the accounts in `FACTORY_OWNER_GITHUB_IDS` (numeric ids) and `FACTORY_OWNER_GOOGLE_EMAILS` (verified e-mails) get in; any other account lands back on the login page with a message and no session. The login page shows a button for each provider whose credentials are set, and the token still works
@@ -146,6 +147,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- An owner's answer on the board that changes scope or acceptance (the owner ticks "This answer changes what the work must do" on the answer form, or waives a deleted test file) becomes the owner correction of the task: the resumed builder, every review and every rework get it, through later questions too, so the reviewer no longer refuses a change the owner decided as "not in the plan". Other answers stay the builder's alone (#1649)
 - A check or fix command may be up to 2000 characters, up from 500, so a `go test` that names the tests it skips fits in one check (#1646)
 - `pnpm evals:check` gives the copy of the database time in proportion to its size (five minutes, or 2 MB/s when that is longer), so a 2.2 GB database no longer times out the dump before anything is measured (#1645)
 - The `go` sandbox image carries `helmfile` 1.8.7, `promtool` 2.55.1, helm-unittest 1.3.0 (as `untt`) and PyYAML, each archive checked against the SHA-256 getloopscale/loop-runtime pins, so a check can run its chart tests (#1644)
