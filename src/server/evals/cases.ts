@@ -1,5 +1,8 @@
+import { createHash, randomBytes } from 'node:crypto'
+
 import { skillRoots } from '../../shared/skills'
 import type { CheckSpec } from '../factory/evidence'
+import { repoItemRef } from '../factory/item-ref'
 import type { ScriptChange } from '../factory/guards'
 
 /** A task the factory delivered, as the database recorded its last run. */
@@ -94,10 +97,39 @@ export function selectCandidates(
   pool: Candidate[],
   options: { count: number; maxDurationMs: number },
 ): Candidate[] {
-  const usable = pool
-    .filter((c) => c.durationMs <= options.maxDurationMs && c.checks.length > 0 && c.costUsd > 0)
-    .sort((a, b) => b.taskId - a.taskId)
+  const usable = usableCandidates(pool, options.maxDurationMs).sort((a, b) => b.taskId - a.taskId)
   return inTurn(byRepository(usable), options.count)
+}
+
+const usableCandidates = (pool: Candidate[], maxDurationMs: number) =>
+  pool.filter((c) => c.durationMs <= maxDurationMs && c.checks.length > 0 && c.costUsd > 0)
+
+/** The id a candidate's case gets: `owner/repo#issue`, as `toCase` writes it. */
+export const candidateId = (c: Pick<Candidate, 'repository' | 'issueNumber'>): string =>
+  repoItemRef(c.repository, c.issueNumber)
+
+/** A fresh seed for `drawHeldOut`, recorded on the receipt so the draw can be repeated. */
+export const newSeed = (): string => randomBytes(8).toString('hex')
+
+/**
+ * The held-out cases of one evaluation (#1658): delivered tasks the fixed set (`fixedIds`) does not contain, drawn
+ * by `seed`, so a change tuned to the fixed cases cannot fit them too. The same seed and pool draw the same
+ * candidates; the usable ones are those `selectCandidates` keeps. Every candidate is ranked, so a caller that
+ * cannot turn one into a case can take the next.
+ */
+export function drawHeldOut(
+  pool: Candidate[],
+  options: { fixedIds: string[]; count: number; seed: string; maxDurationMs: number },
+): Candidate[] {
+  const fixed = new Set(options.fixedIds)
+  const rank = (c: Candidate) =>
+    createHash('sha256').update(`${options.seed}:${c.taskId}`).digest('hex')
+  return usableCandidates(pool, options.maxDurationMs)
+    .filter((c) => !fixed.has(candidateId(c)))
+    .map((c) => ({ c, key: rank(c) }))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.c.taskId - b.c.taskId))
+    .slice(0, Math.max(0, options.count))
+    .map(({ c }) => c)
 }
 
 /**

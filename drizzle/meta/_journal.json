@@ -677,8 +677,15 @@
     {
       "idx": 96,
       "version": "7",
+      "when": 1798460002349,
+      "tag": "0099_configuration_watch",
+      "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
       "when": 1798461237330,
-      "tag": "0099_trace_outcome",
+      "tag": "0100_trace_outcome",
       "breakpoints": true
     }
   ]
