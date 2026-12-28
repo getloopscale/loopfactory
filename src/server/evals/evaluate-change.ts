@@ -320,7 +320,10 @@ export async function evaluateChange(
         stale = head !== receipt.trustedCommit
       }
     } catch {
-      evaluation = { ...receipt, error: 'Could not confirm the receipt, the issue and the integration branch after the evaluation',
+      evaluation = {
+        ...receipt,
+        error:
+          'Could not confirm the receipt, the issue and the integration branch after the evaluation',
       }
     }
     if (number && stale !== undefined) {
