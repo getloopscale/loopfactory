@@ -1,0 +1,202 @@
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+
+import { migrate } from 'drizzle-orm/node-postgres/migrator'
+import { getStorageManager } from 'loopzero/server/storage'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { getDb, getPool, readDatabaseUrl } from '../db'
+import { storageFromUrl } from '../db/config'
+import { agentRun, ingress, stageEvent, task } from '../db/schema'
+import { settleOutcome, settleOutcomes } from './outcome-store'
+import { spanIdOf, traceIdOf } from './spans'
+
+type Queued = { name: string; input: { runId: number; outcome?: string }; idempotencyKey: string }
+const queued: Queued[] = []
+const enqueueInTransaction = vi.fn(async (_client: unknown, job: Queued) => {
+  queued.push(job)
+  return { jobId: String(queued.length) }
+})
+vi.mock('../factory/job-backend', () => ({ jobBackend: () => ({ enqueueInTransaction }) }))
+
+let server: Server
+let received: string[]
+let endpoint: string
+
+beforeAll(async () => {
+  getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
+  await migrate(getDb(), { migrationsFolder: 'drizzle' })
+})
+afterAll(() => getStorageManager().dispose())
+
+beforeEach(async () => {
+  queued.length = 0
+  enqueueInTransaction.mockClear()
+  received = []
+  await getPool().query(
+    'truncate table trace_outcome, stage_event, agent_event, agent_run, task, ingress restart identity cascade',
+  )
+  server = createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      received.push(body)
+      res.statusCode = 200
+      res.end('{}')
+    })
+  })
+  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
+  endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/traces`
+  process.env.FACTORY_TRACE_ENDPOINT = endpoint
+})
+
+afterEach(async () => {
+  delete process.env.FACTORY_TRACE_ENDPOINT
+  await new Promise((ok) => server.close(ok))
+})
+
+const minute = (m: number) => new Date(Date.UTC(2026, 11, 28, 9, m))
+
+async function aTask() {
+  const [i] = await getDb()
+    .insert(ingress)
+    .values({
+      deliveryId: 'd-outcome',
+      event: 'issues',
+      payload: {},
+      outcome: 'task_created',
+      code: 'issue_labeled',
+      reason: 'r',
+    })
+    .returning({ id: ingress.id })
+  const [row] = await getDb()
+    .insert(task)
+    .values({
+      ingressId: i!.id,
+      repository: 'o/outcome',
+      issueNumber: 1663,
+      issueTitle: 't',
+      issueBody: '',
+    } as never)
+    .returning()
+  return row!
+}
+
+async function aPass(taskId: number, role: 'builder' | 'reviewer', at: Date) {
+  const [row] = await getDb()
+    .insert(agentRun)
+    .values({ taskId, role, harness: 'claude', attempt: 1, durationMs: 10, ok: true, at })
+    .returning({ id: agentRun.id })
+  return row!.id
+}
+
+const stage = (taskId: number, s: 'intake' | 'released', at: Date, detail?: unknown) =>
+  getDb()
+    .insert(stageEvent)
+    .values({ taskId, stage: s, detail: detail ?? null, at })
+
+// The jobs as the queue runs them, handed to the `export-trace` handler.
+const runQueued = async () => {
+  const job = (await import('../jobs/export-trace')).default
+  for (const q of queued) {
+    await job.handler({
+      input: q.input as never,
+      inputs: [q.input as never],
+      traceId: 't',
+      attempt: 1,
+      signal: new AbortController().signal,
+      extendLease: async () => {},
+      queue: undefined as never,
+    })
+  }
+}
+
+type Span = {
+  traceId: string
+  spanId: string
+  parentSpanId: string
+  attributes: { key: string; value: Record<string, unknown> }[]
+}
+const sentSpans = () =>
+  received.flatMap((body) =>
+    (
+      JSON.parse(body) as { resourceSpans: { scopeSpans: { spans: Span[] }[] }[] }
+    ).resourceSpans.flatMap((r) => r.scopeSpans.flatMap((s) => s.spans)),
+  )
+const attr = (span: Span, key: string) =>
+  Object.values(span.attributes.find((a) => a.key === key)?.value ?? {})[0]
+
+describe('task outcome to Looptrace', () => {
+  it('a released task with one review round queues one outcome export per pass, scored 1', async () => {
+    const t = await aTask()
+    const builder = await aPass(t.id, 'builder', minute(1))
+    const reviewer = await aPass(t.id, 'reviewer', minute(2))
+    await stage(t.id, 'intake', minute(0))
+    await stage(t.id, 'released', minute(5), { mergeSha: 'abc' })
+
+    const result = await settleOutcomes(getDb(), minute(10))
+    expect(result).toEqual({ outcomes: 1, queued: 2 })
+    expect(queued.map((q) => q.input)).toEqual([
+      { runId: builder, outcome: 'released' },
+      { runId: reviewer, outcome: 'released' },
+    ])
+    expect(queued.map((q) => q.name)).toEqual(['export-trace', 'export-trace'])
+
+    await runQueued()
+    const spans = sentSpans()
+    expect(spans).toHaveLength(2)
+    for (const [i, runId] of [builder, reviewer].entries()) {
+      const span = spans[i]!
+      expect(span.traceId).toBe(traceIdOf(runId))
+      expect(span.parentSpanId).toBe(spanIdOf(runId, 'root'))
+      expect(span.spanId).not.toBe(spanIdOf(runId, 'root'))
+      expect(attr(span, 'eval.outcome.label')).toBe('released')
+      expect(attr(span, 'eval.outcome.score')).toBe('1')
+      expect(attr(span, 'eval.outcome.explanation')).toBe('released with no send-back')
+    }
+  })
+
+  it('a sent back task is labelled sent_back with score 0', async () => {
+    const t = await aTask()
+    const builder = await aPass(t.id, 'builder', minute(1))
+    await stage(t.id, 'intake', minute(3), { decision: 'request_changes', note: 'wrong file' })
+    // A pass after the send-back is not the one that was sent back.
+    await aPass(t.id, 'builder', minute(4))
+
+    await settleOutcomes(getDb(), minute(10))
+    expect(queued.map((q) => q.input)).toEqual([{ runId: builder, outcome: 'sent_back' }])
+    await runQueued()
+    const [span] = sentSpans()
+    expect(span!.traceId).toBe(traceIdOf(builder))
+    expect(attr(span!, 'eval.outcome.label')).toBe('sent_back')
+    expect(attr(span!, 'eval.outcome.score')).toBe('0')
+    expect(attr(span!, 'eval.outcome.explanation')).toBe('sent back: wrong file')
+  })
+
+  it('settling the same outcome twice queues nothing the second time', async () => {
+    const t = await aTask()
+    await aPass(t.id, 'builder', minute(1))
+    await stage(t.id, 'released', minute(5))
+    expect((await settleOutcomes(getDb(), minute(10))).queued).toBe(1)
+    expect(await settleOutcomes(getDb(), minute(11))).toEqual({ outcomes: 1, queued: 0 })
+    const settled = {
+      taskId: t.id,
+      label: 'released' as const,
+      score: 1,
+      reason: 'r',
+      at: minute(5),
+    }
+    expect(await settleOutcome(settled)).toEqual([])
+    expect(queued).toHaveLength(1)
+  })
+
+  it('claims and queues nothing without a trace endpoint', async () => {
+    delete process.env.FACTORY_TRACE_ENDPOINT
+    const t = await aTask()
+    await aPass(t.id, 'builder', minute(1))
+    await stage(t.id, 'released', minute(5))
+    expect(await settleOutcomes(getDb(), minute(10))).toEqual({ outcomes: 0, queued: 0 })
+    expect(queued).toEqual([])
+    expect((await getPool().query('select * from trace_outcome')).rows).toEqual([])
+  })
+})

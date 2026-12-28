@@ -32,7 +32,7 @@ export type PassEvent = {
 }
 
 type Value = string | number | boolean
-type Attributes = Record<string, Value | null | undefined>
+export type Attributes = Record<string, Value | null | undefined>
 
 /** The attribute Looptrace groups traces into sessions by (assumed: its source was not reachable). */
 export const SESSION_ATTRIBUTE = 'session.id'
@@ -51,7 +51,7 @@ export const spanIdOf = (runId: number, seq: number | 'root') =>
 
 const nano = (at: number) => String(BigInt(Math.trunc(at)) * 1_000_000n)
 
-function attributes(values: Attributes) {
+export function attributes(values: Attributes) {
   return Object.entries(values).flatMap(([key, value]) => {
     if (value === null || value === undefined) return []
     const wrapped =
