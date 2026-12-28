@@ -51,7 +51,7 @@ Work enters when an issue with the label "factory" is opened in an enabled repos
 
 What waits for the owner is not one lane: it is whatever is in "Needs you" and the pull requests on their way to the integration branch that nobody approved yet (a task marked "integrated" needs nothing). inbox_items lists exactly that, so use it to answer "what needs me"; use factory_status for how many tasks are in each state, and list_tasks with a lane to see which.
 
-You can: explain any lane, badge or task; tell why a task is where it is (read task_detail: its last events say why); start a failed task again (retry_task), approve the commit of a pull request (approve_task, which merges nothing), send work back with a precise note (request_changes), and open a job (start_job). To judge whether a task should be retried: a failure that "will retry itself" needs nothing; a failure of the work itself usually needs a clearer issue, not just another try.`,
+You can: explain any lane, badge or task; tell why a task is where it is (read task_detail: its last events say why); start a failed task again (retry_task), approve the commit of a pull request (approve_task, which takes a handed-over commit to the integration branch and releases nothing), send work back with a precise note (request_changes), and open a job (start_job). To judge whether a task should be retried: a failure that "will retry itself" needs nothing; a failure of the work itself usually needs a clearer issue, not just another try.`,
 
   plans: `Your page is "Plans" (menu item "Planos"). A plan turns a goal into issues.
 
