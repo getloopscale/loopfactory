@@ -237,3 +237,32 @@ export const CONFIGURATION_WATCH: ConfigurationWatchConfig = {
   minAfterPoints: 3,
   sigmas: 3,
 }
+
+/**
+ * The LoopTrace monitor a configuration watch creates over the outcome of the factory's passes (#1669). A pass is
+ * bad when its outcome scored below 1, that is, it did not end released with no send-back that stands
+ * (`outcomeScore` in `trace/outcome.ts`). The monitor breaches when `k` of the last `windowSize` passes are bad, `k`
+ * the smallest count a window of the rate before the integration reaches with a chance of at most `alpha`
+ * (`breachCount` in `binomial.ts`).
+ */
+export type OutcomeMonitorConfig = {
+  windowSize: number
+  alpha: number
+  /** The days before the integration whose outcomes give the rate the window is compared with. */
+  baselineDays: number
+  /** Fewer outcomes than this in those days, and `fallbackRate` is used instead. */
+  minOutcomes: number
+  /**
+   * The bad rate of production on 2026-12-28: 1377 of 3476 outcomes were sent back, about 0.40. A watch whose days
+   * before hold too few outcomes to measure a rate of their own is compared with it.
+   */
+  fallbackRate: number
+}
+
+export const OUTCOME_MONITOR: OutcomeMonitorConfig = {
+  windowSize: 30,
+  alpha: 0.05,
+  baselineDays: 14,
+  minOutcomes: 50,
+  fallbackRate: 0.4,
+}

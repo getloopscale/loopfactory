@@ -102,45 +102,71 @@ function line(r: Regression): string {
   )
 }
 
-/** The body of the revert: the integration, every indicator that left its band, and who decides. */
-export function revertBody(w: OpenConfigurationWatch, regressions: Regression[]): string {
+/**
+ * What made a watch open its revert, as the revert and the issue say it: the factory's own indicators that left
+ * their band, or a LoopTrace monitor over the outcome of its passes that breached (#1669).
+ */
+export type RevertSignal = {
+  /** What the watch row records as its indicator. */
+  indicator: string
+  /** The end of the revert's title. */
+  headline: string
+  /** What happened since the integration, as the end of a sentence of the revert's body. */
+  since: string
+  /** The first sentence of the comment on the issue. */
+  summary: string
+  /** One line of Markdown for each thing seen, with its numbers. */
+  lines: string[]
+}
+
+/** The signal of indicators that left their band. */
+export function regressionSignal(regressions: Regression[]): RevertSignal {
+  return {
+    indicator: regressions.map((r) => r.metric).join(', '),
+    headline: `${regressions[0].metric} left its band`,
+    since: 'an indicator it watches left its control band over the deliveries since',
+    summary: 'After this change was integrated, an indicator of the factory left its control band.',
+    lines: regressions.map(line),
+  }
+}
+
+/** The body of the revert: the integration, what was seen since, and who decides. */
+export function revertBody(w: OpenConfigurationWatch, seen: RevertSignal): string {
   return [
-    `The factory integrated a change to its own agent configuration in #${w.pullRequestNumber} (merge commit \`${w.sha.slice(0, 7)}\`) for ${issueRef(w.issueNumber)} (${w.issueTitle}). Its evaluation passed, but an indicator it watches left its control band over the deliveries since:`,
+    `The factory integrated a change to its own agent configuration in #${w.pullRequestNumber} (merge commit \`${w.sha.slice(0, 7)}\`) for ${issueRef(w.issueNumber)} (${w.issueTitle}). Its evaluation passed, but ${seen.since}:`,
     '',
-    ...regressions.map(line),
+    ...seen.lines,
     '',
     `This pull request reverts #${w.pullRequestNumber}. The factory opened it and will not merge it: a person decides, because the indicators are a sample too, and later commits may build on the one it undoes.`,
     '',
   ].join('\n')
 }
 
-/** The comment on the issue: the same indicators, and the revert when there is one. */
-function issueComment(regressions: Regression[], revertUrl: string | null): string {
+/** The comment on the issue: the same signal, and the revert when there is one. */
+function issueComment(signal: RevertSignal, revertUrl: string | null): string {
   return [
     revertUrl
-      ? `After this change was integrated, an indicator of the factory left its control band. The factory opened ${revertUrl} to revert it; a person reviews and merges it, or closes it.`
-      : 'After this change was integrated, an indicator of the factory left its control band. GitHub did not open the revert, so a person decides what to do.',
+      ? `${signal.summary} The factory opened ${revertUrl} to revert it; a person reviews and merges it, or closes it.`
+      : `${signal.summary} GitHub did not open the revert, so a person decides what to do.`,
     '',
-    ...regressions.map(line),
+    ...signal.lines,
   ].join('\n')
 }
 
 /**
  * A regressed watch: claimed from `watching` before anything is opened, so a second signal on the same
- * integration (another pass, another indicator) opens no second revert. A revert GitHub refuses, a label or a
- * comment that fails is written in the detail and never tried again.
+ * integration (another pass, another indicator, a LoopTrace monitor) opens no second revert. A revert GitHub
+ * refuses, a label or a comment that fails is written in the detail and never tried again. False when the watch
+ * was no longer `watching`, so nothing was opened.
  */
-async function revert(
+export async function revertWatch(
   deps: ConfigWatchGithub,
   store: ConfigWatchStore,
   w: OpenConfigurationWatch,
-  regressions: Regression[],
-  result: ConfigWatchResult,
-): Promise<void> {
-  const indicator = regressions.map((r) => r.metric).join(', ')
-  const detail = regressions.map(line).join('\n')
-  if (!(await store.claim(w.id, indicator, detail))) return
-  result.reverted.push(w.id)
+  signal: RevertSignal,
+): Promise<boolean> {
+  const detail = signal.lines.join('\n')
+  if (!(await store.claim(w.id, signal.indicator, detail))) return false
   const notes: string[] = [detail]
   let revertUrl: string | null = null
   let token: string
@@ -149,12 +175,12 @@ async function revert(
   } catch (error) {
     notes.push(`no revert was opened, no token: ${errorMessage(error)}`)
     await store.finish(w.id, 'reverting', { status: 'reverted', detail: notes.join('\n') })
-    return
+    return true
   }
   try {
     const made = await deps.api.revertPullRequest(w.repository, token, w.pullRequestNumber, {
-      title: `Revert: ${w.issueTitle} (${issueRef(w.issueNumber)}): ${regressions[0].metric} left its band`,
-      body: revertBody(w, regressions),
+      title: `Revert: ${w.issueTitle} (${issueRef(w.issueNumber)}): ${signal.headline}`,
+      body: revertBody(w, signal),
     })
     revertUrl = made.url
   } catch (error) {
@@ -171,7 +197,7 @@ async function revert(
       w.repository,
       token,
       w.issueNumber,
-      issueComment(regressions, revertUrl),
+      issueComment(signal, revertUrl),
     )
   } catch (error) {
     notes.push(`the issue got no comment: ${errorMessage(error)}`)
@@ -181,6 +207,7 @@ async function revert(
     revertUrl,
     detail: notes.join('\n'),
   })
+  return true
 }
 
 /**
@@ -208,7 +235,8 @@ export async function settleWatches(
         config,
       )
       if (verdict.kind === 'regressed') {
-        await revert(deps, store, w, verdict.regressions, result)
+        if (await revertWatch(deps, store, w, regressionSignal(verdict.regressions)))
+          result.reverted.push(w.id)
       } else if (verdict.kind === 'clear') {
         const detail = `no indicator left its band in ${config.watchDays} days; ${verdict.compared} compared`
         if (await store.finish(w.id, 'watching', { status: 'clear', detail }))
@@ -299,7 +327,7 @@ export async function startConfigurationWatches(
 }
 
 /** The store of the watches in the database: each change only from the status it expects. */
-function databaseStore(db: Database, now: Date): ConfigWatchStore {
+export function databaseStore(db: Database, now: Date): ConfigWatchStore {
   return {
     async claim(id, indicator, detail) {
       const taken = await db
