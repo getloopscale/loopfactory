@@ -7,12 +7,14 @@ import { engineRoutePath, TRACE_ROUTES, type TraceRoute } from './contract'
 import { listItemSchema } from './search'
 
 /**
- * LoopTrace's own `/openapi.json`, served by its Hono app at loop-trace `f83fa740` (develop, 2026-12-28). A new
- * call the factory makes goes into `TRACE_ROUTES`, and this test fails until the recorded document lists it.
+ * LoopTrace's own `/openapi.json`, served by its Hono app at loop-trace `7408a5fb` (develop, 2026-12-28), with the
+ * experiment routes mounted: `createApp` registers them only when it is given their dependencies, so the recording
+ * passed a stub for those as it did for the span repository. A new call the factory makes goes into `TRACE_ROUTES`,
+ * and this test fails until the recorded document lists it.
  */
 const document = JSON.parse(
   readFileSync(
-    join(__dirname, '../../test/recorded/looptrace-f83fa740-2026-12-28-openapi.json'),
+    join(__dirname, '../../test/recorded/looptrace-7408a5fb-2026-12-28-openapi.json'),
     'utf8',
   ),
 ) as {
