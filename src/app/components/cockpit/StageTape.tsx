@@ -1,3 +1,4 @@
+import { Badge } from '@getloopscale/ui'
 import { LANES, type CockpitState, type Lane } from '../../lib/cockpit'
 
 /** The colour of each state, as a fill. */
@@ -47,9 +48,9 @@ export function StageTape({
 /** The dot and the word for who moves a task next. */
 export function StatePill({ state, label }: { state: CockpitState; label: string }) {
   return (
-    <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-muted px-2 py-0.5 font-mono text-[11px] text-foreground/80">
+    <Badge>
       <span aria-hidden className={`size-1.5 rounded-full ${DOT[state]}`} />
       {label}
-    </span>
+    </Badge>
   )
 }
