@@ -14,6 +14,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { CHECK_IMPLEMENTATION, AGENT_CONFIGURATION, FACTORY_REPOSITORY } from './cases'
 import { bundles, checkoutGroups, executablePaths } from '../factory/skill-source'
 import type { Judgement } from './judge-case'
+import type { LooptraceRecord } from './looptrace-experiment'
 
 /**
  * A recorded pass of the deploy check: what a check that measured the whole quick set, and the
@@ -150,6 +151,8 @@ export type Pass = {
   caseJudge: { advisory: true; results: { id: string; verdict: Judgement }[] }
   /** The held-out cases this pass drew (#1658): the seed repeats the draw, the ids name what it ran. */
   heldOut?: { seed: string; ids: string[] }
+  /** The pass's paired experiment in LoopTrace (verdict, interval, minimum detectable effect, run ids), or why it was not reached (#1668). */
+  looptrace?: LooptraceRecord
 }
 
 /** The quick cases and judge cases a pass has to cover; nothing skipped, none failed. */
