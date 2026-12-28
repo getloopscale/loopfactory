@@ -143,7 +143,7 @@ function sandbox(world: World = {}) {
     }
     if (command.endsWith('&& fix-it')) return { ...world.fix } as Reply
     const test = command.includes('pnpm test') || command.endsWith('&& npm test')
-    if (command.startsWith('cd /tmp/aifactory-base') && test)
+    if (command.startsWith('cd /tmp/loopfactory-base') && test)
       return { exitCode: baseExits.shift() ?? 0, stdout: 'ran' }
     if (command.includes('pnpm test:integration'))
       return { exitCode: world.integrationExit ?? 0, stdout: world.integrationOutput ?? '' }
@@ -167,7 +167,7 @@ const deps = (provider: FakeSandbox, builder: CodingHarness, reviewer: CodingHar
   sandbox: provider,
   builder,
   reviewer,
-  author: { name: 'aifactory', email: 'factory@example.com' },
+  author: { name: 'loopfactory', email: 'factory@example.com' },
 })
 
 afterEach(() => {
@@ -564,8 +564,8 @@ describe('runCase', () => {
       const result = await runCase(deps(provider, builder, reviewer), evalCase)
 
       expect(result.passed).toBe(false)
-      expect(provider.backend.commands.some((c) => c.includes('worktree add --detach /tmp/aifactory-proof'))).toBe(true)
-      expect(provider.backend.commands.some((c) => c.includes('worktree remove --force /tmp/aifactory-proof'))).toBe(true)
+      expect(provider.backend.commands.some((c) => c.includes('worktree add --detach /tmp/loopfactory-proof'))).toBe(true)
+      expect(provider.backend.commands.some((c) => c.includes('worktree remove --force /tmp/loopfactory-proof'))).toBe(true)
     })
 
     it('sends the finding to the rework and runs the proof once across two rounds on one head', async () => {
@@ -582,7 +582,7 @@ describe('runCase', () => {
       expect(reviewer.prompts).toHaveLength(2)
       expect(builder.prompts[2]).toContain('the tests this work adds pass without the change')
       const adds = provider.backend.commands.filter((c) =>
-        c.includes('worktree add --detach /tmp/aifactory-proof'),
+        c.includes('worktree add --detach /tmp/loopfactory-proof'),
       )
       expect(adds).toHaveLength(1)
     })
@@ -596,7 +596,7 @@ describe('runCase', () => {
       const run = reviewer.run
       reviewer.run = async (backend, input) => {
         proofEndedFirst ??= provider.backend.commands.some((c) =>
-          c.includes('worktree remove --force /tmp/aifactory-proof'),
+          c.includes('worktree remove --force /tmp/loopfactory-proof'),
         )
         return run(backend, input)
       }
@@ -616,18 +616,18 @@ describe('runCase', () => {
       const result = await runCase(deps(provider, builder, reviewer), evalCase)
 
       expect(result.passed).toBe(true)
-      expect(provider.backend.commands.some((c) => c.includes('/tmp/aifactory-proof'))).toBe(true)
+      expect(provider.backend.commands.some((c) => c.includes('/tmp/loopfactory-proof'))).toBe(true)
     })
 
     it('runs only the changed test files on the base when the test script is vitest, as the factory does (#721)', async () => {
       vi.stubEnv('FACTORY_TEST_PROOF_MODE', 'auto')
       const provider = withTests(sandbox())
       const execute = provider.backend.execute.bind(provider.backend)
-      const report = { testResults: [{ name: '/tmp/aifactory-proof/src/a.test.ts', status: 'failed', assertionResults: [{ status: 'failed' }] }] }
+      const report = { testResults: [{ name: '/tmp/loopfactory-proof/src/a.test.ts', status: 'failed', assertionResults: [{ status: 'failed' }] }] }
       provider.backend.execute = async (command: string) =>
-        command === 'cat /tmp/aifactory-proof/package.json'
+        command === 'cat /tmp/loopfactory-proof/package.json'
           ? { stdout: JSON.stringify({ scripts: { test: 'vitest run' } }), stderr: '', exitCode: 0, timedOut: false }
-          : command === 'cat /tmp/aifactory-proof-report.json'
+          : command === 'cat /tmp/loopfactory-proof-report.json'
             ? { stdout: JSON.stringify(report), stderr: '', exitCode: 0, timedOut: false }
             : execute(command)
       const builder = agent('builder', planned(built('done', 0.3)))
@@ -637,7 +637,7 @@ describe('runCase', () => {
 
       expect(result.passed).toBe(true)
       expect(provider.backend.commands.some((c) => c.includes('xargs -0 ./node_modules/.bin/vitest run'))).toBe(true)
-      expect(provider.backend.commands).not.toContain('cd /tmp/aifactory-proof && pnpm test')
+      expect(provider.backend.commands).not.toContain('cd /tmp/loopfactory-proof && pnpm test')
     })
 
     it('runs nothing in off', async () => {
@@ -648,7 +648,7 @@ describe('runCase', () => {
 
       await runCase(deps(provider, builder, reviewer), evalCase)
 
-      expect(provider.backend.commands.some((c) => c.includes('/tmp/aifactory-proof'))).toBe(false)
+      expect(provider.backend.commands.some((c) => c.includes('/tmp/loopfactory-proof'))).toBe(false)
     })
   })
 
@@ -1197,7 +1197,7 @@ describe('runCase', () => {
     expect(result.reason).toContain('so the case measures its base, not the agents')
     expect(result.cause).toBe('base')
     expect(failedForEnvironment(result)).toBe(true)
-    expect(provider.backend.commands.some((c) => c.startsWith('cd /tmp/aifactory-base &&'))).toBe(
+    expect(provider.backend.commands.some((c) => c.startsWith('cd /tmp/loopfactory-base &&'))).toBe(
       true,
     )
   })

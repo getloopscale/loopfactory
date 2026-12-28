@@ -587,7 +587,7 @@ export class FakeRepository {
 export class FakeGithub implements GithubApi {
   /** What the App may do and hears, which `appClient` answers from. */
   readonly app: FakeApp = {
-    slug: 'aifactory',
+    slug: 'loopfactory',
     permissions: {
       metadata: 'read',
       contents: 'write',

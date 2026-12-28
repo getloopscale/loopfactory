@@ -33,7 +33,7 @@ function parsed(session: unknown): PanelSession | null {
   return null
 }
 
-export const COOKIE = 'aifactory_panel'
+export const COOKIE = 'loopfactory_panel'
 /** LoopZero reads `maxAge` in seconds, for the expiry it seals and for the cookie's `Max-Age`. */
 const WEEK_SECONDS = 7 * 24 * 3600
 export const MIN_SECRET = 32

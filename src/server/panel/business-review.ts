@@ -34,7 +34,7 @@ type Issue = { number: number; url: string }
 const now = (deps: BusinessDeps) => deps.now?.() ?? new Date()
 const expiredClaim = (row: Review, at: Date) =>
   row.claimedAt !== null && at.getTime() - row.claimedAt.getTime() >= CLAIM_WAIT_MS
-const marker = (id: string) => `<!-- aifactory:live-review:${id} -->`
+const marker = (id: string) => `<!-- loopfactory:live-review:${id} -->`
 
 /**
  * plain() caps each comment at 2,000 characters after escaping. Split only at
@@ -60,7 +60,7 @@ export function reviewMarked(body: string, id: string) {
   const text = body.trimEnd()
   return (
     text.endsWith('\n\n' + marker(id)) &&
-    text.indexOf('<!-- aifactory:live-review:') === text.length - marker(id).length
+    text.indexOf('<!-- loopfactory:live-review:') === text.length - marker(id).length
   )
 }
 

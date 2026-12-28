@@ -72,7 +72,7 @@ describe('GitHub App installation tokens', () => {
       wait: async (ms: number) => {
         waits.push(ms)
       },
-    }).installationToken('paulohenriquevn/aifactory-playground')
+    }).installationToken('getloopscale/loopfactory-playground')
 
     expect(minted.token).toBeTruthy()
     expect(waits).toHaveLength(1)
@@ -89,7 +89,7 @@ describe('GitHub App installation tokens', () => {
       return github.fetch(url, init)
     }
 
-    const minted = await app(fetch).installationToken('paulohenriquevn/aifactory-playground')
+    const minted = await app(fetch).installationToken('getloopscale/loopfactory-playground')
 
     expect(failed).toBe(true)
     expect(minted.token).toBeTruthy()
@@ -114,13 +114,13 @@ describe('GitHub App installation tokens', () => {
 
   it('always limits the token to the one repository it was asked for', async () => {
     const github = fakeGithub()
-    await app(github.fetch).installationToken('paulohenriquevn/aifactory-playground')
+    await app(github.fetch).installationToken('getloopscale/loopfactory-playground')
 
     const mint = github.calls.find((c) => c.url.endsWith('/access_tokens'))
     expect(mint?.method).toBe('POST')
     expect(mint?.url).toContain('/app/installations/4242/')
     expect(mint?.body).toEqual({
-      repositories: ['aifactory-playground'],
+      repositories: ['loopfactory-playground'],
       permissions: {
         contents: 'write',
         pull_requests: 'write',
@@ -171,7 +171,7 @@ describe('GitHub App installation tokens', () => {
 
   it('asks for the workflows permission, without which GitHub refuses a push that touches .github/workflows', async () => {
     const github = fakeGithub()
-    await app(github.fetch).installationToken('paulohenriquevn/aifactory-playground', {
+    await app(github.fetch).installationToken('getloopscale/loopfactory-playground', {
       workflows: true,
     })
 

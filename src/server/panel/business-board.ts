@@ -112,7 +112,7 @@ const nowOf = (deps: Pick<BusinessDeps, 'now'>) => (deps.now ?? (() => new Date(
 export { requestMarker, refusedByGithub, CLAIM_WAIT_MS }
 /** Hidden in the comment that tells the issue the answer typed on the board. */
 export const boardAnswerMarker = (questionId: number) =>
-  `<!-- aifactory:board-answer:${questionId} -->`
+  `<!-- loopfactory:board-answer:${questionId} -->`
 
 /**
  * The person a subject is, whatever their role now: a PM who created a request is its creator, and stays it after
@@ -854,7 +854,7 @@ export async function createRequest(
   try {
     created = await deps.issues.createIssue(row.fullName, token, {
       title,
-      body: `${input.description.trim()}\n\n---\n_Requested from the aifactory business board._\n${requestMarker(input.submissionId)}`,
+      body: `${input.description.trim()}\n\n---\n_Requested from the loopfactory business board._\n${requestMarker(input.submissionId)}`,
       labels: [FACTORY_LABEL, KIND_LABELS[input.kind]],
     })
   } catch (error) {

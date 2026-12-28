@@ -314,7 +314,7 @@ describe('board', () => {
     ['en', 'attempt 4'],
     ['pt-BR', 'tentativa 4'],
   ])('shows the actual attempt count beyond three in %s', async (language, label) => {
-    window.localStorage.setItem('aifactory.language', language)
+    window.localStorage.setItem('loopfactory.language', language)
     serve({ tasks: [card({ issueNumber: 121, attempts: 4 })] })
     render(
       <MemoryRouter>
@@ -330,7 +330,7 @@ describe('board', () => {
     ['en', 'Lead time 5m, On track', 'checks'],
     ['pt-BR', 'Tempo de entrega 5m, No prazo', 'verificações'],
   ])('localizes lead time and check counts in %s', async (language, leadTime, checks) => {
-    window.localStorage.setItem('aifactory.language', language)
+    window.localStorage.setItem('loopfactory.language', language)
     serve({
       tasks: [
         card({ checks: { passed: 1, total: 2 } }),
@@ -441,7 +441,7 @@ describe('board', () => {
   })
 
   it('writes the seven lane titles in Portuguese, in the same order', async () => {
-    window.localStorage.setItem('aifactory.language', 'pt-BR')
+    window.localStorage.setItem('loopfactory.language', 'pt-BR')
     serve({ tasks: [card({ id: 1, title: 'Building one' })] })
     render(
       <MemoryRouter>
@@ -595,7 +595,7 @@ describe('the agent on a card', () => {
   })
 
   it('writes the step in Portuguese', async () => {
-    window.localStorage.setItem('aifactory.language', 'pt-BR')
+    window.localStorage.setItem('loopfactory.language', 'pt-BR')
     serve({
       tasks: [
         card({

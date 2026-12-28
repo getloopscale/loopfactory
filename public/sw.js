@@ -48,7 +48,7 @@ self.addEventListener('fetch', (event) => {
 function show(data, receipt) {
   return self.registration.showNotification(data.title || 'LoopFactory', {
     body: data.body || '',
-    tag: data.tag || 'aifactory',
+    tag: data.tag || 'loopfactory',
     icon: '/icon-192.png',
     data: { url: data.url || '/', receipt },
   })

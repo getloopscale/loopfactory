@@ -7,7 +7,7 @@ import { ptBR } from './pt-BR'
 
 export type Language = 'en' | 'pt-BR'
 
-export const LANGUAGE_KEY = 'aifactory.language'
+export const LANGUAGE_KEY = 'loopfactory.language'
 
 export const DICTIONARIES: Record<Language, Copy> = { en, 'pt-BR': ptBR }
 

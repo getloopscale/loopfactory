@@ -76,7 +76,7 @@ function renderAt(path: string, work: ReactElement = <p>the board</p>) {
 
 beforeEach(() => {
   window.localStorage.clear()
-  window.localStorage.setItem('aifactory.language', 'pt-BR')
+  window.localStorage.setItem('loopfactory.language', 'pt-BR')
   t = ptBR
 })
 afterEach(() => {
@@ -204,15 +204,15 @@ describe('the layout', () => {
     expect(screen.queryByRole('complementary', { name: t.menu.label })).toBeNull()
     expect(screen.getByRole('complementary', { name: t.menu.folded })).toBeDefined()
     expect(screen.queryByText(t.menu.recent)).toBeNull()
-    expect(window.localStorage.getItem('aifactory.menu.hidden')).toBe('1')
+    expect(window.localStorage.getItem('loopfactory.menu.hidden')).toBe('1')
     fireEvent.click(screen.getByRole('button', { name: t.menu.show }))
     expect(screen.getByRole('complementary', { name: t.menu.label })).toBeDefined()
     expect(screen.getByText(t.menu.recent)).toBeDefined()
-    expect(window.localStorage.getItem('aifactory.menu.hidden')).toBe('0')
+    expect(window.localStorage.getItem('loopfactory.menu.hidden')).toBe('0')
   })
 
   it("opens the menu with the search box showing when the strip's search is pressed", async () => {
-    window.localStorage.setItem('aifactory.menu.hidden', '1')
+    window.localStorage.setItem('loopfactory.menu.hidden', '1')
     serve(signedIn)
     renderAt('/')
     await waitFor(() =>
@@ -223,7 +223,7 @@ describe('the layout', () => {
   })
 
   it('starts as a strip when the owner left the menu folded, and a plain return of the menu has no search box', async () => {
-    window.localStorage.setItem('aifactory.menu.hidden', '1')
+    window.localStorage.setItem('loopfactory.menu.hidden', '1')
     serve(signedIn)
     renderAt('/')
     await waitFor(() => expect(screen.getByText('the chat')).toBeDefined())
@@ -418,7 +418,7 @@ describe('the layout', () => {
       ['en', en],
       ['pt-BR', ptBR],
     ] as const) {
-      window.localStorage.setItem('aifactory.language', language)
+      window.localStorage.setItem('loopfactory.language', language)
       serve(signedIn)
       renderAt('/')
       await waitFor(() => expect(screen.getByText('the chat')).toBeDefined())
@@ -437,7 +437,7 @@ describe('the layout', () => {
     fireEvent.click(screen.getByRole('button', { name: ptBR.topBar.switchLanguage }))
     expect(screen.getByRole('link', { name: en.places.board })).toBeDefined()
     expect(screen.queryByRole('link', { name: ptBR.places.board })).toBeNull()
-    expect(window.localStorage.getItem('aifactory.language')).toBe('en')
+    expect(window.localStorage.getItem('loopfactory.language')).toBe('en')
   })
 })
 

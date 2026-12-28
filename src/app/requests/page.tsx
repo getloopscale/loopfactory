@@ -803,7 +803,7 @@ function Priority({
   )
 }
 
-const GOAL_KEY = 'aifactory.plans.goal'
+const GOAL_KEY = 'loopfactory.plans.goal'
 // A failed write can leave an older objective in storage. Prefer the latest edit until a write succeeds.
 let unsavedGoal: string | undefined
 

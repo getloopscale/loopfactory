@@ -91,7 +91,7 @@ export const drizzleStore = (db: Database): ExternalReviewStore => ({
 export type ExternalReviewResult = 'posted' | 'skipped'
 
 /** In every review the factory posts, so a review of the commit is found again after a crash. */
-export const REVIEW_MARKER = '<!-- aifactory-external-review -->'
+export const REVIEW_MARKER = '<!-- loopfactory-external-review -->'
 
 /** Where the pull request's title and body are put in the sandbox: data, never part of the prompt. */
 export const DESCRIPTION_FILE = '/tmp/pull-request/description.md'

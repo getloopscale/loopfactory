@@ -46,7 +46,7 @@ describe('what tells a refusal of GitHub from an unknown outcome', () => {
 })
 
 it('recognizes only a unique final live review footer', () => {
-  const footer = '<!-- aifactory:live-review:abc -->'
+  const footer = '<!-- loopfactory:live-review:abc -->'
   expect(reviewMarked('note\n\n' + footer, 'abc')).toBe(true)
   for (const body of ['note ' + footer, footer + '\n\n' + footer, 'note\n\n' + footer + '\nother'])
     expect(reviewMarked(body, 'abc')).toBe(false)
@@ -57,7 +57,7 @@ it('recognizes a request marker only on the final line after an edit', async () 
     await import('../factory/request-marker')
   expect(
     reviewMarked(
-      appendToIssueBody('Details\n\n<!-- aifactory:live-review:abc -->', 'Scope'),
+      appendToIssueBody('Details\n\n<!-- loopfactory:live-review:abc -->', 'Scope'),
       'abc',
     ),
   ).toBe(true)

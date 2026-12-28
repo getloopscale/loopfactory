@@ -290,7 +290,7 @@ async function linkDeliveredStep(db: Database, payload: unknown, repo: string, n
     .safeParse(payload)
   if (!parsed.success || !byFactory(parsed.data.issue.user.id, appBotUserId())) return
   const body = parsed.data.issue.body
-  const match = /<!-- aifactory:request:([\w:-]+):([1-9]\d{0,9}) -->$/.exec(body.trimEnd())
+  const match = /<!-- loopfactory:request:([\w:-]+):([1-9]\d{0,9}) -->$/.exec(body.trimEnd())
   if (!match || !requestMarked(body, match[1] + ':' + match[2]) || Number(match[2]) > 2147483647)
     return
   const [parent] = await db

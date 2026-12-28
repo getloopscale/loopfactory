@@ -49,11 +49,11 @@ describe('BaseProbe', () => {
     const red = await new BaseProbe().red(backend, run, failing('quality'))
 
     expect(red).toEqual(['quality'])
-    const onBase = backend.commands.filter((c) => c.startsWith('cd /tmp/aifactory-base &&'))
+    const onBase = backend.commands.filter((c) => c.startsWith('cd /tmp/loopfactory-base &&'))
     expect(onBase).toEqual([
-      'cd /tmp/aifactory-base && run install',
-      'cd /tmp/aifactory-base && run quality',
-      'cd /tmp/aifactory-base && run quality',
+      'cd /tmp/loopfactory-base && run install',
+      'cd /tmp/loopfactory-base && run quality',
+      'cd /tmp/loopfactory-base && run quality',
     ])
   })
 

@@ -1,5 +1,5 @@
 [Unit]
-Description=Daily aifactory database backup
+Description=Daily loopfactory database backup
 
 [Timer]
 OnCalendar=*-*-* 03:30:00
