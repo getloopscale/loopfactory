@@ -104,6 +104,7 @@ import {
   securitySurfacesOf,
 } from './diff-facts'
 import { guardWaivers } from './guard-waivers'
+import { acceptanceWaivers } from './acceptance-waivers'
 import {
   skippedBecause,
   decideSecurity,
@@ -128,6 +129,7 @@ import {
   parseNewChangePlan,
   planAgainPrompt,
   renderChangePlan,
+  withWaivers,
   type ChangePlan,
 } from './change-plan'
 import { restoreSession, saveSession, SESSION_ROLES, type SessionRole } from './agent-session'
@@ -1745,7 +1747,9 @@ export class Run {
   private async planChange(): Promise<void> {
     const { deps, taskId, resuming, continuation, state } = this.c
     if (resuming || continuation) {
-      this.plan = await this.storedPlan()
+      const stored = await this.storedPlan()
+      // The ids the owner waived in a send-back are not held in the review (#1684).
+      this.plan = stored && withWaivers(stored, await acceptanceWaivers(deps.db, taskId))
       return
     }
     if (!(deps.planFirst ?? true) || !this.builder.resume) return
