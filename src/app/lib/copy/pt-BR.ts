@@ -410,6 +410,8 @@ export const ptBR: Copy = {
     closeJourneys: 'Esconder o que foi verificado',
     question: 'A pergunta',
     answerLabel: 'Sua resposta',
+    waiveDeletedTest: (path: string) =>
+      `A remoção de ${path} é desejada: retirar o apontamento da revisão sobre ele`,
     send: 'Enviar resposta',
     answered: 'Resposta enviada. O trabalho continua.',
     priority: 'Prioridade',

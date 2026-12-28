@@ -651,6 +651,7 @@ function Answer({
 }) {
   const { t } = useCopy()
   const [text, setText] = useState('')
+  const [waived, setWaived] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string>()
   const sent = message === t.requests.answered
@@ -678,12 +679,30 @@ function Answer({
             context={`the question: ${question.text}`}
             onUse={(p) => setText(p.text)}
           />
+          {(question.waivable ?? []).map((path) => (
+            <label key={path} className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={waived.includes(path)}
+                onChange={(e) =>
+                  setWaived((now) =>
+                    e.target.checked ? [...now, path] : now.filter((p) => p !== path),
+                  )
+                }
+              />
+              {t.requests.waiveDeletedTest(path)}
+            </label>
+          ))}
           <Button
             size="sm"
             disabled={busy || text.trim() === ''}
             onClick={() => {
               setBusy(true)
-              post(`/api/requests/${taskId}/answer`, { questionId: question.id, text })
+              post(`/api/requests/${taskId}/answer`, {
+                questionId: question.id,
+                text,
+                ...(waived.length > 0 ? { waiveDeletedTests: waived } : {}),
+              })
                 .then(
                   () => {
                     setMessage(t.requests.answered)

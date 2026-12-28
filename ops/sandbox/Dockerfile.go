@@ -1,4 +1,5 @@
-# The default sandbox image plus a Go toolchain, `task`, `golangci-lint`, `helm`, `trufflehog` and the envtest binaries, for the repositories written in Go. It is
+# The default sandbox image plus a Go toolchain, `task`, `golangci-lint`, `helm`, `helmfile`, `promtool`, helm-unittest,
+# PyYAML, `trufflehog` and the envtest binaries, for the repositories written in Go. It is
 # built on top of the default image (docker-sandbox.ts passes it as BASE), so everything else is the same and the
 # egress rules are the same, plus proxy.golang.org, goproxy.cn and sum.golang.org with no credential (imageEgress in
 # sandbox.ts). proxy.golang.org serves a large zip or a toolchain from storage.googleapis.com, which the allowlist
@@ -8,6 +9,9 @@
 # the allowlist; its archive is checked against the SHA-256 loop-runtime's infra/tools/tools.lock gives. trufflehog and
 # the envtest binaries (etcd, kube-apiserver, kubectl) are there for the same reason, with the versions and hashes
 # loop-runtime's CI pins (the SHA-256 of trufflehog's checksums file, the SHA-512 of controller-tools' envtest index).
+# helmfile, promtool, helm-unittest (as `untt`) and PyYAML are what loop-runtime's chart tests and its CI's
+# helm-unittest step run, at the versions and SHA-256 its tools.lock, test-tools.lock and ci.yml pin; the arm64 sums
+# are the ones each release publishes.
 # The envtest binaries go to /usr/local/kubebuilder/bin, where envtest looks when KUBEBUILDER_ASSETS is not set.
 # kube-apiserver there is a wrapper that adds --advertise-address=127.0.0.1 when the caller set none: an E2B sandbox's
 # only route is link-local, which kube-apiserver will not advertise, so a control plane would never start.
@@ -23,6 +27,15 @@ ARG GOLANGCI_LINT_VERSION=2.12.2
 ARG HELM_VERSION=3.22.1
 ARG HELM_SHA256_AMD64=896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea
 ARG HELM_SHA256_ARM64=4c29e286b279d170fa048ddfc3e4e83dcd069ca9c52102766ba672d7149e694d
+ARG HELMFILE_VERSION=1.8.7
+ARG HELMFILE_SHA256_AMD64=33ce9d7507fb631a59361fb78878e48050932326f26b8a1e3946d774b6623bc2
+ARG HELMFILE_SHA256_ARM64=fe86044ea1499d1b2b4650ec73f8929371db162897c04b37263b3000e645bdd9
+ARG PROMTOOL_VERSION=2.55.1
+ARG PROMTOOL_SHA256_AMD64=19700bdd42ec31ee162e4079ebda4cd0a44432df4daa637141bdbea4b1cd8927
+ARG PROMTOOL_SHA256_ARM64=af43368bc6379c3c8bd5ac0b82208060bba22267bf01ad3ab5df56ad5725bf88
+ARG HELM_UNITTEST_VERSION=1.3.0
+ARG HELM_UNITTEST_SHA256_AMD64=086174ce86e866266a70d1144764a8eac7dc04b9825141df09df0900773b040a
+ARG HELM_UNITTEST_SHA256_ARM64=166bb056a03bd3d06bd7621157c01a3d386b17461a0a0f776311fe2670346e52
 ARG TRUFFLEHOG_VERSION=3.97.4
 ARG TRUFFLEHOG_SHA256_AMD64=dc24007c2f233bd61c05beabeb44aa27ea9b43288166279209abe0458c5ce76b
 ARG TRUFFLEHOG_SHA256_ARM64=7e65e771d2a247964056aa5edba0f8ae3945895e5dce867fe0ffbc7b0128239a
@@ -37,6 +50,33 @@ RUN arch="$(dpkg --print-architecture)" \
  && tar -C /usr/local/bin --strip-components=1 -xzf /tmp/helm.tgz "linux-${arch}/helm" \
  && rm /tmp/helm.tgz \
  && helm version --short
+RUN arch="$(dpkg --print-architecture)" \
+ && case "$arch" in amd64) sum="$HELMFILE_SHA256_AMD64" ;; arm64) sum="$HELMFILE_SHA256_ARM64" ;; *) exit 1 ;; esac \
+ && curl -fsSL -o /tmp/helmfile.tgz "https://github.com/helmfile/helmfile/releases/download/v${HELMFILE_VERSION}/helmfile_${HELMFILE_VERSION}_linux_${arch}.tar.gz" \
+ && echo "${sum}  /tmp/helmfile.tgz" | sha256sum -c - \
+ && tar -C /usr/local/bin -xzf /tmp/helmfile.tgz helmfile \
+ && rm /tmp/helmfile.tgz \
+ && helmfile --version
+RUN arch="$(dpkg --print-architecture)" \
+ && case "$arch" in amd64) sum="$PROMTOOL_SHA256_AMD64" ;; arm64) sum="$PROMTOOL_SHA256_ARM64" ;; *) exit 1 ;; esac \
+ && curl -fsSL -o /tmp/prometheus.tgz "https://github.com/prometheus/prometheus/releases/download/v${PROMTOOL_VERSION}/prometheus-${PROMTOOL_VERSION}.linux-${arch}.tar.gz" \
+ && echo "${sum}  /tmp/prometheus.tgz" | sha256sum -c - \
+ && tar -C /usr/local/bin --strip-components=1 -xzf /tmp/prometheus.tgz "prometheus-${PROMTOOL_VERSION}.linux-${arch}/promtool" \
+ && rm /tmp/prometheus.tgz \
+ && promtool --version
+RUN arch="$(dpkg --print-architecture)" \
+ && case "$arch" in amd64) sum="$HELM_UNITTEST_SHA256_AMD64" ;; arm64) sum="$HELM_UNITTEST_SHA256_ARM64" ;; *) exit 1 ;; esac \
+ && curl -fsSL -o /tmp/untt.tgz "https://github.com/helm-unittest/helm-unittest/releases/download/v${HELM_UNITTEST_VERSION}/helm-unittest-linux-${arch}-${HELM_UNITTEST_VERSION}.tgz" \
+ && echo "${sum}  /tmp/untt.tgz" | sha256sum -c - \
+ && mkdir -p /tmp/untt \
+ && tar -C /tmp/untt -xzf /tmp/untt.tgz "untt-linux-${arch}" \
+ && install -m 0755 "/tmp/untt/untt-linux-${arch}" /usr/local/bin/untt \
+ && rm -rf /tmp/untt /tmp/untt.tgz \
+ && untt --help >/dev/null
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3-yaml \
+ && rm -rf /var/lib/apt/lists/* \
+ && python3 -c 'import yaml'
 RUN arch="$(dpkg --print-architecture)" \
  && case "$arch" in amd64) sum="$TRUFFLEHOG_SHA256_AMD64" ;; arm64) sum="$TRUFFLEHOG_SHA256_ARM64" ;; *) exit 1 ;; esac \
  && curl -fsSL -o /tmp/trufflehog.tgz "https://github.com/trufflesecurity/trufflehog/releases/download/v${TRUFFLEHOG_VERSION}/trufflehog_${TRUFFLEHOG_VERSION}_linux_${arch}.tar.gz" \
