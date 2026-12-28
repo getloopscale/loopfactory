@@ -1,12 +1,10 @@
-import { DropdownMenu } from '@getloopscale/ui'
+import { Button, DropdownMenu } from '@getloopscale/ui'
 import { Check, ChevronDown } from 'lucide-react'
 
 import type { ChatModel, ChatModels } from '../../../shared/panel'
 import { MODELS } from '../../lib/chat'
 import { useCopy } from '../../lib/copy'
 import { useResource } from '../../lib/live'
-
-import { TOOL } from './MessageBox'
 
 /** A model without its vendor, which is what fits on a button: `google/gemini-2.5-flash` is `gemini-2.5-flash`. */
 export const shortModel = (model: string) => model.slice(model.lastIndexOf('/') + 1)
@@ -35,17 +33,19 @@ export function ModelPicker({
   return (
     <DropdownMenu>
       <DropdownMenu.Trigger asChild>
-        <button
+        <Button
+          variant="ghost"
+          size="sm"
           type="button"
           aria-label={t.chat.model}
-          title={said ? `${current.name} · ${said}` : current.name}
-          className={`${TOOL} min-w-0 px-2`}
+          title={said ? `${current.name}, ${said}` : current.name}
+          className="h-7 min-w-0 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
         >
           <span className={`truncate ${said ? 'font-mono' : ''}`}>
             {said ? shortModel(said) : current.name}
           </span>
           <ChevronDown className="size-3.5 shrink-0" />
-        </button>
+        </Button>
       </DropdownMenu.Trigger>
       <DropdownMenu.Content align="end" side="top" sideOffset={6} className="min-w-64">
         {MODELS.map((m) => (

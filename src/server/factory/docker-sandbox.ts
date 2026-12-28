@@ -32,13 +32,13 @@ const TIMED_OUT = 124
 const MAX_OUTPUT = 20 * 1024 * 1024
 
 /** Everything this provider creates carries this label, so what a crash left behind can be found. */
-const LABEL = 'aifactory.sandbox'
-const IMAGE = 'aifactory-sandbox:5'
+const LABEL = 'loopfactory.sandbox'
+const IMAGE = 'loopfactory-sandbox:5'
 
 /** The images built on the default one, each from its own Dockerfile in ops/sandbox. */
 const DERIVED_IMAGES = {
-  browser: { tag: 'aifactory-sandbox-browser:5', dockerfile: 'Dockerfile.browser' },
-  go: { tag: 'aifactory-sandbox-go:1', dockerfile: 'Dockerfile.go' },
+  browser: { tag: 'loopfactory-sandbox-browser:5', dockerfile: 'Dockerfile.browser' },
+  go: { tag: 'loopfactory-sandbox-go:7', dockerfile: 'Dockerfile.go' },
 } as const
 type DerivedImage = keyof typeof DERIVED_IMAGES
 const derived = (image: SandboxSpec['image']): DerivedImage | undefined =>
@@ -49,7 +49,7 @@ const imageOf = (image: SandboxSpec['image']) => {
   return name ? DERIVED_IMAGES[name].tag : IMAGE
 }
 const PROXY_IMAGE = 'mitmproxy/mitmproxy:11'
-const CA_VOLUME = 'aifactory-mitm-ca'
+const CA_VOLUME = 'loopfactory-mitm-ca'
 const WORKDIR = '/work'
 const USER = 'node'
 const CA_BUNDLE = `/home/${USER}/factory-ca-bundle.pem`
@@ -706,7 +706,7 @@ export function proxyArgs(name: string, rulesDir: string, user = proxyUser()): s
  * then a hash of the exact key, so two keys that read the same (`org/a-b`, `org-a/b`) get volumes of their own.
  */
 export const cacheVolume = (key: string) =>
-  `aifactory-cache-${key.toLowerCase().replace(/[^a-z0-9_.-]+/g, '-')}-${createHash('sha256').update(key).digest('hex').slice(0, 12)}`
+  `loopfactory-cache-${key.toLowerCase().replace(/[^a-z0-9_.-]+/g, '-')}-${createHash('sha256').update(key).digest('hex').slice(0, 12)}`
 
 export function sandboxArgs(
   name: string,

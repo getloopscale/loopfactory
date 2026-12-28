@@ -145,7 +145,7 @@ describe('panelSessions', () => {
     const headers = new Headers()
     await panelSessions(SECRET).createSessionWeb?.(headers, { kind: 'owner', via: 'github:1' })
     const cookie = (headers.get('set-cookie') ?? '').split(';')[0] as string
-    expect(cookie).toMatch(/^aifactory_panel=/)
+    expect(cookie).toMatch(/^loopfactory_panel=/)
     expect(await ownerFromNodeRequest({ headers: { cookie } } as never, env)).toBe(true)
   })
 
@@ -176,7 +176,7 @@ describe('the GitHub sign-in', () => {
     const { end } = await signInWithGithub(env)
     expect(end.status).toBe(302)
     expect(end.headers.get('location')).toBe('/')
-    const session = cookiesOf(end).find((c) => c.startsWith('aifactory_panel='))
+    const session = cookiesOf(end).find((c) => c.startsWith('loopfactory_panel='))
     expect(session).toBeDefined()
     expect(await ownerFromNodeRequest({ headers: { cookie: session } } as never, env)).toBe(true)
     // The account that proved the owner, by its numeric id, never the name GitHub shows.
@@ -193,7 +193,7 @@ describe('the GitHub sign-in', () => {
     expect(end.status).toBe(302)
     expect(end.headers.get('location')).toMatch(/^\/login\?error=github_/)
     const session = cookiesOf(end).find(
-      (c) => c.startsWith('aifactory_panel=') && c !== 'aifactory_panel=',
+      (c) => c.startsWith('loopfactory_panel=') && c !== 'loopfactory_panel=',
     )
     expect(session).toBeUndefined()
   })
@@ -203,7 +203,7 @@ describe('the GitHub sign-in', () => {
     const people = listOf({ [`github:${PM_ID}`]: { id: 3, role: 'pm' } })
     const { end } = await signInWithGithub(env, people)
     expect(end.headers.get('location')).toBe('/')
-    const cookie = cookiesOf(end).find((c) => c.startsWith('aifactory_panel='))
+    const cookie = cookiesOf(end).find((c) => c.startsWith('loopfactory_panel='))
     const request = { headers: { cookie } } as never
     expect(await ownerFromNodeRequest(request, env)).toBe(false)
     const session = await sessionFromNodeRequest(request, env)
@@ -220,7 +220,7 @@ describe('the GitHub sign-in', () => {
     githubAnswersAs(PM_ID)
     const people = listOf({ [`github:${PM_ID}`]: { id: 4, role: 'viewer' } })
     const { end } = await signInWithGithub(env, people)
-    const cookie = cookiesOf(end).find((c) => c.startsWith('aifactory_panel='))
+    const cookie = cookiesOf(end).find((c) => c.startsWith('loopfactory_panel='))
     const session = await sessionFromNodeRequest({ headers: { cookie } } as never, env)
     expect(session).toEqual({ person: 4, role: 'viewer' })
     expect(await subjectOfSession(session, people.byId)).toMatchObject({
@@ -233,7 +233,7 @@ describe('the GitHub sign-in', () => {
     githubAnswersAs(OWNER_ID)
     const people = listOf({ [`github:${OWNER_ID}`]: { id: 3, role: 'requester' } })
     const { end } = await signInWithGithub(env, people)
-    const cookie = cookiesOf(end).find((c) => c.startsWith('aifactory_panel='))
+    const cookie = cookiesOf(end).find((c) => c.startsWith('loopfactory_panel='))
     expect(await ownerFromNodeRequest({ headers: { cookie } } as never, env)).toBe(true)
   })
 
@@ -249,7 +249,7 @@ describe('the GitHub sign-in', () => {
     const { end } = await signInWithGithub(env, broken)
     expect(end.headers.get('location')).toMatch(/^\/login\?error=github_/)
     expect(
-      cookiesOf(end).some((c) => c.startsWith('aifactory_panel=') && c !== 'aifactory_panel='),
+      cookiesOf(end).some((c) => c.startsWith('loopfactory_panel=') && c !== 'loopfactory_panel='),
     ).toBe(false)
   })
 
@@ -267,7 +267,7 @@ describe('the GitHub sign-in', () => {
     const end = await finishSignIn('github', forged, env)
     expect(end.headers.get('location')).toMatch(/^\/login\?error=github_/)
     expect(
-      cookiesOf(end).some((c) => c.startsWith('aifactory_panel=') && c !== 'aifactory_panel='),
+      cookiesOf(end).some((c) => c.startsWith('loopfactory_panel=') && c !== 'loopfactory_panel='),
     ).toBe(false)
   })
 
@@ -348,7 +348,7 @@ async function signInWithGoogle(
   )
   const end = await finishSignIn('google', callback, e, people)
   const cookie = cookiesOf(end).find(
-    (c) => c.startsWith('aifactory_panel=') && c !== 'aifactory_panel=',
+    (c) => c.startsWith('loopfactory_panel=') && c !== 'loopfactory_panel=',
   )
   return { end, cookie }
 }
@@ -405,7 +405,7 @@ describe('the GitHub sign-in of a person when the owner has only Google (#1192)'
     githubAnswersAs(PM_ID)
     const people = listOf({ [`github:${PM_ID}`]: { id: 3, role: 'pm' } })
     const { end } = await signInWithGithub({ ...env, FACTORY_OWNER_GITHUB_IDS: '' }, people)
-    const cookie = cookiesOf(end).find((c) => c.startsWith('aifactory_panel='))
+    const cookie = cookiesOf(end).find((c) => c.startsWith('loopfactory_panel='))
     expect(await sessionFromNodeRequest({ headers: { cookie } } as never, env)).toEqual({
       person: 3,
       role: 'pm',

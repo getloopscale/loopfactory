@@ -15,6 +15,7 @@ import { isHeld, recogniseQueue, testOf } from './queue-order'
 import { holdingLines } from '../line/incident'
 
 import { maintainHolds } from './queue-hold'
+import { mergeQueueWait } from './merge-queue-wait'
 import { recognise, type TaskException } from './exceptions'
 import type { CoordinatorMode } from './mode'
 import { readReleaseFacts, type ReleaseFactsDeps } from './release-facts'
@@ -135,7 +136,9 @@ export async function coordinate(
     const now = deps.now?.() ?? new Date()
     const recognised = await judgeSameDefect(deps, exception)
     const judged = await judgeSecurity(deps.judge, recognised)
-    const decided = await unblock(deps, judged, decide(judged, forTask, now), forTask)
+    const unblocked = await unblock(deps, judged, decide(judged, forTask, now), forTask)
+    // Before any draft: a push to a pull request in the merge queue would take it out, so it waits (#1625).
+    const decided = await mergeQueueWait(deps, judged, unblocked, forTask)
     const decision = await draftRedesign(deps, judged, await draftScope(deps, judged, decided))
     const outcome = await applyDecision(deps, judged, decision, applying)
     forTask.push(recordedNow(judged, decision, outcome, now))

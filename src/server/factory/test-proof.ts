@@ -8,10 +8,10 @@ import { must } from './run-support'
 import { TEST_FILE } from './test-weakening'
 
 /** Where the base is checked out to run the work's tests on it, apart from `BASE_DIR` of the red-base probe. */
-export const PROOF_DIR = '/tmp/aifactory-proof'
+export const PROOF_DIR = '/tmp/loopfactory-proof'
 
 /** The list of test files to copy, NUL-separated, so no path reaches a shell. */
-export const PROOF_LIST = '/tmp/aifactory-proof-files'
+export const PROOF_LIST = '/tmp/loopfactory-proof-files'
 
 /** The finding the factory adds itself when the tests a head adds pass on the base (#550). */
 export const UNPROVEN_TESTS = 'the tests this work adds pass without the change'
@@ -284,7 +284,7 @@ async function rootScripts(backend: SandboxBackend): Promise<Record<string, stri
 }
 
 /** Where the runner writes its JSON report of the named files. */
-export const PROOF_REPORT = '/tmp/aifactory-proof-report.json'
+export const PROOF_REPORT = '/tmp/loopfactory-proof-report.json'
 
 export type TestRunner = 'vitest' | 'jest'
 

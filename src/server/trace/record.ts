@@ -4,7 +4,7 @@ import type { Database } from '../db'
 import { agentEvent, agentRun, task } from '../db/schema'
 import { jobBackend } from '../factory/job-backend'
 
-import { traceEndpoint, type TraceEnv } from './export'
+import { traceBase, type TraceEnv } from './contract'
 import type { PassEvent, PassRun, PassTask } from './spans'
 
 type NewRun = typeof agentRun.$inferInsert
@@ -13,8 +13,9 @@ export type EnqueueTrace = (runId: number) => Promise<unknown>
 
 /**
  * The one key of a pass's export: recording or backfilling it twice queues it once while the queue holds the key.
- * After it is released a second backfill queues the pass again, which sends the same trace and span ids; that
- * Looptrace replaces them rather than duplicating them is assumed, not verified (its source was not reachable).
+ * After it is released a second backfill queues the pass again, which sends the same trace and span ids. Looptrace
+ * drops spans it has already seen and never replaces them, so what is learned of a pass later (its task's outcome)
+ * is a new span on its trace (`trace/outcome.ts`), never a resend.
  */
 export const traceKey = (runId: number) => `trace-${runId}`
 
@@ -26,7 +27,7 @@ export const queueTrace: EnqueueTrace = (runId) =>
   })
 
 /**
- * Stores a finished pass and, when `FACTORY_TRACE_ENDPOINT` is set, queues its export. A queue that fails is
+ * Stores a finished pass and, when `FACTORY_TRACE_BASE_URL` is set, queues its export. A queue that fails is
  * logged and never the run's: the pass is on record.
  */
 export async function recordPass(
@@ -39,7 +40,7 @@ export async function recordPass(
   const id = row!.id
   if (values.taskId == null) return id
   try {
-    if (traceEndpoint(env)) await enqueue(id)
+    if (traceBase(env)) await enqueue(id)
   } catch (error) {
     console.warn(`trace_not_queued run=${id}: ${String(error)}`)
   }

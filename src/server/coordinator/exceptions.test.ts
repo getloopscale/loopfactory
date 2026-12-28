@@ -109,6 +109,29 @@ describe('recognising the exceptions of a task', () => {
     for (const e of recognise(integrating)) expect(e).not.toHaveProperty('pullRequestDelivery')
   })
 
+  it('gives no exception for finished pull request work an unchanged send-back returned to done (#1627)', () => {
+    const head = 'f'.repeat(40)
+    const facts: TaskFacts = {
+      taskId: 3102,
+      stage: 'done',
+      headSha: head,
+      last: readOf({
+        stage: 'done',
+        detail: {
+          sha: head,
+          delivery: 'pull_request',
+          unchanged: true,
+          agentSummary: 'Already there.',
+        },
+      }),
+      automaticRuns: readOf(0),
+      findings: [],
+      baseHold: readOf(null),
+      repository: { fullName: 'o/r', integrationBranch: 'develop', pullRequestDelivery: true },
+    }
+    expect(recognise(facts)).toEqual([])
+  })
+
   it('gives an unknown exception when the pull request of the failed checks could not be read', () => {
     const facts = {
       ...handedOver({ reason: CHECKS_REASON, cause: 'checks_unchanged' }),

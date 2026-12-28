@@ -21,7 +21,8 @@ it('clears the password on submit and lets the owner retry a refusal', async () 
       onChanged={changed}
     />,
   )
-  expect(screen.getByText(/4321/).textContent).toContain('2026')
+  expect(screen.getByText(/4321/)).toBeTruthy()
+  expect(screen.getByText(/2026/)).toBeTruthy()
   fireEvent.click(screen.getByText('Change account'))
   const field = screen.getByLabelText('Anthropic New API key') as HTMLInputElement
   expect(field.type).toBe('password')

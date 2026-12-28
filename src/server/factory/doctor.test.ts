@@ -399,7 +399,7 @@ describe('ci_silent', () => {
     readOf({ commits: checks.map((names, i) => ({ sha: `s${i}`, checks: names })), pullRequests })
 
   it('is fine when the branch requires nothing but the check of the factory', () => {
-    for (const required of [[], ['aifactory/verify']]) {
+    for (const required of [[], ['loopfactory/verify']]) {
       const item = ciSilentItem(REPO, 'workspace', readOf(required), recent([[]]))
       expect(item).toMatchObject({ id: 'ci_silent', status: 'ok' })
       expect(item.cause).toBe('workspace requires no check of the repository.')
@@ -731,7 +731,7 @@ describe('a failure that is the sandbox provider refusing', () => {
     expect(sandboxProviderRefused({ error: '403: team is blocked: spend_limit' })).toBe(true)
     expect(sandboxProviderRefused({ error: '403: team is blocked: credit_exhausted' })).toBe(true)
     expect(sandboxProviderRefused({ error: 'usage limit exceeded' })).toBe(true)
-    expect(sandboxProviderRefused({ error: "404: template 'aifactory-sandbox' not found" })).toBe(
+    expect(sandboxProviderRefused({ error: "404: template 'loopfactory-sandbox' not found" })).toBe(
       true,
     )
   })
@@ -821,7 +821,7 @@ describe('sandbox', () => {
   })
 
   it('names the command that builds the template when the provider has none', () => {
-    const error = "404: template 'aifactory-sandbox:4' not found"
+    const error = "404: template 'loopfactory-sandbox:4' not found"
     const item = sandboxItem(readOf({ refusal: { ...refusal, error } }))
     expect(item.status).toBe('blocked')
     expect(item.repair).toContain('pnpm e2b:template')
@@ -1070,12 +1070,18 @@ describe('providerChecksItem', () => {
     expect(item.cause).toContain('Docker')
     expect(item.cause).toContain('test')
     expect(item.cause).toContain('E2B')
+    expect(item.link).toBe('/repositories#prove-checks')
   })
 
   it('is unknown, not fine, for a provider the checks never ran on', () => {
     const item = providerChecksItem(providerHistory({ e2b: proof(['test']) }))
     expect(item.status).toBe('unknown')
     expect(item.cause).toContain('Docker')
+  })
+
+  it('links to the proof of the checks on the repositories page when they were never proven', () => {
+    const item = providerChecksItem(providerHistory({}), 'e2b')
+    expect(item.link).toBe('/repositories#prove-checks')
   })
 
   it('accepts install and test on the configured provider alone', () => {

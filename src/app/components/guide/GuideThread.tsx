@@ -1,3 +1,4 @@
+import { Button } from '@getloopscale/ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useAgent } from 'loopzero/client'
 
@@ -39,14 +40,16 @@ function Chips({
       </h3>
       <div className="flex flex-wrap gap-2">
         {items.map((item) => (
-          <button
+          <Button
+            variant="secondary"
+            size="sm"
             key={item.text}
             type="button"
             onClick={() => onPick(item)}
-            className="rounded-full border border-border px-3 py-1.5 text-left text-[13px] text-foreground/85 transition-colors hover:bg-muted/60"
+            className="h-auto py-1.5 text-left whitespace-normal"
           >
             {item.text}
-          </button>
+          </Button>
         ))}
       </div>
     </section>

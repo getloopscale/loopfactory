@@ -523,7 +523,7 @@ it.each(['kill refused', 'deadline before kill'] as const)(
     const jobId = await aJob('run-task', { taskId })
     await delivered(jobId)
     await holdRun(getDb(), taskId, jobId, busyInvocation)
-    const worker = 'aifactory-worker@1.service'
+    const worker = 'loopfactory-worker@1.service'
     let elapsed = 0
     const calls: string[] = []
     const result = await drainWorkers(
@@ -583,13 +583,13 @@ it.each(['run-task refused', 'resume-task refused', 'stop refused', 'stop timed 
       {
         name: 'run-task',
         input: run,
-        unit: 'aifactory-worker@1.service',
+        unit: 'loopfactory-worker@1.service',
         invocation: '1'.repeat(32),
       },
       {
         name: 'resume-task',
         input: resume,
-        unit: 'aifactory-worker@2.service',
+        unit: 'loopfactory-worker@2.service',
         invocation: '2'.repeat(32),
       },
     ]
@@ -676,7 +676,7 @@ it('deploys and retries the interrupted build when kill reports an auxiliary pro
   expect(first.jobId).toBe(jobId)
   await holdRun(getDb(), taskId, jobId, busyInvocation)
   const commit = 'b'.repeat(40)
-  const worker = 'aifactory-worker@1.service'
+  const worker = 'loopfactory-worker@1.service'
   let elapsed = 0
   let killedAt: number | undefined
   let resumed = false

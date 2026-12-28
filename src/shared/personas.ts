@@ -86,4 +86,4 @@ export const PERSONAS: Record<PersonaRole, Persona> = {
 }
 
 /** A neutral line the factory signs what it writes on GitHub with: pull request bodies, questions, issues. */
-export const FACTORY_SIGNATURE = '<sub>Written by the aifactory.</sub>'
+export const FACTORY_SIGNATURE = '<sub>Written by the loopfactory.</sub>'

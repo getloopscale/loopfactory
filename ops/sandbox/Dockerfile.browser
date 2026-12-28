@@ -3,7 +3,7 @@
 # egress rules are the same: the browser is installed here, at build time, and a test loads local pages.
 # The system Chromium is at /usr/bin/chromium; the usual runners find it through the variables below. A
 # container with no capabilities cannot use Chromium's own sandbox, so a runner passes `--no-sandbox`.
-ARG BASE=aifactory-sandbox:5
+ARG BASE=loopfactory-sandbox:5
 FROM ${BASE}
 USER root
 RUN apt-get update \

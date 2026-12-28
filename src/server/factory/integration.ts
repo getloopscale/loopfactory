@@ -9,6 +9,7 @@ import {
   titleToRestore,
   type GithubApi,
   type OpenedPullRequest,
+  type PullRequestMerge,
 } from '../github/pulls'
 
 import { PRE_RELEASE_BRANCH } from './branches'
@@ -187,6 +188,17 @@ export type ApprovedWork = {
   integration: string
   /** The squash title, which a draft also gets back when it is marked ready. */
   title: string
+  /** The repository keeps the merge (#1550): a merge the factory makes of its pull request is a rebase (#1611). */
+  delivery?: 'pull_request'
+}
+
+/**
+ * How the factory merges a task's pull request. A repository that keeps the merge (`delivery: 'pull_request'`) merges
+ * with a rebase, so every commit keeps its author: a squash of a pull request the App opened is authored by the bot
+ * (getloopscale/loop-cli#150), so the factory never squashes there (#1611). Any other gets the named squash.
+ */
+export function taskMerge(delivery: 'pull_request' | undefined, title: string): PullRequestMerge {
+  return delivery === 'pull_request' ? { method: 'rebase' } : { method: 'squash', title }
 }
 
 /**
@@ -285,10 +297,13 @@ async function mergeRecorded(
     await tx.select({ id: task.id }).from(task).where(eq(task.id, work.taskId)).for('update')
     let merged: { sha: string }
     try {
-      merged = await work.api.mergePullRequest(repository, token, number, sha, {
-        method: 'squash',
-        title,
-      })
+      merged = await work.api.mergePullRequest(
+        repository,
+        token,
+        number,
+        sha,
+        taskMerge(work.delivery, title),
+      )
     } catch (error) {
       // GitHub failing is the environment's: the merge fails and repeats, it is not an integration refusal.
       if (isGithubFailing(error)) throw error

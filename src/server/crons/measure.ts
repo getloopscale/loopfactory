@@ -6,12 +6,24 @@ import { mainProcessOnly } from '../factory/worker-only'
 import { createIssuesApi, issueOpener } from '../github/issues-api'
 import { baselineFromEnv } from '../metrics/comparison'
 import { measure, measureLog } from '../metrics/measure'
+import { configWatchLog, pollConfigurationWatches } from '../factory/config-watch'
+import { createGithubApi } from '../github/pulls'
 import { githubPass } from '../github/budget-pass'
+import {
+  ensureMonitorsLog,
+  ensureWatchMonitors,
+  watchMonitorSettings,
+} from '../factory/watch-monitor'
+import { traceBase, traceHeaders } from '../trace/contract'
+import { looptraceMonitors } from '../trace/monitors'
 
 /**
  * The factory measures itself every hour: its indicators as daily points, and the control bands read on
  * them. A broken rule is recorded; a 3 sigma point opens an issue. With `FACTORY_BASELINE_FROM` set, each
- * indicator's last week is compared with the four weeks before that date. Nothing here involves a model.
+ * indicator's last week is compared with the four weeks before that date. Then the integrations of held agent
+ * configuration the factory made by itself are watched, and one whose indicators left their band gets a revert
+ * that a person merges or closes (#1657). Each watch also gets a LoopTrace monitor over the outcome of the passes
+ * (#1669). Nothing here involves a model, and nothing merges.
  */
 export default defineCron('measure', {
   schedule: '17 * * * *',
@@ -35,6 +47,39 @@ export default defineCron('measure', {
         openIssue: async (repository, title, body) => (await open(repository, { title, body })).url,
       })
       for (const line of measureLog(result, baselineFrom)) console.log(line)
+      // After a change to its own agents that the factory integrated by itself, an indicator out of its band opens a revert.
+      const watched = await pollConfigurationWatches({
+        db: getDb(),
+        github: deps.github,
+        api: createGithubApi(),
+        issues: createIssuesApi(),
+        ownRepository: deps.ownRepository,
+      })
+      const line = configWatchLog(watched)
+      if (line) (watched.errors.length > 0 ? console.error : console.log)(line)
+      // Each open watch gets a LoopTrace monitor over the outcome of the passes, whose breach also opens the revert (#1669).
+      let settings
+      let base
+      try {
+        settings = watchMonitorSettings()
+        base = traceBase()
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            event: 'configuration_watch_monitor_not_configured',
+            error: String(error),
+          }),
+        )
+        return
+      }
+      if (!settings || !base) return
+      const monitors = await ensureWatchMonitors({
+        db: getDb(),
+        looptrace: looptraceMonitors(base, traceHeaders()),
+        settings,
+      })
+      const monitorLine = ensureMonitorsLog(monitors)
+      if (monitorLine) (monitors.errors.length > 0 ? console.error : console.log)(monitorLine)
     }),
   ),
 })
