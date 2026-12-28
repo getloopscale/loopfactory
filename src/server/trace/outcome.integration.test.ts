@@ -162,7 +162,7 @@ describe('task outcome to Looptrace', () => {
       expect(span.parentSpanId).toBe(spanIdOf(runId, 'root'))
       expect(span.spanId).not.toBe(spanIdOf(runId, 'root'))
       expect(attr(span, 'eval.outcome.label')).toBe('released')
-      expect(attr(span, 'eval.outcome.score')).toBe('1')
+      expect(attr(span, 'eval.outcome.score')).toBe(1)
       expect(attr(span, 'eval.outcome.explanation')).toBe('released with no send-back')
     }
   })
@@ -180,7 +180,7 @@ describe('task outcome to Looptrace', () => {
     const [span] = sentSpans()
     expect(span!.traceId).toBe(traceIdOf(builder))
     expect(attr(span!, 'eval.outcome.label')).toBe('sent_back')
-    expect(attr(span!, 'eval.outcome.score')).toBe('0')
+    expect(attr(span!, 'eval.outcome.score')).toBe(0)
     expect(attr(span!, 'eval.outcome.explanation')).toBe('sent back: wrong file')
   })
 
@@ -227,7 +227,7 @@ describe('task outcome to Looptrace', () => {
     const [span] = sentSpans()
     expect(span!.traceId).toBe(traceIdOf(last))
     expect(attr(span!, 'eval.outcome.label')).toBe('reverted')
-    expect(attr(span!, 'eval.outcome.score')).toBe('0')
+    expect(attr(span!, 'eval.outcome.score')).toBe(0)
     expect(attr(span!, 'eval.outcome.explanation')).toBe(
       'merge abcdef1 (pull request #7) reverted by https://github.com/o/outcome/pull/8',
     )
@@ -273,7 +273,7 @@ describe('task outcome to Looptrace', () => {
     expect((await settleOutcomes(getDb(), minute(11))).queued).toBe(0)
     await runQueued()
     const span = sentSpans().find((s) => attr(s, 'eval.outcome.label') === 'ci_red')!
-    expect(attr(span, 'eval.outcome.score')).toBe('0')
+    expect(attr(span, 'eval.outcome.score')).toBe(0)
     expect(attr(span, 'eval.outcome.explanation')).toBe('required check failed: test')
   })
 
@@ -288,7 +288,7 @@ describe('task outcome to Looptrace', () => {
     expect((await settleOutcomes(getDb(), minute(11))).queued).toBe(0)
     await runQueued()
     const [span] = sentSpans()
-    expect(attr(span!, 'eval.outcome.score')).toBe('0')
+    expect(attr(span!, 'eval.outcome.score')).toBe(0)
     expect(attr(span!, 'eval.outcome.explanation')).toBe(
       'release check finding #1 on v1.0.0: the page is blank',
     )

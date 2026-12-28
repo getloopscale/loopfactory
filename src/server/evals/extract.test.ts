@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { toCase, type CaseSources } from './extract'
+import { publicRepositories, toCase, type CaseSources } from './extract'
 
 const candidate = {
   taskId: 3,
@@ -39,5 +39,21 @@ describe('toCase risk patterns', () => {
 
     expect(none).not.toHaveProperty('riskPatterns')
     expect(empty).not.toHaveProperty('riskPatterns')
+  })
+})
+
+describe('publicRepositories', () => {
+  it('keeps only the repositories GitHub says are public, reading each once', async () => {
+    const visibility: Record<string, boolean | undefined> = { 'o/open': false, 'o/closed': true, 'o/unread': undefined }
+    const read: string[] = []
+
+    const found = await publicRepositories(['o/open', 'o/closed', 'o/open', 'o/unread', 'o/broken'], async (repo) => {
+      read.push(repo)
+      if (repo === 'o/broken') throw new Error('no installation')
+      return visibility[repo]
+    })
+
+    expect([...found]).toEqual(['o/open'])
+    expect(read).toEqual(['o/open', 'o/closed', 'o/unread', 'o/broken'])
   })
 })

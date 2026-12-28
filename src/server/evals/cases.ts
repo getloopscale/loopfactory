@@ -91,18 +91,29 @@ function byRepository<T extends { repository: string }>(items: T[]): Map<string,
 /**
  * The tasks to turn into cases: each repository in turn, the most recent first, so the suite covers every
  * repository the factory works on. A run longer than `maxDurationMs`, one with no check (nothing accepted
- * it) or one with no cost recorded cannot be compared and is left out.
+ * it) or one with no cost recorded cannot be compared and is left out. So is a task of a repository not in
+ * `publicRepositories` (#1716): a case clones its repository with no credential, so one of a private repository
+ * can never run.
  */
 export function selectCandidates(
   pool: Candidate[],
-  options: { count: number; maxDurationMs: number },
+  options: { count: number; maxDurationMs: number; publicRepositories: ReadonlySet<string> },
 ): Candidate[] {
-  const usable = usableCandidates(pool, options.maxDurationMs).sort((a, b) => b.taskId - a.taskId)
+  const usable = usableCandidates(pool, options).sort((a, b) => b.taskId - a.taskId)
   return inTurn(byRepository(usable), options.count)
 }
 
-const usableCandidates = (pool: Candidate[], maxDurationMs: number) =>
-  pool.filter((c) => c.durationMs <= maxDurationMs && c.checks.length > 0 && c.costUsd > 0)
+const usableCandidates = (
+  pool: Candidate[],
+  options: { maxDurationMs: number; publicRepositories: ReadonlySet<string> },
+) =>
+  pool.filter(
+    (c) =>
+      c.durationMs <= options.maxDurationMs &&
+      c.checks.length > 0 &&
+      c.costUsd > 0 &&
+      options.publicRepositories.has(c.repository),
+  )
 
 /** The id a candidate's case gets: `owner/repo#issue`, as `toCase` writes it. */
 export const candidateId = (c: Pick<Candidate, 'repository' | 'issueNumber'>): string =>
@@ -119,12 +130,18 @@ export const newSeed = (): string => randomBytes(8).toString('hex')
  */
 export function drawHeldOut(
   pool: Candidate[],
-  options: { fixedIds: string[]; count: number; seed: string; maxDurationMs: number },
+  options: {
+    fixedIds: string[]
+    count: number
+    seed: string
+    maxDurationMs: number
+    publicRepositories: ReadonlySet<string>
+  },
 ): Candidate[] {
   const fixed = new Set(options.fixedIds)
   const rank = (c: Candidate) =>
     createHash('sha256').update(`${options.seed}:${c.taskId}`).digest('hex')
-  return usableCandidates(pool, options.maxDurationMs)
+  return usableCandidates(pool, options)
     .filter((c) => !fixed.has(candidateId(c)))
     .map((c) => ({ c, key: rank(c) }))
     .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.c.taskId - b.c.taskId))
