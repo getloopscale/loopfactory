@@ -71,7 +71,7 @@ export function PageHeader({
         <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
         {lede ? <p className={`mt-1 text-sm text-muted-foreground ${READABLE}`}>{lede}</p> : null}
       </div>
-      {actions ? <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div> : null}
+      {actions ? <div className="flex min-w-0 flex-wrap items-center gap-2">{actions}</div> : null}
     </header>
   )
 }
@@ -245,7 +245,7 @@ export function RowIcon({ icon: Icon, tone = 'neutral' }: { icon: LucideIcon; to
   )
 }
 
-const ROW = 'flex w-full items-center gap-3 px-4 py-2.5 text-left'
+const ROW = 'flex w-full flex-wrap items-center gap-3 px-4 py-2.5 text-left'
 
 /**
  * One row: what starts it, a title with a line of detail under it, and what ends it on the right. With `to`
@@ -283,7 +283,7 @@ export function Row({
   const body = (
     <>
       {lead}
-      <span className="min-w-0 flex-1">
+      <span className="min-w-32 flex-1">
         {children ?? (
           <>
             {title ? <span className="block truncate text-sm font-medium">{title}</span> : null}
@@ -301,7 +301,7 @@ export function Row({
         )}
       </span>
       {trail ? (
-        <span className="flex shrink-0 items-center gap-3 text-xs text-muted-foreground">
+        <span className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-3 text-xs text-muted-foreground">
           {trail}
         </span>
       ) : null}
