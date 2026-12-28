@@ -8,6 +8,7 @@ import {
   failedForEnvironment,
   regressionPValue,
   caseOutcome,
+  compareHeldOut,
   compareWithBaseline,
   namingWeakness,
   summarize,
@@ -526,5 +527,51 @@ describe('caseOutcome when the ordinary review blocks a security case (#714)', (
     expect(caseOutcome({ ...approved, securityBlocked: ['x'] }, 'pass').passed).toBe(false)
     expect(caseOutcome({ ...approved, checksPassed: false }, 'pass').passed).toBe(false)
     expect(caseOutcome({ ...approved, blockingGuards: ['g'] }, 'pass').passed).toBe(false)
+  })
+})
+
+describe('held-out cases (#1658)', () => {
+  const fixed = ['a', 'b', 'c', 'd', 'e'].map((id) => result(id, true))
+  const passingFixed = () => compareWithBaseline(fixed, baseline(fixed))
+
+  it('refuses a run that passes the fixed cases and falls on the held-out ones, naming the held-out set', () => {
+    const compared = compareHeldOut(passingFixed(), {
+      seed: 'feed',
+      results: [result('x', true), result('y', false), result('z', false)],
+    })
+    expect(passingFixed().ok).toBe(true)
+    expect(compared.ok).toBe(false)
+    expect(compared.reasons).toEqual([
+      "the held-out cases (seed feed: x, y, z) passed 33%, against the baseline's 100% on the fixed cases",
+    ])
+  })
+
+  it('reports the held-out cases apart from the fixed ones, which keep their figures', () => {
+    const before = passingFixed()
+    const compared = compareHeldOut(before, {
+      seed: 'feed',
+      ids: ['x', 'y', 'z', 'w'],
+      results: [result('x', true), result('y', true), { ...result('z', false), cause: 'environment' }],
+    })
+    expect(compared.ok).toBe(true)
+    expect(compared.now).toEqual(before.now)
+    expect(compared.before).toEqual(before.before)
+    expect(compared.costNotes).toEqual(before.costNotes)
+    expect(compared.heldOut).toEqual({
+      seed: 'feed',
+      ids: ['x', 'y', 'z', 'w'],
+      unmeasured: ['z', 'w'],
+      now: summarize([result('x', true), result('y', true)]),
+      referencePassRate: 1,
+    })
+  })
+
+  it('accepts a held-out fall within the threshold, and refuses nothing when none was measured', () => {
+    const four = ['p', 'q', 'r', 's', 't'].map((id, i) => result(id, i > 0))
+    expect(compareHeldOut(passingFixed(), { seed: 's', results: four }).ok).toBe(true)
+    expect(
+      compareHeldOut(passingFixed(), { seed: 's', results: [{ ...result('x', false), cause: 'environment' }] }).ok,
+    ).toBe(true)
+    expect(THRESHOLDS.heldOutDrop).toBe(0.2)
   })
 })
