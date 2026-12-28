@@ -220,6 +220,7 @@ export const CHECK_IMPLEMENTATION = [
   'src/server/evals/run-case.ts',
   'src/server/evals/judge-case.ts',
   'src/server/evals/check-receipt.ts',
+  'src/server/evals/looptrace-experiment.ts',
   'src/server/evals/check-database.ts',
   'src/server/evals/suite.evals.test.ts',
   'src/server/scheduler/judge.ts',

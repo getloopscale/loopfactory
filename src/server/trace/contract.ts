@@ -67,6 +67,70 @@ export const TRACE_ROUTES = {
       undocumented: ['children'],
     },
   },
+  /**
+   * The evaluation suite's cases as a dataset, and each `evals:check` as an external experiment run (#1668). A
+   * dataset is created or got by name; an item the factory adds is a synthetic one, since a case is not a trace.
+   */
+  datasetEnsure: {
+    method: 'POST',
+    path: '/datasets',
+    reads: { component: 'Dataset', at: [], fields: ['id', 'version'] },
+  },
+  datasetDetail: {
+    method: 'GET',
+    path: '/datasets/{datasetId}',
+    reads: { component: 'DatasetDetail', at: [], fields: ['id', 'version', 'items'] },
+  },
+  datasetItemAdd: {
+    method: 'POST',
+    path: '/datasets/{datasetId}/items',
+    reads: { component: 'DatasetDetail', at: ['items'], fields: ['traceId', 'split', 'metadata'] },
+  },
+  /** Called with `?datasetId=`, which loop-trace's handler reads and its document does not list. */
+  experimentRuns: {
+    method: 'GET',
+    path: '/experiment-runs',
+    reads: {
+      component: 'ExperimentRunsListResponse',
+      at: ['runs'],
+      fields: ['id', 'name', 'mode', 'status', 'datasetVersion'],
+    },
+  },
+  experimentRunCreate: {
+    method: 'POST',
+    path: '/experiment-runs',
+    reads: { component: 'ExperimentRun', at: [], fields: ['id', 'status', 'datasetVersion'] },
+  },
+  experimentRunItems: {
+    method: 'POST',
+    path: '/experiment-runs/{runId}/items',
+    reads: { component: 'ExperimentRunItemsAcceptedResponse', at: [], fields: ['accepted'] },
+  },
+  experimentRunFinish: {
+    method: 'POST',
+    path: '/experiment-runs/{runId}/finish',
+    reads: { component: 'ExperimentRun', at: [], fields: ['id', 'status'] },
+  },
+  pairedComparison: {
+    method: 'GET',
+    path: '/experiment-runs/paired-comparison',
+    reads: {
+      component: 'ExperimentPairedComparisonResponse',
+      at: ['metrics', 'passRate'],
+      fields: [
+        'method',
+        'n',
+        'baselineMean',
+        'candidateMean',
+        'difference',
+        'standardError',
+        'ci95',
+        'minimumDetectableEffect',
+        'margin',
+        'verdict',
+      ],
+    },
+  },
 } as const satisfies Record<string, TraceRoute>
 
 /** The path LoopTrace mounts a route at, behind the console's rewrite of `/v1/lens/*` to `/v1/*`. */

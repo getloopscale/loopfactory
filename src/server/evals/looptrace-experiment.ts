@@ -1,0 +1,363 @@
+/**
+ * Every `evals:check` as a paired experiment in LoopTrace (#1668). The cases are one dataset of the workspace the
+ * factory's key belongs to: the fixed cases in split `fixed`, the held-out cases a check drew in split `held_out`,
+ * each a synthetic item with its issue, base commit and checks as metadata. A check records the baseline's results
+ * and its own as two external runs over the same dataset version, and reads LoopTrace's paired comparison of them.
+ *
+ * Only an `inferior` verdict on the pass rate refuses a candidate (`pairedRefusal`); the factory's own thresholds
+ * stay as they are until the verdict was compared with them over ten runs. Anything that keeps LoopTrace from
+ * answering (tracing off, a network error, a refusal, an answer outside the recorded shape) is recorded as
+ * `unreached` with the reason and changes nothing in the gate.
+ *
+ * Every call goes through the console contract (`trace/contract.ts`): the routes of `TRACE_ROUTES`, under the
+ * base that ends in `/v1/lens`, with the factory's key. The shapes read here are those of loop-trace's OpenAPI
+ * document at `7408a5fb`, which `looptrace-openapi.test.ts` checks the routes against.
+ */
+
+import { z } from 'zod'
+
+import { redactSecrets } from '../factory/transcript'
+import {
+  BASE_VARIABLE,
+  traceBase,
+  traceHeaders,
+  traceUrl,
+  TRACE_ROUTES,
+  type TraceEnv,
+  type TraceRoute,
+} from '../trace/contract'
+import type { EvalCase } from './cases'
+import { THRESHOLDS, failedForEnvironment, type Baseline, type CaseResult } from './compare'
+
+/** The dataset of the suite's cases. LoopTrace creates it on the first check, or gets it by this name. */
+export const EVALS_DATASET = 'loopfactory evals'
+
+/** LoopTrace takes at most this many results in one batch (`ExternalItemResultsBody.items.maxItems`). */
+const BATCH = 500
+const REQUEST_TIMEOUT_MS = 30_000
+
+export type DatasetCase = Pick<EvalCase, 'id' | 'repository' | 'issueNumber' | 'title' | 'baseSha' | 'checks'>
+type Split = 'fixed' | 'held_out'
+
+const verdictSchema = z.enum(['non_inferior', 'inferior', 'inconclusive'])
+export type PairedVerdict = z.infer<typeof verdictSchema>
+
+/** The pass rate of `ExperimentPairedComparisonResponse.metrics`, with the fields `TRACE_ROUTES` declares. */
+export const passRateSchema = z.object({
+  method: z.enum(['wald', 'agresti_min_wald']),
+  n: z.number().int(),
+  baselineMean: z.number().nullable(),
+  candidateMean: z.number().nullable(),
+  difference: z.number().nullable(),
+  standardError: z.number().nullable(),
+  ci95: z.object({ lower: z.number(), upper: z.number() }).nullable(),
+  minimumDetectableEffect: z.number().nullable(),
+  margin: z.number().nullable(),
+  verdict: verdictSchema.nullable(),
+})
+
+/** What the receipt keeps of the comparison: the pass rate is the one metric the gate reads. */
+export type PassRateComparison = {
+  method: 'wald' | 'agresti_min_wald'
+  n: number
+  difference: number | null
+  standardError: number | null
+  interval: { lower: number; upper: number } | null
+  minimumDetectableEffect: number | null
+  margin: number | null
+  verdict: PairedVerdict | null
+}
+
+export type LooptraceRecord =
+  | {
+      status: 'reached'
+      datasetId: string
+      datasetVersion: number
+      baselineRunId: string
+      candidateRunId: string
+      /** Results of the candidate that were not posted: the environment failed them, or no item holds the case. */
+      unposted: string[]
+      passRate: PassRateComparison
+    }
+  | { status: 'unreached'; reason: string }
+
+/** LoopTrace did not answer, refused, or answered outside the recorded shape. The message says which call. */
+export class LooptraceFailure extends Error {
+  override name = 'LooptraceFailure'
+}
+
+const itemSchema = z.object({
+  traceId: z.string(),
+  split: z.string(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+})
+const datasetSchema = z.object({ id: z.string(), version: z.number().int() })
+const detailSchema = datasetSchema.extend({ items: z.array(itemSchema) })
+const itemsSchema = z.object({ items: z.array(itemSchema) })
+const runSchema = z.object({ id: z.string(), status: z.string(), datasetVersion: z.number().int().optional() })
+const runsSchema = z.object({
+  runs: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      mode: z.string(),
+      status: z.string(),
+      datasetVersion: z.number().int().optional(),
+    }),
+  ),
+})
+const acceptedSchema = z.object({ accepted: z.number().int() })
+const pairedSchema = z.object({ metrics: z.object({ passRate: passRateSchema }) })
+
+type Client = { base: string; env: TraceEnv; send: typeof fetch }
+
+/** One call of a route: the answer parsed with `schema`, or a `LooptraceFailure` that names the call. */
+async function call<T>(
+  client: Client,
+  route: TraceRoute,
+  schema: z.ZodType<T>,
+  request: { params?: Record<string, string>; query?: Record<string, string>; body?: unknown } = {},
+): Promise<T> {
+  const query = request.query ? `?${new URLSearchParams(request.query)}` : ''
+  const url = `${traceUrl(client.base, route, request.params)}${query}`
+  const named = `${route.method} ${url.slice(client.base.length).split('?')[0]}`
+  let response: Response
+  try {
+    response = await client.send(url, {
+      method: route.method,
+      headers: {
+        ...traceHeaders(client.env),
+        ...(request.body === undefined ? {} : { 'content-type': 'application/json' }),
+      },
+      ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    })
+  } catch (error) {
+    throw new LooptraceFailure(`LoopTrace did not answer ${named}: ${String(error)}`)
+  }
+  const answer: unknown = await response.json().catch(() => undefined)
+  if (!response.ok) {
+    const code = z.object({ code: z.string() }).safeParse(answer)
+    throw new LooptraceFailure(
+      `LoopTrace answered ${response.status}${code.success ? ` ${code.data.code}` : ''} to ${named}`,
+    )
+  }
+  const parsed = schema.safeParse(answer)
+  if (!parsed.success) {
+    throw new LooptraceFailure(`LoopTrace answered ${named} outside the recorded shape: ${parsed.error.message}`)
+  }
+  return parsed.data
+}
+
+/** An item is a case at its base commit, in its split: the same case at another base is another item. */
+const keyOf = (split: string, caseId: unknown, baseCommit: unknown) =>
+  `${split} ${String(caseId)}@${String(baseCommit)}`
+
+/**
+ * The dataset with an item for every case, added only where none is there yet, so a check of the same cases
+ * adds nothing and keeps the version. Answers the dataset, its version and the item of each case by split.
+ */
+async function syncDataset(
+  client: Client,
+  cases: { split: Split; case: DatasetCase }[],
+): Promise<{ id: string; version: number; items: Map<string, string> }> {
+  const { id } = await call(client, TRACE_ROUTES.datasetEnsure, datasetSchema, { body: { name: EVALS_DATASET } })
+  const detail = await call(client, TRACE_ROUTES.datasetDetail, detailSchema, { params: { datasetId: id } })
+  let version = detail.version
+  const items = new Map<string, string>()
+  const index = (list: z.infer<typeof itemSchema>[]) => {
+    for (const item of list) items.set(keyOf(item.split, item.metadata?.caseId, item.metadata?.baseCommit), item.traceId)
+  }
+  index(detail.items)
+  for (const { split, case: c } of cases) {
+    const key = keyOf(split, c.id, c.baseSha)
+    if (items.has(key)) continue
+    const added = await call(client, TRACE_ROUTES.datasetItemAdd, itemsSchema.merge(datasetSchema), {
+      params: { datasetId: id },
+      body: {
+        input: redactSecrets(`${c.id}: ${c.title}`),
+        split,
+        metadata: {
+          caseId: c.id,
+          repository: c.repository,
+          issue: c.issueNumber,
+          baseCommit: c.baseSha,
+          checks: c.checks.map(({ name, command }) => ({ name, command })),
+        },
+      },
+    })
+    index(added.items)
+    version = added.version
+    if (!items.has(key)) throw new LooptraceFailure(`LoopTrace did not keep the item of ${c.id}`)
+  }
+  return { id, version, items }
+}
+
+/** A case's result as LoopTrace takes it. A case has no graded score, so its score is its pass, as a number. */
+function resultItem(traceId: string, r: CaseResult) {
+  const costed = Number.isFinite(r.costUsd) && r.costUsd >= 0 && r.costComplete !== false
+  return {
+    datasetItemTraceId: traceId,
+    passed: r.passed,
+    score: r.passed ? 1 : 0,
+    ...(costed ? { costUsd: r.costUsd } : {}),
+    latencyMs: Math.max(0, Math.round(r.durationMs)),
+  }
+}
+
+/** An external run of `results` over that version of the dataset, posted in batches and finished. */
+async function recordRun(
+  client: Client,
+  dataset: { id: string; version: number },
+  name: string,
+  results: ReturnType<typeof resultItem>[],
+): Promise<string> {
+  const run = await call(client, TRACE_ROUTES.experimentRunCreate, runSchema, {
+    body: {
+      datasetId: dataset.id,
+      name,
+      mode: 'external',
+      variant: { name },
+      datasetVersion: dataset.version,
+    },
+  })
+  for (let at = 0; at < results.length; at += BATCH) {
+    await call(client, TRACE_ROUTES.experimentRunItems, acceptedSchema, {
+      params: { runId: run.id },
+      body: { items: results.slice(at, at + BATCH) },
+    })
+  }
+  await call(client, TRACE_ROUTES.experimentRunFinish, runSchema, { params: { runId: run.id } })
+  return run.id
+}
+
+/**
+ * The baseline's run over this version: one a check already recorded for the same baseline is reused, since the
+ * baseline's results do not change, so a check whose dataset did not move adds one run, its own.
+ */
+async function baselineRun(
+  client: Client,
+  dataset: { id: string; version: number },
+  baseline: Baseline,
+  traceOf: (id: string) => string | undefined,
+): Promise<string> {
+  const name = `baseline ${baseline.commit} ${baseline.ranAt}`
+  const { runs } = await call(client, TRACE_ROUTES.experimentRuns, runsSchema, {
+    query: { datasetId: dataset.id },
+  })
+  const kept = runs.find(
+    (r) =>
+      r.name === name &&
+      r.mode === 'external' &&
+      r.status === 'completed' &&
+      r.datasetVersion === dataset.version,
+  )
+  if (kept) return kept.id
+  const results = baseline.results.flatMap((r) => {
+    const traceId = traceOf(r.id)
+    return traceId && !failedForEnvironment(r) ? [resultItem(traceId, r)] : []
+  })
+  return recordRun(client, dataset, name, results)
+}
+
+export type ExperimentInput = {
+  env: TraceEnv
+  send?: typeof fetch
+  /** Every fixed case of the suite, run or not. */
+  fixed: DatasetCase[]
+  /** The held-out cases this check drew. */
+  heldOut: DatasetCase[]
+  baseline: Baseline
+  /** What the candidate is: its commit, or the revision an evaluation measures. */
+  candidate: string
+  run: { results: CaseResult[]; heldOut?: { results: CaseResult[] } }
+  /** The pass rate's non-inferiority margin; the same drop the factory's own pass-rate rule tolerates. */
+  margin?: number
+}
+
+async function experiment(client: Client, input: ExperimentInput): Promise<LooptraceRecord> {
+  const cases = [
+    ...input.fixed.map((c) => ({ split: 'fixed' as const, case: c })),
+    ...input.heldOut.map((c) => ({ split: 'held_out' as const, case: c })),
+  ]
+  const dataset = await syncDataset(client, cases)
+  const bases = new Map(cases.map(({ split, case: c }) => [`${split} ${c.id}`, c.baseSha]))
+  const traceOf = (split: Split, id: string) => {
+    const base = bases.get(`${split} ${id}`)
+    return base === undefined ? undefined : dataset.items.get(keyOf(split, id, base))
+  }
+  const unposted: string[] = []
+  const posted: ReturnType<typeof resultItem>[] = []
+  const take = (split: Split, results: CaseResult[]) => {
+    for (const r of results) {
+      const traceId = traceOf(split, r.id)
+      if (traceId && !failedForEnvironment(r)) posted.push(resultItem(traceId, r))
+      else unposted.push(r.id)
+    }
+  }
+  take('fixed', input.run.results)
+  take('held_out', input.run.heldOut?.results ?? [])
+  const baselineRunId = await baselineRun(client, dataset, input.baseline, (id) => traceOf('fixed', id))
+  const candidateRunId = await recordRun(client, dataset, `candidate ${input.candidate}`, posted)
+  const { metrics } = await call(client, TRACE_ROUTES.pairedComparison, pairedSchema, {
+    query: {
+      baseline: baselineRunId,
+      candidate: candidateRunId,
+      passRateMargin: String(input.margin ?? THRESHOLDS.passRateDrop),
+    },
+  })
+  const p = metrics.passRate
+  return {
+    status: 'reached',
+    datasetId: dataset.id,
+    datasetVersion: dataset.version,
+    baselineRunId,
+    candidateRunId,
+    unposted,
+    passRate: {
+      method: p.method,
+      n: p.n,
+      difference: p.difference,
+      standardError: p.standardError,
+      interval: p.ci95,
+      minimumDetectableEffect: p.minimumDetectableEffect,
+      margin: p.margin,
+      verdict: p.verdict,
+    },
+  }
+}
+
+/**
+ * The check's experiment in LoopTrace and its paired verdict. It never throws: whatever keeps LoopTrace from
+ * answering is `unreached` with the reason, logged, and the gate goes on as it would without LoopTrace.
+ */
+export async function pairedExperiment(input: ExperimentInput): Promise<LooptraceRecord> {
+  let record: LooptraceRecord
+  try {
+    const base = traceBase(input.env)
+    record = base
+      ? await experiment({ base, env: input.env, send: input.send ?? fetch }, input)
+      : { status: 'unreached', reason: `tracing is off: ${BASE_VARIABLE} is not set` }
+  } catch (error) {
+    record = { status: 'unreached', reason: error instanceof Error ? error.message : String(error) }
+  }
+  if (record.status === 'unreached') {
+    console.warn(JSON.stringify({ event: 'eval_looptrace_unreached', reason: record.reason }))
+  }
+  return record
+}
+
+const points = (value: number | null | undefined) =>
+  value === null || value === undefined ? 'unknown' : `${Math.round(value * 100)}`
+
+/** The reason the gate refuses a candidate for, when the paired verdict calls it inferior on the pass rate. */
+export function pairedRefusal(record: LooptraceRecord | undefined): string | undefined {
+  if (record?.status !== 'reached' || record.passRate.verdict !== 'inferior') return undefined
+  const p = record.passRate
+  const interval = p.interval ? `${points(p.interval.lower)} to ${points(p.interval.upper)} points` : 'unknown'
+  return (
+    `LoopTrace's paired comparison calls the candidate inferior on the pass rate: a difference of ${points(p.difference)} points, ` +
+    `95% interval ${interval}, against a margin of ${points(p.margin)} points ` +
+    `(minimum detectable effect ${points(p.minimumDetectableEffect)} points, ${p.n} paired cases)`
+  )
+}
