@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   AGENT_CONFIGURATION,
+  CHECK_IMPLEMENTATION,
   agentConfigurationChanged,
   kindOf,
   markQuick,
@@ -189,6 +190,15 @@ describe('the change the factory holds for the owner to review', () => {
       '.github/workflows/ci.yml',
       'src/server/factory/test-weakening.ts',
     ])
+  })
+
+  it('requires human review of the skill roots that determine the configuration hold', () => {
+    const paths = ['src/shared/skills.ts']
+    expect(heldForReview(FACTORY_REPOSITORY, paths)).toEqual(paths)
+  })
+
+  it('holds every check implementation for human review', () => {
+    expect(heldForReview(FACTORY_REPOSITORY, CHECK_IMPLEMENTATION)).toEqual(CHECK_IMPLEMENTATION)
   })
 
   it('holds the evaluation lists and the suite, each on its own', () => {

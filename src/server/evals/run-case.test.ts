@@ -187,6 +187,22 @@ describe('runCase', () => {
     })
   }
 
+  it('exports the final trial delivery and transcript before stopping', async () => {
+    const provider = sandbox()
+    const transcript = vi.fn()
+    const builder = agent('builder', planned(built()))
+    const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE }])
+    await runCase(
+      { ...deps(provider, builder, reviewer), trial: { repoDir: '/tmp/case', transcript } },
+      evalCase,
+    )
+    expect(transcript).toHaveBeenCalledWith('reviewer', APPROVE)
+    expect(provider.backend.commands.at(-1)).toContain(
+      `bundle create /tmp/delivery.bundle ${BASE}..HEAD`,
+    )
+    expect(provider.stopped).toBe(1)
+  })
+
   it('reports the advisory verdict on the measured commit after releasing the agent sandbox', async () => {
     const provider = sandbox()
     const bundle = Buffer.from('delivery')
