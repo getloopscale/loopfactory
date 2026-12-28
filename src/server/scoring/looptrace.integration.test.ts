@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -14,23 +15,33 @@ import {
   agentRun,
   improvementProposal,
   ingress,
+  review,
   scorerCalibration,
+  scorerCalibrationLabel,
   scorerCalibrationResult,
   scorerLooptraceCalibration,
   scorerVerdict,
+  stageEvent,
   task,
 } from '../db/schema'
 import type { NewIssue } from '../github/issues-api'
 import type { CalibrationAnswer, EvaluatorAnswer } from '../trace/evaluators'
 import { loopTraceJudges } from '../trace/evaluators'
+import { truthKey, truthPayloadOf, type TruthInput } from '../trace/truth-store'
 import { verdictPayloadOf } from '../trace/verdict-store'
 
 import { scorePasses, type ScoringDeps } from './apply'
+import { saveLabel } from './calibration-store'
 import { FAILURES_DUE } from './decide'
 import { instructionsFingerprint } from './judge'
+import { recordOutcomeLabels } from './outcome-store'
 import type { ScorerKey } from './scorers'
 
-type Queued = { name: string; input: { runId: number; verdict?: number }; idempotencyKey: string }
+type Queued = {
+  name: string
+  input: { runId: number; verdict?: number; truth?: TruthInput }
+  idempotencyKey: string
+}
 const queued: Queued[] = []
 const enqueueInTransaction = vi.fn(async (_client: unknown, job: Queued) => {
   queued.push(job)
@@ -59,10 +70,10 @@ function record(over: Partial<CalibrationAnswer & Record<string, unknown>> = {})
     createdAt: NOW.toISOString(),
     from: new Date(NOW.getTime() - 30 * 24 * HOUR).toISOString(),
     to: NOW.toISOString(),
-    groundTruth: { source: 'span_evaluation', name: 'outcome' },
-    mapping: { pass: ['released'], fail: ['sent_back'] },
+    groundTruth: { source: 'span_evaluation', name: 'truth_efficiency' },
+    mapping: { pass: ['efficient'], fail: ['severely_wasteful'] },
     judgeLabels: { pass: ['efficient'], fail: ['severely_wasteful'] },
-    truthResolution: 'worst',
+    truthResolution: 'latest',
     judgeModel: null,
     promptHash: null,
     n: 40,
@@ -75,7 +86,7 @@ function record(over: Partial<CalibrationAnswer & Record<string, unknown>> = {})
     falsePassRate: 0.11,
     abstentionRate: 1 / 41,
     excluded: { noGroundTruth: 0, ambiguous: 0, unmappedJudge: 0, unmappedGroundTruth: 0 },
-    pairedBy: { sameSpan: 0, single: 36, latest: 0, worst: 5 },
+    pairedBy: { sameSpan: 0, single: 36, latest: 5, worst: 0 },
     truncated: false,
     ...over,
   }
@@ -135,6 +146,10 @@ beforeEach(async () => {
       res.setHeader('content-type', 'application/json')
       if (req.method === 'POST' && path === '/v1/lens/evaluators') {
         res.end(JSON.stringify(evaluator((body as { name: string }).name)))
+        return
+      }
+      if (req.method === 'POST' && path === '/v1/lens/traces') {
+        res.end('{}')
         return
       }
       const calibrate = /^\/v1\/lens\/evaluators\/ev-([a-z_]+)\/calibrations$/.exec(path)
@@ -327,13 +342,137 @@ describe('verdicts reach LoopTrace (#1670)', () => {
   })
 })
 
-describe('only a judge LoopTrace calibrates against the outcome files in auto (#1670)', () => {
+describe("outcome labels reach LoopTrace as each scorer's truth (#1706)", () => {
+  /** A released task approved in its first review round, with one builder pass and nothing sent back. */
+  async function aReleasedTask(issueNumber: number) {
+    const taskId = await aTask(issueNumber)
+    await getDb().update(task).set({ stage: 'released' }).where(eq(task.id, taskId))
+    await getDb().insert(review).values({
+      taskId,
+      round: 1,
+      sha: 'abc',
+      reviewer: 'reviewer',
+      verdict: 'approve',
+      summary: 'ok',
+      findings: [],
+    })
+    return { taskId, runId: await aPass(taskId) }
+  }
+  const truthOf = (runId: number, label: string, at: Date) => ({
+    name: 'export-trace',
+    input: { runId, truth: { scorer: 'task_compliance', label, at: at.toISOString() } },
+    idempotencyKey: truthKey({ runId, scorer: 'task_compliance', label, at }),
+  })
+  const labels = () => getDb().select().from(scorerCalibrationLabel)
+
+  it('queues one truth span for each label it writes, changes or withdraws, and none for one unchanged', async () => {
+    const { taskId, runId } = await aReleasedTask(1)
+    expect(await recordOutcomeLabels(getDb(), NOW)).toBe(1)
+    expect(queued).toEqual([truthOf(runId, 'fully_compliant', NOW)])
+    expect(await recordOutcomeLabels(getDb(), NOW)).toBe(0)
+    expect(queued).toHaveLength(1)
+
+    // The send-back stands: the label turns to a fail, a new span with a new time.
+    const sentAt = new Date(NOW.getTime() - HOUR / 2)
+    await getDb()
+      .insert(stageEvent)
+      .values({
+        taskId,
+        stage: 'intake',
+        detail: { decision: 'request_changes', note: 'the acceptance is not met' },
+        at: sentAt,
+      })
+    const changed = new Date(NOW.getTime() + HOUR)
+    expect(await recordOutcomeLabels(getDb(), changed)).toBe(1)
+    expect(queued.at(-1)).toEqual(truthOf(runId, 'non_compliant', changed))
+
+    // The outcome no longer says anything: the truth is withdrawn as unsettled.
+    await getDb().delete(stageEvent).where(eq(stageEvent.taskId, taskId))
+    await getDb().update(task).set({ stage: 'review' }).where(eq(task.id, taskId))
+    const withdrawn = new Date(NOW.getTime() + 2 * HOUR)
+    expect(await recordOutcomeLabels(getDb(), withdrawn)).toBe(1)
+    expect(await labels()).toEqual([])
+    expect(queued.at(-1)).toEqual(truthOf(runId, 'unsettled', withdrawn))
+    expect(queued).toHaveLength(3)
+
+    const payload = await truthPayloadOf(getDb(), queued[1]!.input.runId, queued[1]!.input.truth!)
+    const span = payload!.resourceSpans[0]!.scopeSpans[0]!.spans[0]!
+    const attrs = Object.fromEntries(span.attributes.map((a) => [a.key, Object.values(a.value)[0]]))
+    expect(attrs).toMatchObject({
+      'eval.truth_task_compliance.label': 'non_compliant',
+      'eval.truth_task_compliance.score': 0,
+    })
+
+    // The job sends each write as it was queued, the newest last, on the pass's trace.
+    const job = (await import('../jobs/export-trace')).default
+    for (const q of queued) {
+      await job.handler({
+        input: q.input,
+        inputs: [q.input],
+        traceId: 't',
+        attempt: 1,
+        signal: new AbortController().signal,
+        extendLease: async () => {},
+        queue: undefined as never,
+      } as never)
+    }
+    const sent = seen.filter((s) => s.path === '/v1/lens/traces')
+    expect(
+      sent.map(
+        (s) =>
+          JSON.stringify(s.body).match(
+            /"eval\.truth_task_compliance\.label","value":\{"stringValue":"([a-z_]+)"/,
+          )?.[1],
+      ),
+    ).toEqual(['fully_compliant', 'non_compliant', 'unsettled'])
+  })
+
+  it("writes no label and queues nothing when the queue refuses, and nothing over a person's label", async () => {
+    const { runId } = await aReleasedTask(1)
+    await expect(
+      recordOutcomeLabels(getDb(), NOW, {
+        enqueue: async () => {
+          throw new Error('the queue is down')
+        },
+      }),
+    ).rejects.toThrow('the queue is down')
+    expect(await labels()).toEqual([])
+
+    await saveLabel(getDb(), { runId, scorer: 'task_compliance', label: 'partial', by: 'owner' })
+    expect(await recordOutcomeLabels(getDb(), NOW)).toBe(0)
+    expect(queued).toEqual([])
+  })
+
+  it('queues nothing when LoopTrace is not configured, and still keeps the label', async () => {
+    delete process.env.FACTORY_TRACE_BASE_URL
+    await aReleasedTask(1)
+    expect(await recordOutcomeLabels(getDb(), NOW)).toBe(1)
+    expect(await labels()).toHaveLength(1)
+    expect(queued).toEqual([])
+  })
+
+  it('sends no truth for a scorer the outcome does not label, so LoopTrace has nothing to calibrate it by', async () => {
+    await aReleasedTask(1)
+    await recordOutcomeLabels(getDb(), NOW)
+    expect(queued.map((q) => q.input.truth?.scorer)).toEqual(['task_compliance'])
+    await scorePasses(new Fake().deps(), 'trial')
+    const askedFor = (scorer: string) =>
+      seen.find((s) => s.path === `/v1/lens/evaluators/ev-${scorer}/calibrations`)?.body
+    for (const scorer of ['verbosity', 'rework']) {
+      expect(askedFor(scorer)).toMatchObject({
+        groundTruth: { source: 'span_evaluation', name: `truth_${scorer}` },
+      })
+    }
+  })
+})
+
+describe('only a judge LoopTrace calibrates against its own truth files in auto (#1670, #1706)', () => {
   beforeEach(async () => {
     await calibrated()
     await failures()
   })
 
-  it('files for a scorer within every limit, and asks LoopTrace for the outcome as ground truth', async () => {
+  it("files for a scorer within every limit, and asks LoopTrace for the scorer's own truth", async () => {
     const fake = new Fake()
     await scorePasses(fake.deps(), 'auto')
     expect(fake.opened).toHaveLength(1)
@@ -352,16 +491,16 @@ describe('only a judge LoopTrace calibrates against the outcome files in auto (#
     expect(asked?.body).toEqual({
       from: new Date(NOW.getTime() - 30 * 24 * HOUR).toISOString(),
       to: NOW.toISOString(),
-      groundTruth: { source: 'span_evaluation', name: 'outcome' },
+      groundTruth: { source: 'span_evaluation', name: 'truth_efficiency' },
       mapping: {
-        pass: ['released'],
-        fail: ['sent_back', 'reverted', 'ci_red', 'release_check_found'],
+        pass: ['efficient', 'minor_waste'],
+        fail: ['significant_waste', 'severely_wasteful'],
       },
       judgeLabels: {
         pass: ['efficient', 'minor_waste'],
         fail: ['significant_waste', 'severely_wasteful'],
       },
-      truthResolution: 'worst',
+      truthResolution: 'latest',
     })
     const [row] = (await rows()).filter((r) => r.scorer === 'efficiency')
     expect(row).toMatchObject({

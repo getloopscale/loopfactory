@@ -33,28 +33,43 @@ beforeEach(() => {
   ).toBeDefined()
 })
 
+// Creating a database copies template1 and syncs it to disk, and dropping one can wait on a
+// backend that is still closing. On a busy runner that passed the integration project's default
+// hook timeout of 10 s now and then (#1711), so these two hooks get a limit sized to that work.
+const DATABASE_HOOK_MS = 60_000
+
+let setup: Promise<void> | undefined
+
 beforeAll(async () => {
-  await admin.connect()
-  await admin.query(`create database ${name}`)
-  created = true
-  await source.connect()
-  mkdirSync(join(folder, 'meta'))
-  journal('base')
-  writeFileSync(join(folder, 'base.sql'), 'create table settings (value text)')
-  await migrate(drizzle(source), { migrationsFolder: folder })
-  await source.query("insert into settings values ('original')")
-  journal('base', 'candidate')
-})
+  setup = (async () => {
+    await admin.connect()
+    await admin.query(`create database ${name}`)
+    created = true
+    await source.connect()
+    mkdirSync(join(folder, 'meta'))
+    journal('base')
+    writeFileSync(join(folder, 'base.sql'), 'create table settings (value text)')
+    await migrate(drizzle(source), { migrationsFolder: folder })
+    await source.query("insert into settings values ('original')")
+    journal('base', 'candidate')
+  })()
+  await setup
+}, DATABASE_HOOK_MS)
 
 afterAll(async () => {
+  // Vitest can start afterAll while a timed-out beforeAll is still running. Let the setup settle
+  // so teardown also covers a late CREATE DATABASE and never ends a client in use.
+  await setup?.catch(() => {})
   rmSync(folder, { recursive: true, force: true })
   await source.end()
   try {
-    if (created) await admin.query(`drop database ${name}`)
+    // `with (force)`: the source client has just ended, and a plain DROP waits up to 5 s for its
+    // backend to exit.
+    if (created) await admin.query(`drop database ${name} with (force)`)
   } finally {
     await admin.end()
   }
-})
+}, DATABASE_HOOK_MS)
 
 async function sourceState() {
   return (
