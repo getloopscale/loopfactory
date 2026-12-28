@@ -6,6 +6,7 @@ import {
   createIsolatedSandbox,
   imageEgress,
   IsolationRefused,
+  missingSnapshot,
   restoreIsolatedSandbox,
 } from './sandbox'
 
@@ -135,6 +136,22 @@ describe('terminals', () => {
     await term.resize(100, 30)
     term.write('exit\n')
     expect(await term.wait()).toEqual({ exitCode: 0 })
+  })
+})
+
+describe('missingSnapshot', () => {
+  it('recognises missing templates and structured restore refusals', () => {
+    expect(missingSnapshot(new Error("404: template '7ljy02fqjg4j94y4kiul' not found"))).toBe(true)
+    expect(missingSnapshot({ statusCode: 404 })).toBe(true)
+    expect(missingSnapshot({ status: 404 })).toBe(true)
+    expect(missingSnapshot({ response: { status: 404 } })).toBe(true)
+  })
+
+  it('leaves other provider failures alone', () => {
+    expect(missingSnapshot(new Error('404: unrelated endpoint not found'))).toBe(false)
+    expect(missingSnapshot(new Error('403: team is blocked: credit_exhausted'))).toBe(false)
+    expect(missingSnapshot({ statusCode: 503 })).toBe(false)
+    expect(missingSnapshot(null)).toBe(false)
   })
 })
 

@@ -96,6 +96,7 @@ const runQueued = async () => {
       traceId: 't',
       attempt: 1,
       signal: new AbortController().signal,
+      jobId: 'test-job',
       extendLease: async () => {},
       // The handler queues nothing.
       queue: undefined as never,

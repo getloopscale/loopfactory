@@ -5,6 +5,7 @@ import type { Database } from '../db'
 import { task, watch } from '../db/schema'
 import type { GithubApp } from '../github/app'
 import type { CommitChecks, GithubApi } from '../github/pulls'
+import { ownMessage as message } from './error-message'
 
 /** What the checks on a commit say, without waiting for ones that have not finished. */
 export type MainState = { state: 'green' | 'red' | 'pending' | 'none'; failing: string[] }
@@ -102,10 +103,6 @@ export type WatchResult = {
   waiting: number
   /** The watches this pass could not finish, each with what went wrong. The others went on. */
   errors: { id: number; repository: string; error: string }[]
-}
-
-function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
 }
 
 /** The line the cron logs for a pass, or null when nothing ended and nothing failed. */

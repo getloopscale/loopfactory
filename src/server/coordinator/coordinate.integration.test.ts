@@ -2041,6 +2041,35 @@ describe('the actions the unblocker applies through the coordinator', () => {
       return { id, q: q.id, issue: row.issueNumber }
     }
 
+    it('leaves a forbidden grant unanswered for the owner without posting or resuming', async () => {
+      const { id, q, issue } = await waiting()
+      await getDb()
+        .update(question)
+        .set({
+          body: 'May I add `.github/workflows/ci.yml` as the sole exception?',
+          askedAt: new Date(Date.now() - 61 * 60_000),
+        })
+        .where(eq(question.id, q))
+      const unblocker = async () => ({
+        response: JSON.stringify({
+          action: 'answer',
+          text: 'Yes.',
+          reason: 'The issue requires it.',
+        }),
+        cost: 0,
+      })
+      expect(await coordinate({ ...deps(), unblocker }, 'auto')).toMatchObject({
+        escalated: 1,
+        applied: 0,
+      })
+      expect((await last()).reason).toContain('.github/')
+      expect(api.repo(REPO).issue(issue).comments).toHaveLength(0)
+      const [stored] = await getDb().select().from(question).where(eq(question.id, q))
+      expect(stored.answer).toBeNull()
+      expect(await stageOf(id)).toBe('waiting')
+      expect(queued).toEqual([])
+    })
+
     it('posts the answer and records the comment and question it answers', async () => {
       const { id, q, issue } = await waiting()
 

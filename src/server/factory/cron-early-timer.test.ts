@@ -6,8 +6,8 @@ import { createCronScheduler, type CronLock } from 'loopzero/server/cron'
  * A Node timer may fire a millisecond before the time it was set for. The scheduler used to compute the next
  * tick from that moment, got the same tick back with no delay, and fired it twice: the first acquire was then
  * superseded and the second lost the lock row, so the handler never ran (getloopscale/loopzero#214). Production
- * lost 883 ticks a day this way, the self-deploy passes after a staging gate among them. `patches/loopzero@0.8.0.patch`
- * holds the fix until a LoopZero release has it; this test fails if an upgrade drops it.
+ * lost 883 ticks a day this way, the self-deploy passes after a staging gate among them. LoopZero
+ * 0.22.4 fixed it; this test fails if an upgrade brings it back.
  */
 afterEach(() => {
   vi.useRealTimers()

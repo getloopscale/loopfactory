@@ -4,6 +4,7 @@ import { decide, MAX_APPLIED, type Decision, type RecordedAction } from './decid
 import type { TaskException } from './exceptions'
 import { MAX_UNBLOCKER_APPLIED, parseUnblock, unblockDecision } from './unblock'
 import { unblock, unblockMessage, UNBLOCKER_SPEC, type UnblockDeps } from './unblocker'
+import { FORBIDDEN_PATHS } from '../factory/harness'
 import { assistantTools } from '../factory/assistant'
 
 const exception = (more: Partial<TaskException> = {}): TaskException =>
@@ -125,6 +126,36 @@ describe('unblockDecision', () => {
       action: 'blocked_by',
       blockedBy: 12,
     })
+  })
+
+  it.each(FORBIDDEN_PATHS)('leaves grants under %s to the owner', (path) => {
+    const asked = exception({ kind: 'builder_question', evidence: 'May I make an exception?' })
+    const grant = {
+      action: 'answer',
+      text: `Yes. Issue #1 explicitly requires \`${path}workflows/ci.yml\` as the sole exception.`,
+      reason: 'The issue requires it.',
+    }
+    const decision = run(grant, [], asked)
+    expect(decision).toMatchObject({ action: 'escalate', by: 'unblocker' })
+    expect(decision.reason).toContain(path)
+    expect(decision.answerText).toBeUndefined()
+  })
+
+  it.each([
+    'May I add `.github/workflows/ci.yml`?',
+    'Can I edit .GITHUB/',
+    'May I edit `.github`?',
+  ])('refuses an indirect grant for %s', (evidence) => {
+    const asked = exception({ kind: 'builder_question', evidence })
+    expect(run({ action: 'answer', text: 'Yes.', reason: 'Required.' }, [], asked).action).toBe(
+      'escalate',
+    )
+  })
+
+  it('allows a factual answer about a GitHub Pages domain', () => {
+    const asked = exception({ kind: 'builder_question', evidence: 'Where are the docs?' })
+    const answer = { action: 'answer', text: 'See project.github.io.', reason: 'From the issue.' }
+    expect(run(answer, [], asked).action).toBe('answer')
   })
 
   it('a question of the builder is only answered or escalated', () => {
@@ -306,6 +337,12 @@ describe('unblock', () => {
     expect(UNBLOCKER_SPEC.tools).toEqual({})
     expect(Object.keys(assistantTools(UNBLOCKER_SPEC))).toEqual([])
     expect(UNBLOCKER_SPEC.asks).toEqual({})
+  })
+
+  it('reserves product choices and exceptions to builder restrictions for the owner', () => {
+    expect(UNBLOCKER_SPEC.system).toContain('Escalate choices about what to build')
+    expect(UNBLOCKER_SPEC.system).toContain('as product_decision')
+    for (const path of FORBIDDEN_PATHS) expect(UNBLOCKER_SPEC.system).toContain(path)
   })
 
   it('is told the message is all it has, and to escalate when that is not enough (#1047)', () => {
