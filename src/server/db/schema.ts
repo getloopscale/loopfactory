@@ -19,6 +19,7 @@ import { CODE_EVENT_KINDS, CODE_MODES, CODE_STATES, type CodeDiff } from '../../
 import type { DoctorReport, ProvenCheck, ProviderProofs, StoredProof } from '../../shared/panel'
 import { FINDING_STATES, JOURNEY_STATES, ROUND_STATES, SEVERITIES } from '../release-check/decide'
 import { ATTEMPT_OUTCOMES } from '../self-deploy/decide'
+import { OUTCOME_LABELS } from '../trace/outcome'
 
 /** Raw bytes: a file a check wrote. */
 const bytea = customType<{ data: Buffer }>({
@@ -2030,4 +2031,23 @@ export const configurationRevision = pgTable(
       .on(t.repositoryId, t.section)
       .where(sql`${t.state} = 'active'`),
   ],
+)
+
+/**
+ * An outcome of a task sent to Looptrace on one of its passes (#1663): the row is the claim that sends it once per
+ * pass and outcome, whatever number of sweeps see it. Written only when the trace endpoint is set.
+ */
+export const traceOutcome = pgTable(
+  'trace_outcome',
+  {
+    runId: integer('run_id')
+      .notNull()
+      .references(() => agentRun.id, { onDelete: 'cascade' }),
+    outcome: text('outcome', { enum: OUTCOME_LABELS }).notNull(),
+    score: integer('score').notNull(),
+    reason: text('reason').notNull(),
+    /** When the outcome settled: the time of the span. */
+    at: timestamp('at', { withTimezone: true }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.runId, t.outcome] })],
 )

@@ -11,6 +11,7 @@ import { scorePasses, type ScoringDeps } from '../scoring/apply'
 import { modelScorerJudges } from '../scoring/judge'
 import { modelOf, rateOf } from '../scoring/settings'
 import { readSettings } from '../scoring/settings-store'
+import { settleOutcomes } from '../trace/outcome-store'
 
 /**
  * The self-improvement pass, every ten minutes (`scoring/`, #1098, #1100, #1101): judges read a sample of the
@@ -21,7 +22,8 @@ import { readSettings } from '../scoring/settings-store'
  * hour to one skipped tick; this one loses ten minutes. In `trial`, the default, the judges run and no issue is filed. In `auto`
  * the proposal is an issue on the factory's own repository, only for a scorer whose judge a person's labels
  * calibrated (#1235); the calibration runs the owner asked for, or a change of a judge queued, are judged first.
- * It opens no pull request and merges nothing.
+ * It opens no pull request and merges nothing. Each pass first sends the outcomes of tasks to Looptrace
+ * (`trace/outcome-store.ts`).
  */
 const LOCK = 'self-improvement-pass'
 
@@ -30,6 +32,14 @@ export default defineCron('self-improve', {
   concurrency: 'forbid',
   handler: mainProcessOnly(
     githubPass('self-improve', async () => {
+      // Each task's outcome reaches Looptrace as an evaluation on its passes (#1663), whatever the mode: it is
+      // the ground truth the judges are calibrated against. Sent once per pass and outcome; a failure is logged.
+      try {
+        const sent = await settleOutcomes(actionDeps().db)
+        if (sent.queued > 0) console.log(JSON.stringify({ event: 'trace_outcomes', ...sent }))
+      } catch (error) {
+        console.error(JSON.stringify({ event: 'trace_outcomes_failed', error: String(error) }))
+      }
       let deps: ScoringDeps
       let mode: Awaited<ReturnType<typeof readSettings>>['mode']
       try {
