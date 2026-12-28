@@ -472,6 +472,8 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
           evidence = pass.fingerprint
         },
         commit: () => git('rev-parse', 'HEAD'),
+        // In auto a recorded pass activates a configuration with no person, so it needs a comparison with power.
+        requirePairedPower: env.FACTORY_EVALUATION_MODE === 'auto',
       })
     })
     console.log(JSON.stringify({ event: 'eval_check', ...checked }))
