@@ -218,3 +218,22 @@ export const COMPARISON: ComparisonConfig = {
   minBaselinePoints: 7,
   sigmas: 3,
 }
+
+/**
+ * How the factory watches its indicators after it integrated a change to its own agent configuration by itself
+ * (#1657): the deliveries after the integration against the days before it, through the band of `compareWeek`.
+ */
+export type ConfigurationWatchConfig = Omit<ComparisonConfig, 'weekDays'> & {
+  /** How many days a watch lasts. One that saw no regression by then ends as clear. */
+  watchDays: number
+  /** The complete days after the integration with a point that a comparison needs, at least. */
+  minAfterPoints: number
+}
+
+export const CONFIGURATION_WATCH: ConfigurationWatchConfig = {
+  baselineDays: 28,
+  watchDays: 14,
+  minBaselinePoints: 7,
+  minAfterPoints: 3,
+  sigmas: 3,
+}

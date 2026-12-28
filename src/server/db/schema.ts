@@ -595,6 +595,44 @@ export const watch = pgTable('watch', {
 })
 
 /**
+ * The factory's indicators watched after it integrated a change to its own agent configuration by itself
+ * (#1657). One per merge commit: an indicator that leaves its band opens one revert, which a person merges or
+ * closes.
+ */
+export const configurationWatch = pgTable(
+  'configuration_watch',
+  {
+    id: serial('id').primaryKey(),
+    taskId: integer('task_id')
+      .notNull()
+      .references(() => task.id),
+    repository: text('repository').notNull(),
+    issueNumber: integer('issue_number').notNull(),
+    /** The merge commit on the integration branch. */
+    sha: text('sha').notNull(),
+    /** The pull request that was merged, which is what a revert undoes. */
+    pullRequestNumber: integer('pull_request_number').notNull(),
+    /** When the integration was recorded: the indicators before it are the baseline. */
+    integratedAt: timestamp('integrated_at', { withTimezone: true }).notNull(),
+    status: text('status', {
+      // `reverting` is taken before the revert is opened, so two passes never open two.
+      enum: ['watching', 'reverting', 'reverted', 'clear'],
+    })
+      .notNull()
+      .default('watching'),
+    /** The indicators that left their band, the first one heading the revert. */
+    indicator: text('indicator'),
+    /** The revert pull request, once the factory opened one. */
+    revertUrl: text('revert_url'),
+    /** What the watch ended with: the bands and deliveries, or why no revert was opened. */
+    detail: text('detail'),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
+    endedAt: timestamp('ended_at', { withTimezone: true }),
+  },
+  (t) => [unique('configuration_watch_commit').on(t.repository, t.sha)],
+)
+
+/**
  * One execution of an agent: a build pass, a rework, a pass that continued after an answer, or a
  * review. It is what a task's cost is made of, so a cost can be said per execution, per agent and per
  * role. `costUsd` is empty when the agent reports no cost and none can be estimated.
