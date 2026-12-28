@@ -413,6 +413,7 @@ export const ptBR: Copy = {
     openJourneys: 'Ver o que foi verificado',
     closeJourneys: 'Esconder o que foi verificado',
     question: 'A pergunta',
+    automaticAnswer: (when: string) => `A fábrica poderá responder automaticamente após ${when}.`,
     answerLabel: 'Sua resposta',
     waiveDeletedTest: (path: string) =>
       `A remoção de ${path} é desejada: retirar o apontamento da revisão sobre ele`,

@@ -1,0 +1,21 @@
+diff --git a/dist/chunk-JKHQWC37.js b/dist/chunk-JKHQWC37.js
+index 31b076b39ad7b10dbd6d94646604357b3e3ef268..b847a372f7576b926dd5bf85ef1c35e473573447 100644
+--- a/dist/chunk-JKHQWC37.js
++++ b/dist/chunk-JKHQWC37.js
+@@ -249,7 +249,15 @@ function approvalDetail(event) {
+   };
+ }
+ var UNMASKED_CODES = /* @__PURE__ */ new Set(["missing_api_key", "malformed_api_key"]);
+-var MASK_ERROR = (error) => error.code !== void 0 && UNMASKED_CODES.has(error.code) ? error.message : "An error occurred.";
++// File-based agents cannot customize stream errors (getloopscale/loopzero#204).
++// Pass only fixed refusal classes to the panel.
++var MASK_ERROR = (error) => {
++  if (error.code !== void 0 && UNMASKED_CODES.has(error.code)) return error.message;
++  if (/^openrouter API error: quota_exceeded \(HTTP 402\)/.test(error.message)) return "openrouter:credit";
++  if (/^openrouter API error: rate_limit \(HTTP 429\)/.test(error.message)) return "openrouter:rate_limit";
++  if (/^openrouter API error: model_unavailable \(HTTP \d+\)/.test(error.message)) return "openrouter:model_unavailable";
++  return "An error occurred.";
++};
+ var SEND_REFUSAL_CODES = /* @__PURE__ */ new Set([
+   "no_deferred_tool_calls",
+   "tool_decision_duplicate",

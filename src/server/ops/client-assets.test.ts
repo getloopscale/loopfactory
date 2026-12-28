@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { build } from 'vite'
 import { afterEach, expect, it, vi } from 'vitest'
 
-import { activateClient, pruneClientAssets, publishBuild } from './client-assets'
+import { activateClient, BUILD_DIR, pruneClientAssets, publishBuild } from './client-assets'
 import { restartLocal } from './prune-client-assets'
 
 const scripts = JSON.parse(readFileSync('package.json', 'utf8')).scripts
@@ -19,7 +19,7 @@ afterEach(() => {
 
 function fixture() {
   root = mkdtempSync(join(tmpdir(), 'panel-'))
-  const live = join(root, '.loopzero/client')
+  const live = join(root, BUILD_DIR, 'client')
   mkdirSync(join(live, 'assets'), { recursive: true })
   writeFileSync(join(live, 'index.html'), 'old page')
   for (const file of old) writeFileSync(join(live, 'assets', file), file)
@@ -43,12 +43,12 @@ function buildClient() {
     root,
     configFile: resolve('vite.config.ts'),
     logLevel: 'silent',
-    build: { outDir: '.loopzero/client', emptyOutDir: true },
+    build: { outDir: 'node_modules/.loopzero/client', emptyOutDir: true },
     plugins: [
       {
         name: 'check-live-client',
         writeBundle() {
-          checkOldAssets(join(root, '.loopzero/client'))
+          checkOldAssets(join(root, BUILD_DIR, 'client'))
         },
       },
     ],
@@ -59,8 +59,8 @@ it('keeps the running release readable through cleanup, build and publication un
   const live = fixture()
   expect(scripts.build).toContain('FACTORY_STAGE_BUILD=1 loopzero build')
   const { default: config } = await import('../../../loopzero.config')
-  expect(config.distDir).toBe('.loopzero/next')
-  const next = join(root, config.distDir ?? '.loopzero')
+  expect(config.distDir).toBe('node_modules/.loopzero/next')
+  const next = join(root, config.distDir ?? BUILD_DIR)
   rmSync(next, { recursive: true, force: true })
   mkdirSync(next)
   writeFileSync(join(next, 'manifest.json'), 'new routes')
@@ -75,7 +75,7 @@ it('keeps the running release readable through cleanup, build and publication un
   )
   publishBuild(root)
   checkOldAssets(live)
-  expect(readFileSync(join(root, '.loopzero/manifest.json'), 'utf8')).toBe('new routes')
+  expect(readFileSync(join(root, BUILD_DIR, 'manifest.json'), 'utf8')).toBe('new routes')
   expect(readFileSync(join(live, 'index.html'), 'utf8')).toContain('/assets/index-')
   await buildClient()
   publishBuild(root)
@@ -99,7 +99,7 @@ it('retains assets when the inventory is missing, empty or inconsistent', () => 
   const live = fixture()
   expect(() => pruneClientAssets(root)).toThrow()
   for (const data of ['[]', '["absent.js"]', 'invalid']) {
-    writeFileSync(join(root, '.loopzero/client-assets.json'), data)
+    writeFileSync(join(root, BUILD_DIR, 'client-assets.json'), data)
     expect(() => pruneClientAssets(root)).toThrow()
   }
   checkOldAssets(live)

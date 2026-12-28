@@ -115,6 +115,7 @@ const runQueued = async () => {
       traceId: 't',
       attempt: 1,
       signal: new AbortController().signal,
+      jobId: 'test-job',
       extendLease: async () => {},
       queue: undefined as never,
     })

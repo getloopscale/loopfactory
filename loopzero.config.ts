@@ -6,7 +6,7 @@ import { jobBackend } from './src/server/factory/job-backend'
 import { LOCK_SECONDS } from './src/server/factory/lease'
 import { isServerOnly, isWorkerOnly, mainProcessCronLock } from './src/server/factory/worker-only'
 
-import { activateClient } from './src/server/ops/client-assets'
+import { activateClient, BUILD_DIR, STAGE_DIR } from './src/server/ops/client-assets'
 import { traceBase } from './src/server/trace/contract'
 
 if (process.argv[2] === 'start' && !isWorkerOnly()) activateClient()
@@ -28,14 +28,18 @@ traceBase()
  * future default change from silently relocating anyone's code.
  */
 export default config()
-  // LoopZero clears distDir before it calls Vite. Keep that cleanup away from the live client.
-  .distDir(process.env.FACTORY_STAGE_BUILD === '1' ? '.loopzero/next' : '.loopzero')
+  // LoopZero clears distDir before it calls Vite. Keep that cleanup away from the live client. `loopzero start`
+  // reads its default directory whatever this says, so `publishBuild` moves the staged build there.
+  .distDir(process.env.FACTORY_STAGE_BUILD === '1' ? STAGE_DIR : BUILD_DIR)
   .appDir('src/app')
   .serverDir('src/server')
   .agentsDir('src/server/agents')
   // The panel has a theme of its own (`src/app/theme.ts`). LoopZero's automatic provider knows only the
   // built-in themes and writes them over any other, so the layout mounts the provider and the styles itself.
   .set({ storage: storageFromEnv(), jobs: jobsFromEnv(), cron: cronFromEnv(), ui: false })
+  // LoopZero can continue an assistant's turn that a restart cut, in any process that shares the checkout, a
+  // worker-only one included. The panel has no way to show that answer, so it would only spend model credit.
+  .set({ agents: { maxRegistries: 100, durableTurns: false } })
   .build()
 
 /**
@@ -58,6 +62,8 @@ function jobsFromEnv(): LoopZeroConfigJobs | undefined {
       enabled: !isServerOnly(),
       pollIntervalMs: 2_000,
       batchSize: 1,
+      // More runs at once means more processes (see worker-only.ts), never more jobs in one.
+      concurrency: 1,
       lockSeconds: LOCK_SECONDS,
       // A restart lets the run in progress finish instead of cutting it (see drain.ts).
       shutdownTimeoutMs: JOB_SHUTDOWN_WAIT_MS,
