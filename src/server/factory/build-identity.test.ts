@@ -36,7 +36,9 @@ describe('writeBuildIdentity', () => {
     return root
   }
   const written = (root: string) =>
-    JSON.parse(readFileSync(join(root, '.loopzero', 'build.json'), 'utf8')) as unknown
+    JSON.parse(
+      readFileSync(join(root, 'node_modules', '.loopzero', 'build.json'), 'utf8'),
+    ) as unknown
 
   it('writes the commit it is given next to the build', () => {
     const root = dir()

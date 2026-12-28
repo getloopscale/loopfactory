@@ -548,14 +548,15 @@ function ofBase(facts: TaskFacts): Found | undefined {
 }
 
 /** How long a question of the builder waits before the coordinator looks into it. */
-export const QUESTION_WAIT_MS = 15 * 60 * 1000
+export const QUESTION_WAIT_MS = 60 * 60 * 1000
+
+export const automaticAnswerAt = (askedAt: Date) => new Date(askedAt.getTime() + QUESTION_WAIT_MS)
 
 /** A question the builder asked that nobody answered for a while: its identity is the question, not the commit. */
 function ofQuestion(facts: TaskFacts): Found | undefined {
   const { question } = facts
   if (facts.stage !== 'waiting' || !question) return undefined
-  const waited = (facts.at ?? new Date()).getTime() - question.askedAt.getTime()
-  if (waited < QUESTION_WAIT_MS) return undefined
+  if ((facts.at ?? new Date()) < automaticAnswerAt(question.askedAt)) return undefined
   return {
     kind: 'builder_question',
     evidence: question.body,

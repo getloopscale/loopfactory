@@ -413,6 +413,7 @@ export const ptBR: Copy = {
     openJourneys: 'Ver o que foi verificado',
     closeJourneys: 'Esconder o que foi verificado',
     question: 'A pergunta',
+    automaticAnswer: (when: string) => `A fábrica poderá responder automaticamente após ${when}.`,
     answerLabel: 'Sua resposta',
     waiveDeletedTest: (path: string) =>
       `A remoção de ${path} é desejada: retirar o apontamento da revisão sobre ele`,
@@ -1130,6 +1131,8 @@ export const ptBR: Copy = {
     approve: 'Aprovar esta versão',
     approved: 'Aprovada',
     approvedMessage: 'Aprovada nesta versão.',
+    handoffHelp:
+      'Aprovar leva esta versão para a branch de integração: a fábrica marca o pull request como pronto e faz o merge dele lá. Não faz lançamento; o trem de lançamento ou uma pessoa lança depois. “Fazer merge da branch de integração” só traz a branch de integração para a branch desta tarefa: também não faz o merge do pull request.',
     versionBump: 'Aumento da versão',
     patch: 'correção',
     minor: 'pequena novidade',

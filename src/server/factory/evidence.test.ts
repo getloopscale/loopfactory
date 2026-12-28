@@ -7,7 +7,14 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { LocalBackend } from '../../test/local-backend'
 import { FakeBackend } from './fake-sandbox'
-import { failingChecks, gate, installDetail, prepareInstall, runChecks } from './evidence'
+import {
+  failingChecks,
+  gate,
+  headAndTail,
+  installDetail,
+  prepareInstall,
+  runChecks,
+} from './evidence'
 
 const row = (name: string, sha: string, passed: boolean) => ({ name, sha, passed })
 
@@ -206,6 +213,35 @@ describe('runChecks', () => {
     const backend = new FakeBackend(() => ({ exitCode: 1, stdout: 'x'.repeat(5_000) + 'END' }))
     const [result] = await runChecks(backend, '/r', [{ name: 'test', command: 'npm test' }], 1)
     expect(result.output).toBe('x'.repeat(3_997) + 'END')
+  })
+})
+
+describe('keeping the output of a proof from its first line', () => {
+  const log = Array.from({ length: 200 }, (_, i) => `ok ${i + 1} - displays case ${i + 1}\n`).join(
+    '',
+  )
+
+  it('keeps a whole passing log within the limit, not only its last 4,000 characters', async () => {
+    expect(log.length).toBeGreaterThan(4_000)
+    const backend = new FakeBackend(() => ({ stdout: log }))
+    const [result] = await runChecks(backend, '/r', [{ name: 'test', command: 'npm test' }], 1, {
+      outputLimit: 200_000,
+    })
+    expect(result.output).toBe(log)
+  })
+
+  it('keeps the start and the end of a longer log, at line boundaries, and says how much was left out', () => {
+    const kept = headAndTail(log, 2_000)
+    const lines = kept.split('\n')
+    expect(lines[0]).toBe('ok 1 - displays case 1')
+    expect(kept.endsWith('ok 200 - displays case 200\n')).toBe(true)
+    const marker = lines.find((line) => line.startsWith('…'))
+    expect(marker).toMatch(/^… \d+ characters not shown …$/)
+    for (const line of lines.filter((l) => l && l !== marker)) {
+      expect(line).toMatch(/^ok (\d+) - displays case \1$/)
+    }
+    const left = Number(marker?.match(/\d+/)?.[0])
+    expect(kept.length - marker!.length - 1 + left).toBe(log.length)
   })
 })
 

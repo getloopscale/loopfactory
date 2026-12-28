@@ -14,6 +14,15 @@ function describe(value: unknown): string {
 }
 
 /**
+ * The error's own message, or `String(error)` for anything that is not an Error. Unlike
+ * `errorMessage`, it never appends the cause chain: use it where the stored or shown text must stay
+ * exactly what the error said.
+ */
+export function ownMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/**
  * The text of an error, with what caused it: `fetch failed` alone says nothing, `fetch failed (cause:
  * ENOTFOUND getaddrinfo ENOTFOUND api.github.com)` says why. The error's own message stays first.
  */

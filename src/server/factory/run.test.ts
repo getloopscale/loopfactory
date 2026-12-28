@@ -413,6 +413,7 @@ describe('the install before the builder', () => {
       state: { current: 'start' },
       resuming: opts.resuming,
     }
+    run.restored = opts.resuming !== undefined
     run.builder = builder
     run.sandbox = { backend }
     run.repoDir = '/work/repo'
@@ -1218,6 +1219,10 @@ describe('the hold over a merge the merge agent resolved (#867)', () => {
     fetchIssue.mockResolvedValue({ labels: ['needs-approval'] })
     await approved()
     expect(handed).toMatchObject([{ sha: MERGE, cause: 'owner_approval' }])
+    // The inbox shows this reason: it says why the work waits and that approving takes it to the integration branch (#1592).
+    expect(handed[0]!.reason).toMatch(/needs-approval label/)
+    expect(handed[0]!.reason).toMatch(/takes it to the integration branch/)
+    expect(handed[0]!.reason).toMatch(/releases nothing/)
     expect(enterMerge).not.toHaveBeenCalled()
   })
 
@@ -1777,6 +1782,7 @@ describe('the rework budgets of a run resumed after a question (#874)', () => {
       state: { current: 'start' },
       resuming: opts.resuming,
     }
+    run.restored = opts.resuming !== undefined
     run.securitySeen = new Set<string>()
     run.securityReworks = 0
     run.lensReworks = 0
@@ -1929,7 +1935,13 @@ describe('the private Go modules of a checkout (#1605)', () => {
       continuation,
     }
     const statics = Run as unknown as {
-      checkout: (c: unknown, b: unknown, online: unknown, withToken: unknown) => Promise<unknown>
+      checkout: (
+        c: unknown,
+        b: unknown,
+        online: unknown,
+        withToken: unknown,
+        restored: boolean,
+      ) => Promise<unknown>
     }
     const done = statics
       .checkout(
@@ -1937,6 +1949,7 @@ describe('the private Go modules of a checkout (#1605)', () => {
         backend,
         <T>(step: () => Promise<T>) => gate.during(step),
         <T>(step: () => Promise<T>, token: string) => gate.during(step, token),
+        false,
       )
       .catch((error: unknown) => error)
     return { done: await done, ran, updates, gate, asked }

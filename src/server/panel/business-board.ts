@@ -14,6 +14,8 @@ import { answerWithin, JUDGE_TIMEOUT_MS } from '../scheduler/schedule'
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import type { RouteSubject } from 'loopzero/server/define'
 
+import { automaticAnswerAt } from '../coordinator/exceptions'
+import { coordinatorModeFromEnv } from '../coordinator/mode'
 import type { Database } from '../db'
 import {
   agentRun,
@@ -303,12 +305,15 @@ export async function businessBoard(
 
   // A task waits on its newest question only (`waiting.ts`): an older one was left behind.
   const waiting = tasks.filter((card) => card.stage === 'waiting').map((card) => card.id)
+  const mayAnswer = waiting.length > 0 && coordinatorModeFromEnv(process.env) === 'auto'
   const newest = waiting.length
     ? await db
         .selectDistinctOn([question.taskId], {
           id: question.id,
           taskId: question.taskId,
           body: question.body,
+          origin: question.origin,
+          askedAt: question.askedAt,
           answer: question.answer,
           answeredAt: question.answeredAt,
         })
@@ -409,6 +414,9 @@ export async function businessBoard(
             ? {
                 id: q.id,
                 text: q.body,
+                ...(mayAnswer && q.origin === 'agent'
+                  ? { automaticAnswerAt: automaticAnswerAt(q.askedAt).toISOString() }
+                  : {}),
                 ...(waivable.get(card.id)?.length ? { waivable: waivable.get(card.id) } : {}),
               }
             : null,

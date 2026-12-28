@@ -11,6 +11,15 @@ import { dirname, join, relative, sep } from 'node:path'
 
 import { z } from 'zod'
 
+/**
+ * Where `loopzero start` reads the build from. It is LoopZero's default build directory, which that command and the
+ * Node adapter's client bundle use even when `distDir` names another.
+ */
+export const BUILD_DIR = 'node_modules/.loopzero'
+
+/** Where `pnpm build` writes a release until it is complete, on the same filesystem as the live one. */
+export const STAGE_DIR = `${BUILD_DIR}/next`
+
 const inventory = 'client-assets.json'
 const files = (dir: string) =>
   readdirSync(dir, { recursive: true, withFileTypes: true })
@@ -20,8 +29,8 @@ const files = (dir: string) =>
 // LoopZero caches index.html at startup but reads assets from disk for every request.
 // Rename individual files on the same filesystem so even a shared chunk is never truncated.
 export function publishBuild(root = process.cwd()) {
-  const live = join(root, '.loopzero')
-  const next = join(live, 'next')
+  const live = join(root, BUILD_DIR)
+  const next = join(root, STAGE_DIR)
   const index = join('client', 'index.html')
   const assets = files(join(next, 'client', 'assets'))
   const output = files(next)
@@ -42,17 +51,17 @@ export function publishBuild(root = process.cwd()) {
 // The main server loads its config before reading the new index. A worker may start
 // while the old server still serves the panel, so only the main server switches URLs.
 export function activateClient(root = process.cwd()) {
-  const pending = join(root, '.loopzero', 'pending-client')
+  const pending = join(root, BUILD_DIR, 'pending-client')
   if (!existsSync(pending)) return
   for (const file of files(pending)) {
-    renameSync(join(pending, file), join(root, '.loopzero', 'client', file))
+    renameSync(join(pending, file), join(root, BUILD_DIR, 'client', file))
   }
   rmSync(pending, { recursive: true })
 }
 
 // Called only after restart. Keep the full bundle, including lazy chunks absent from index.html.
 export function pruneClientAssets(root = process.cwd()) {
-  const live = join(root, '.loopzero')
+  const live = join(root, BUILD_DIR)
   if (existsSync(join(live, 'pending-client'))) throw new Error('Panel activation still pending')
   const dir = join(live, 'client', 'assets')
   const names = z

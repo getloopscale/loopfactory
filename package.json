@@ -5,7 +5,7 @@
   "description": "A software factory that turns GitHub issues into verified pull requests with coding agents running in cloud sandboxes.",
   "type": "module",
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.19.0"
   },
   "packageManager": "pnpm@12.8.1",
   "scripts": {
@@ -44,12 +44,12 @@
     "e2b": "2.67.1",
     "hast-util-sanitize": "^5.0.2",
     "hast-util-to-jsx-runtime": "^2.3.7",
-    "loopzero": "^0.8.0",
-    "loopzero-agents": "^0.7.0",
+    "loopzero": "^0.22.5",
+    "loopzero-agents": "^0.18.0",
     "loopzero-auth-access": "^0.1.0",
     "loopzero-auth-github": "^0.3.0",
     "loopzero-auth-google": "^0.3.0",
-    "loopzero-sdk": "^0.6.0",
+    "loopzero-sdk": "^0.26.1",
     "loopzero-ui": "^0.17.0",
     "lucide-react": "^1.16.0",
     "mdast-util-from-markdown": "^2.1.0",
@@ -84,7 +84,7 @@
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.75.0",
-    "vite": "7.3.7",
+    "vite": "7.3.8",
     "vitest": "^5.1.2"
   }
 }
