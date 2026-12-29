@@ -51,10 +51,7 @@ vi.mock('../factory/job-backend', () => ({ jobBackend: () => ({ enqueueInTransac
 
 /** The document the stub's answers are checked against: what LoopTrace v0.72.1 serves. */
 const document = JSON.parse(
-  readFileSync(
-    join(__dirname, '../../test/recorded/looptrace-v0.72.1-openapi.json'),
-    'utf8',
-  ),
+  readFileSync(join(__dirname, '../../test/recorded/looptrace-v0.72.1-openapi.json'), 'utf8'),
 ) as { components: { schemas: Record<string, { properties?: Record<string, unknown> }> } }
 
 const NOW = new Date('2026-12-28T12:00:00Z')

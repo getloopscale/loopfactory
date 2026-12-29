@@ -17,10 +17,7 @@ import { listItemSchema } from './search'
  * recorded document lists it.
  */
 const document = JSON.parse(
-  readFileSync(
-    join(__dirname, '../../test/recorded/looptrace-v0.72.1-openapi.json'),
-    'utf8',
-  ),
+  readFileSync(join(__dirname, '../../test/recorded/looptrace-v0.72.1-openapi.json'), 'utf8'),
 ) as {
   paths: Record<string, Record<string, unknown>>
   components: { schemas: Record<string, Schema> }
