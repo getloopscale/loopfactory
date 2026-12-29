@@ -1,10 +1,10 @@
 import type { LoopTraceStatus } from '../../shared/panel'
-import type { CalibrationAsk } from '../trace/evaluators'
+import type { CalibrationAsk, EvaluationAnswer } from '../trace/evaluators'
 import { truthEvaluationOf } from '../trace/truth'
 
 import { CALIBRATION_MIN_LABELS, type CalibrationStatus } from './calibration'
 import { CANDIDATE_DAYS } from './calibration-store'
-import { failed, type Scorer } from './scorers'
+import { failed, labelOf, type ScoredRole, type Scorer } from './scorers'
 
 /**
  * A judge's calibration in LoopTrace (#1670): its verdicts on the passes, sent as `eval.<evaluator>.label` under the
@@ -139,4 +139,54 @@ export function trustedWith(
 ): boolean {
   if (factory !== 'calibrated') return false
   return looptrace === undefined || looptrace === 'unreached' || looptrace === 'calibrated'
+}
+
+/**
+ * Whether a scorer's passes are handed to its native evaluator (#1745): the newest request about that evaluator, for
+ * the judge as it is now, was answered and is `calibrated` under the same limits as any judge. An answer LoopTrace
+ * could not give, or one past any limit, keeps the factory's own judge.
+ */
+export const handedToLoopTrace = (
+  newest: LoopTraceAnswer | undefined,
+  falsePassMax: number,
+  nativeName: string,
+): boolean =>
+  newest !== undefined &&
+  loopTraceStatus(newest, falsePassMax, nativeName, { native: true }) === 'calibrated'
+
+/** A pass a native verdict may land on: one the hourly sample could judge, with its task. */
+export type NativeCandidate = { runId: number; taskId: number; role: ScoredRole }
+
+/**
+ * A `fail` evaluation of a native evaluator as the `scorer_verdict` the factory keeps (#1745), or undefined when it
+ * is no failure of this scorer or its trace is no pass of a role the scorer judges. It keeps LoopTrace's model and
+ * prompt hash, so it is told apart from a verdict of the factory's judge.
+ */
+export function nativeVerdictOf(
+  scorer: Scorer,
+  evaluation: EvaluationAnswer,
+  pass: NativeCandidate | undefined,
+  evaluatorName: string,
+) {
+  if (!pass || !scorer.roles.includes(pass.role)) return undefined
+  const label = evaluation.label === null ? undefined : labelOf(scorer, evaluation.label)
+  if (!label || !failed(label)) return undefined
+  return {
+    runId: pass.runId,
+    taskId: pass.taskId,
+    scorer: scorer.key,
+    role: pass.role,
+    outcome: 'judged' as const,
+    label: label.value,
+    score: label.score,
+    judged: true,
+    failed: true,
+    reason: evaluation.explanation?.trim() || `failed by the LoopTrace evaluator ${evaluatorName}`,
+    cause: null,
+    judgeModel: evaluation.judgeModel ?? evaluatorName,
+    fingerprint: evaluation.promptHash,
+    passProbability: null,
+    confidence: null,
+    costUsd: evaluation.costUsd,
+  }
 }
