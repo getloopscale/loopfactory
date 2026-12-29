@@ -83,6 +83,8 @@ export type LooptraceRecord =
       candidateRunId: string
       /** The run of the held-out cases LoopTrace drew, with the seed and the items it recorded on it (#1769). */
       heldOut?: { runId: string; seed: string; count: number; traceIds: string[] }
+      /** Why LoopTrace made no held-out draw for a check that ran held-out cases: the factory drew them itself. */
+      heldOutUnreached?: string
       /** Results of the candidate that were not posted: the environment failed them, or no item holds the case. */
       unposted: string[]
       passRate: PassRateComparison
@@ -401,9 +403,10 @@ export type ExperimentInput = {
 }
 
 async function experiment(client: Client, input: ExperimentInput): Promise<LooptraceRecord> {
-  // The held-out cases are LoopTrace's draw: without one, no comparison is recorded and the check's rules decide.
-  if (input.draw?.status === 'unreached') throw new LooptraceFailure(input.draw.reason)
-  const drawn = input.draw
+  // The held-out cases are LoopTrace's draw. A draw it did not make leaves the comparison of the fixed cases, and so
+  // the refusal of an inferior candidate, as it is: only the held-out results go unposted, and the record says why.
+  const drawn = input.draw?.status === 'reached' ? input.draw : undefined
+  const heldOutUnreached = input.draw?.status === 'unreached' ? input.draw.reason : undefined
   const dataset = await syncDataset(
     client,
     input.fixed.map((c) => ({ split: 'fixed' as const, case: c })),
@@ -451,6 +454,7 @@ async function experiment(client: Client, input: ExperimentInput): Promise<Loopt
           },
         }
       : {}),
+    ...(heldOutUnreached ? { heldOutUnreached } : {}),
     unposted,
     passRate: {
       method: p.method,

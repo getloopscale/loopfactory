@@ -584,23 +584,27 @@ describe("the held-out draw of an evals:check is LoopTrace's (#1769)", () => {
     expect(checked).toMatchObject({ ok: true, recorded: true })
   })
 
-  it("records NOT_ENOUGH_HELD_OUT as LoopTrace not reached and leaves the decision to the check's own rules", async () => {
-    const today = await check({ paired: false })
+  it('keeps the paired comparison of the fixed cases when LoopTrace refuses the held-out draw, and records why', async () => {
     const looptrace = stubLooptrace()
     const { checked, records } = await check({ send: looptrace.send as typeof fetch, count: 3 })
-    expect(records[0]!.looptrace).toEqual({
-      status: 'unreached',
-      reason: 'LoopTrace answered 409 NOT_ENOUGH_HELD_OUT to POST /experiment-runs',
+    // A draw LoopTrace refused leaves the fixed cases' comparison, and the refusal of an inferior candidate, as it is.
+    expect(records[0]!.looptrace).toMatchObject({
+      status: 'reached',
+      heldOutUnreached: 'LoopTrace answered 409 NOT_ENOUGH_HELD_OUT to POST /experiment-runs',
+      passRate: { verdict: 'non_inferior' },
     })
-    expect(looptrace.comparisons).toEqual([])
-    // The factory drew by its own seed, as when LoopTrace cannot be reached.
+    expect(records[0]!.looptrace).not.toHaveProperty('heldOut')
+    expect(looptrace.comparisons).toHaveLength(1)
+    // The factory drew by its own seed, as when LoopTrace cannot be reached, and its own held-out rule still reads them.
     expect(records[0]!.heldOut).toEqual({ seed: 'feed', ids: ['o/app#7', 'o/app#8'] })
-    expect({ ...checked, looptrace: undefined }).toEqual({ ...today.checked, looptrace: undefined })
-    expect({ ...records[0], looptrace: undefined, completedAt: undefined }).toEqual({
-      ...today.records[0],
-      looptrace: undefined,
-      completedAt: undefined,
-    })
+    expect(checked.ok).toBe(true)
+  })
+
+  it('still refuses an inferior candidate when LoopTrace refused the held-out draw', async () => {
+    const looptrace = stubLooptrace('inferior')
+    const { checked } = await check({ send: looptrace.send as typeof fetch, count: 3 })
+    expect(checked.ok).toBe(false)
+    expect(checked.reasons.join('\n')).toContain('calls the candidate inferior')
   })
 
   it("names the held-out run and LoopTrace's seed on the receipt, beside the paired runs", async () => {
