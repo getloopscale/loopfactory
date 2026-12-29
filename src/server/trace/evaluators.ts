@@ -149,6 +149,30 @@ export const calibrationAnswerSchema = z.object({
 })
 export type CalibrationAnswer = z.infer<typeof calibrationAnswerSchema>
 
+/** What the factory reads of one verdict of `EvaluationsListResponse` (loop-trace #105, #1745). */
+export const evaluationAnswerSchema = z.object({
+  traceId: z.string(),
+  spanId: z.string(),
+  label: z.string().nullable(),
+  score: z.number().nullable(),
+  explanation: z.string().nullable(),
+  judgeModel: z.string().nullable(),
+  promptHash: z.string().nullable(),
+  costUsd: z.number().nullable(),
+  evaluatedAt: z.string(),
+})
+export type EvaluationAnswer = z.infer<typeof evaluationAnswerSchema>
+
+const evaluationsPageSchema = z.object({
+  evaluations: z.array(evaluationAnswerSchema),
+  nextCursor: z.string().nullable(),
+})
+
+/** The most verdicts one page asks for: LoopTrace's own limit. */
+export const EVALUATIONS_PAGE = 500
+/** The most pages one read follows, so a pass never pages without end. */
+export const EVALUATIONS_PAGES = 10
+
 type Labels = { pass: string[]; fail: string[] }
 
 /**
@@ -180,6 +204,14 @@ export type LoopTraceJudges = {
   /** The evaluator LoopTrace runs by itself for a judge (#1744), created or put back as the body says. */
   nativeEvaluator(input: NativeEvaluatorInput): Promise<EvaluatorAnswer>
   calibrate(evaluatorId: string, ask: CalibrationAsk): Promise<CalibrationAnswer>
+  /**
+   * The verdicts an evaluator wrote over a period with one label (#1745), every page up to `EVALUATIONS_PAGES`.
+   * Throws `LoopTraceUnreached` when LoopTrace gives no answer the factory reads.
+   */
+  evaluations(
+    evaluatorId: string,
+    ask: { from: Date; to: Date; label: string },
+  ): Promise<EvaluationAnswer[]>
 }
 
 /**
@@ -203,9 +235,10 @@ export function loopTraceJudges(
   env: TraceEnv = process.env,
   send: typeof fetch = fetch,
 ): LoopTraceJudges | undefined {
-  const base = traceBase(env)
-  if (!base) return undefined
-  async function post<T>(
+  const found = traceBase(env)
+  if (!found) return undefined
+  const base: string = found
+  async function request<T>(
     url: string,
     body: unknown,
     schema: z.ZodType<T>,
@@ -213,12 +246,17 @@ export function loopTraceJudges(
   ): Promise<T> {
     let response: Response
     try {
-      response = await send(url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', ...traceHeaders(env) },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(30_000),
-      })
+      response = await send(
+        url,
+        body === undefined
+          ? { method: 'GET', headers: traceHeaders(env), signal: AbortSignal.timeout(30_000) }
+          : {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', ...traceHeaders(env) },
+              body: JSON.stringify(body),
+              signal: AbortSignal.timeout(30_000),
+            },
+      )
     } catch (error) {
       throw new LoopTraceUnreached(`${what}: ${message(error)}`)
     }
@@ -243,7 +281,37 @@ export function loopTraceJudges(
     }
     return read.data
   }
+  const post = <T>(url: string, body: unknown, schema: z.ZodType<T>, what: string) =>
+    request(url, body, schema, what)
+  async function evaluations(
+    evaluatorId: string,
+    ask: { from: Date; to: Date; label: string },
+  ): Promise<EvaluationAnswer[]> {
+    const out: EvaluationAnswer[] = []
+    let cursor: string | null = null
+    for (let page = 0; page < EVALUATIONS_PAGES; page++) {
+      const query = new URLSearchParams({
+        from: ask.from.toISOString(),
+        to: ask.to.toISOString(),
+        label: ask.label,
+        limit: String(EVALUATIONS_PAGE),
+      })
+      if (cursor) query.set('cursor', cursor)
+      const url = `${traceUrl(base, TRACE_ROUTES.evaluations, { id: evaluatorId })}?${query}`
+      const answer = await request(
+        url,
+        undefined,
+        evaluationsPageSchema,
+        `the evaluations of ${evaluatorId}`,
+      )
+      out.push(...answer.evaluations)
+      cursor = answer.nextCursor
+      if (!cursor) break
+    }
+    return out
+  }
   return {
+    evaluations,
     judgeKeyEnv: judgeKeyEnv(env),
     evaluator: (name) =>
       post(

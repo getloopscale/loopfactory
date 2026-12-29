@@ -14,7 +14,13 @@ import {
 } from '../db/schema'
 import type { CreatedIssue, NewIssue } from '../github/issues-api'
 import type { TraceEnv } from '../trace/contract'
-import { judgeEvaluatorName, type LoopTraceJudges } from '../trace/evaluators'
+import {
+  judgeEvaluatorName,
+  LoopTraceUnreached,
+  nativeEvaluatorName,
+  type EvaluationAnswer,
+  type LoopTraceJudges,
+} from '../trace/evaluators'
 import { loadPass } from '../trace/record'
 import { recordVerdict, type EnqueueVerdict } from '../trace/verdict-store'
 
@@ -26,12 +32,26 @@ import {
   queueStale,
   type CurrentJudge,
 } from './calibration-store'
-import { loopTraceStatus, trustedWith } from './looptrace-calibration'
-import { answerOf, askLoopTrace, loopTraceStandings } from './looptrace-store'
+import {
+  handedToLoopTrace,
+  judgeLabelsOf,
+  loopTraceStatus,
+  nativeVerdictOf,
+  trustedWith,
+} from './looptrace-calibration'
+import {
+  answerOf,
+  askLoopTrace,
+  loopTraceStandings,
+  nativeStandings,
+  recordNativeUnread,
+} from './looptrace-store'
 import { recordOutcomeLabels } from './outcome-store'
 import {
   BACKFILL_FIRST,
+  JUDGE_WINDOW_MS,
   PER_PASS,
+  pairKey,
   decideGroups,
   pairsToJudge,
   proposalSignature,
@@ -43,6 +63,7 @@ import {
   groupFacts,
   judgeable,
   judgeableBetween,
+  judgeableByTrace,
   listedVerdicts,
   openFailures,
   pendingBackfills,
@@ -51,6 +72,7 @@ import {
   taskHistory,
   type IssueState,
 } from './facts'
+import { nativeEvaluatorOf } from './decisions'
 import { instructionsFingerprint, type JudgeReply, type ScorerJudge } from './judge'
 import { SELF_IMPROVEMENT_LABELS, proposalIssue } from './proposal'
 import {
@@ -362,10 +384,13 @@ async function judgeBackfills(
   limit: number,
   spent: Spent,
   result: ScoringResult,
+  handed: Handed,
 ) {
   let taken = 0
   for (const backfill of await pendingBackfills(deps.db)) {
     if (taken >= limit || full(spent)) break
+    // LoopTrace judges this scorer now (#1745): the backfill waits, open, for the factory's judge to take it back.
+    if (handed.has(backfill.scorer.key)) continue
     const before = spent.recorded
     const pairs = await backfillPairs(deps, backfill, now)
     const left = await judgePairs(deps, pairs, limit - taken, spent, result)
@@ -458,13 +483,105 @@ async function judgeCalibrations(base: ScoringDeps, now: Date, result: ScoringRe
  * One pass of judging, `PER_PASS` verdicts at most: a backfill the owner asked for takes the first
  * `BACKFILL_FIRST`, the hourly sample what is left, and the backfill again what the sample did not use.
  */
-async function judgePasses(base: ScoringDeps, now: Date, result: ScoringResult) {
+async function judgePasses(base: ScoringDeps, now: Date, result: ScoringResult, handed: Handed) {
   const deps = { ...base, readIssue: onceRefused(base.readIssue) }
   const spent: Spent = { recorded: 0, thrown: 0 }
-  await judgeBackfills(deps, now, BACKFILL_FIRST, spent, result)
+  await judgeBackfills(deps, now, BACKFILL_FIRST, spent, result, handed)
   const { passes, judged } = await judgeable(deps.db, now)
-  await judgePairs(deps, pairsToJudge(passes, SCORERS, judged, deps.rate), PER_PASS, spent, result)
-  await judgeBackfills(deps, now, PER_PASS, spent, result)
+  // A scorer LoopTrace judges (#1745) is sampled at 0: the factory asks its judge about none of its passes.
+  const rate = (scorer: ScorerKey) => (handed.has(scorer) ? 0 : deps.rate(scorer))
+  await judgePairs(deps, pairsToJudge(passes, SCORERS, judged, rate), PER_PASS, spent, result)
+  await judgeBackfills(deps, now, PER_PASS, spent, result, handed)
+}
+
+/**
+ * The scorers LoopTrace judges instead of the factory (#1745), each with its native evaluator and the model and
+ * prompt hash its passing calibration was for: the verdicts of that judge are the ones that file.
+ */
+type Handed = Map<
+  ScorerKey,
+  { evaluatorName: string; evaluatorId: string; judgeModel: string; promptHash: string | null }
+>
+
+/**
+ * The scorers whose native evaluator, for the judge as it is now and still configured, has a newest calibration
+ * that passes every limit (`handedToLoopTrace`). A scorer that is turned off, or a native evaluator LoopTrace
+ * did not answer for last, stays with the factory.
+ */
+async function handedScorers(deps: ScoringDeps): Promise<Handed> {
+  const out: Handed = new Map()
+  if (!deps.looptrace) return out
+  const current = currentJudge(deps)
+  const max = deps.falsePassMax ?? DEFAULT_FALSE_PASS_MAX
+  const standings = await nativeStandings(deps.db, current)
+  for (const scorer of SCORERS) {
+    if (scorer.calibrated === false || deps.rate(scorer.key) <= 0) continue
+    const judge = current(scorer.key)
+    if (!nativeEvaluatorOf(scorer, judge, deps.rate(scorer.key), deps.looptrace.judgeKeyEnv)) {
+      continue
+    }
+    const newest = standings.get(scorer.key)?.newest
+    const name = nativeEvaluatorName(scorer.key, judge)
+    if (!newest?.evaluatorId || !handedToLoopTrace(answerOf(newest), max, name)) continue
+    out.set(scorer.key, {
+      evaluatorName: name,
+      evaluatorId: newest.evaluatorId,
+      judgeModel: newest.judgeModelSeen ?? name,
+      promptHash: newest.promptHashSeen,
+    })
+  }
+  return out
+}
+
+/**
+ * Reads the `fail` evaluations of the judging window of each handed scorer's native evaluator and keeps each that
+ * lands on a pass with no verdict as a `scorer_verdict` (#1745). They are not sent back to LoopTrace: they are its
+ * own. A scorer whose read LoopTrace did not answer is taken back by the factory's judge for this pass, and why
+ * is recorded.
+ */
+async function readNative(deps: ScoringDeps, now: Date, handed: Handed, result: ScoringResult) {
+  if (!deps.looptrace || handed.size === 0) return
+  const period = { from: new Date(now.getTime() - JUDGE_WINDOW_MS), to: now }
+  const { byTrace, judged } = await judgeableByTrace(deps.db, now)
+  for (const [key, native] of handed) {
+    const scorer = scorerOf(key)!
+    const read: EvaluationAnswer[] = []
+    try {
+      for (const label of judgeLabelsOf(scorer).fail) {
+        read.push(...(await deps.looptrace.evaluations(native.evaluatorId, { ...period, label })))
+      }
+    } catch (error) {
+      if (!(error instanceof LoopTraceUnreached)) throw error
+      handed.delete(key)
+      await recordNativeUnread(deps.db, {
+        scorer: key,
+        judge: currentJudge(deps)(key),
+        evaluatorName: native.evaluatorName,
+        period,
+        reason: message(error),
+        now,
+      })
+      continue
+    }
+    for (const evaluation of read) {
+      const row = nativeVerdictOf(
+        scorer,
+        evaluation,
+        byTrace.get(evaluation.traceId),
+        native.evaluatorName,
+      )
+      if (!row || judged.has(pairKey(row.runId, key))) continue
+      const inserted = await deps.db
+        .insert(scorerVerdict)
+        .values({ ...row, createdAt: now })
+        .onConflictDoNothing()
+        .returning({ id: scorerVerdict.id })
+      if (inserted.length === 0) continue
+      judged.add(pairKey(row.runId, key))
+      result.judged++
+      result.failed++
+    }
+  }
 }
 
 async function loadTask(db: Database, runId: number) {
@@ -538,6 +655,7 @@ async function proposeDue(
   mode: 'trial' | 'auto',
   now: Date,
   result: ScoringResult,
+  handed: Handed,
 ) {
   const failures = await openFailures(deps.db, now)
   if (failures.length === 0) return
@@ -546,10 +664,17 @@ async function proposeDue(
   const current = currentJudge(deps)
   // In `auto` only a failure of a calibrated scorer, recorded by the judge its calibration ran for (the same model
   // and instructions), files an issue. Any other failure is proposed as in `trial`: recorded, and no issue filed.
+  // A scorer LoopTrace judges (#1745) files the failures of the judge its passing native calibration was for.
+  const native = (f: (typeof failures)[number]) => {
+    const h = handed.get(f.scorer)
+    return h !== undefined && f.judgeModel === h.judgeModel && f.fingerprint === h.promptHash
+  }
   const trustedFailure = (f: (typeof failures)[number]) =>
-    trustedScorers.has(f.scorer) &&
-    f.judgeModel === current(f.scorer).judgeModel &&
-    f.fingerprint === current(f.scorer).fingerprint
+    mode === 'auto' &&
+    (native(f) ||
+      (trustedScorers.has(f.scorer) &&
+        f.judgeModel === current(f.scorer).judgeModel &&
+        f.fingerprint === current(f.scorer).fingerprint))
   const decisions = [
     ...decideGroups(failures.filter(trustedFailure), facts, 'auto', now),
     ...decideGroups(
@@ -622,7 +747,9 @@ export async function scorePasses(
   if (mode === 'off') return result
   const now = (deps.now ?? (() => new Date()))()
   await judgeCalibrations(deps, now, result)
-  await judgePasses(deps, now, result)
+  const handed = await handedScorers(deps)
+  await readNative(deps, now, handed, result)
+  await judgePasses(deps, now, result, handed)
   if (deps.looptrace) {
     await askLoopTrace({
       db: deps.db,
@@ -632,6 +759,6 @@ export async function scorePasses(
       rate: deps.rate,
     })
   }
-  await proposeDue(deps, mode, now, result)
+  await proposeDue(deps, mode, now, result, handed)
   return result
 }
