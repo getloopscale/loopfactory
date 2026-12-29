@@ -32,7 +32,7 @@
     "repository": "getloopscale/loopfactory-playground",
     "issueNumber": 61,
     "title": "Add truncate(text, max) helper with tests",
-    "body": "Add a `truncate(text, max)` helper to `src/`, exported like the others, with tests in the same style.\n\n## Done when\n- `truncate('hello world', 5)` returns `'hell\u2026'`: the result is at most `max` characters, and the last one is `\u2026` when the text was cut.\n- `truncate('hi', 5)` returns `'hi'` unchanged.\n- `truncate('abc', 0)` throws a `RangeError`, and so does a negative or non-integer `max`.\n- `npm test` passes.\n",
+    "body": "Add a `truncate(text, max)` helper to `src/`, exported like the others, with tests in the same style.\n\n## Done when\n- `truncate('hello world', 5)` returns `'hell…'`: the result is at most `max` characters, and the last one is `…` when the text was cut.\n- `truncate('hi', 5)` returns `'hi'` unchanged.\n- `truncate('abc', 0)` throws a `RangeError`, and so does a negative or non-integer `max`.\n- `npm test` passes.\n",
     "labels": [
       "factory"
     ],
@@ -297,117 +297,11 @@
     "quick": true
   },
   {
-    "id": "getloopscale/loopfactory#1566",
-    "repository": "getloopscale/loopfactory",
-    "issueNumber": 1566,
-    "title": "pull_request delivery: the improver, CI reruns and the leftover work branch still act on such a repository",
-    "body": "**Area:** the `pull_request` delivery mode of #1550 (PR #1564): the improver, the unblocker's CI reruns and the work branch\n**Severity:** high. These are the last gaps before getloopscale/loop-cli can be enabled in that mode.\n\n## Description\nPR #1564 adds `repository.delivery = 'pull_request'`: the factory opens the pull request and stops, and `release()`, the release train and `promotion-merge.ts` skip the repository. Three requirements recorded on #1550 are not in it:\n\n1. The improver (`improver/facts.ts`, `decide.ts`) still proposes maintenance issues for such a repository. With `FACTORY_IMPROVER_MODE=auto` it would file an issue labelled `factory` and start work nobody asked for.\n2. The coordinator's unblocker can still rerun GitHub Actions jobs (`rerun` in `coordinator/unblock.ts`, `decide.ts`, `github/app.ts`). On those repositories every check must pass on its first run, so a failed check goes back to the builder as a new commit.\n3. The work branch stays after a person merges the pull request.\n\n## Expected\n- `improver/decide.ts` skips a repository whose delivery is `pull_request`, recording the reason `delivery_pull_request` on its `improver_decision` row. A unit test covers it.\n- No rerun of a check is requested for such a repository: the decision that would rerun becomes a send back with the failing output, enforced in code and not in a prompt. A unit test asserts that no rerun call reaches the fake GitHub.\n- When `adoptPullRequestMerge` records the merge, the factory deletes the work branch, never the base. A test with the fake GitHub covers it.\n- With `delivery: 'integrate'`, nothing changes, and the existing tests stay as they are.\n\n## Related\n#1550 (comments of 2026-12-25), PR #1564, #1551.\n\n---\nFound while reviewing PR #1564, 2026-12-25. No secrets in the body.\n",
-    "labels": [
-      "enhancement",
-      "factory",
-      "priority:1"
-    ],
-    "kind": "feature",
-    "integrationBranch": "workspace",
-    "baseSha": "f5cb34c857c1e6e219248db818999af786487b2e",
-    "checks": [
-      {
-        "name": "install",
-        "command": "corepack enable && pnpm install --frozen-lockfile"
-      },
-      {
-        "name": "types",
-        "command": "pnpm typecheck"
-      },
-      {
-        "name": "tests",
-        "command": "pnpm test"
-      },
-      {
-        "name": "lint",
-        "command": "pnpm lint"
-      },
-      {
-        "name": "format",
-        "command": "pnpm format:check"
-      },
-      {
-        "name": "build",
-        "command": "pnpm build"
-      }
-    ],
-    "fixes": [
-      "pnpm format"
-    ],
-    "egress": [],
-    "original": {
-      "taskId": 3066,
-      "costUsd": 0.3535602,
-      "durationMs": 407817,
-      "attempts": 1,
-      "mergedSha": "afdf131b84cf6efc583ee0ffa53ab42181d0d1b9"
-    },
-    "quick": false
-  },
-  {
-    "id": "getloopscale/loopfactory#1651",
-    "repository": "getloopscale/loopfactory",
-    "issueNumber": 1651,
-    "title": "send-work-back: Attempt counter disagrees with the timeline",
-    "body": "**Severity:** low\n**Build under test:** v0.35.5 (`b4fa2b55041afa33a8495de4b16c2cb4c9eaef53`), on staging\n\n## Repro\n\n1. Open https://factory-staging.aquim.ai/cockpit?task=599 after #502 is integrated. 2. Read the header and the Linha do tempo tab.\n\n## Expected\n\nThe attempt count in the header matches the attempts shown in the timeline.\n\n## Actual\n\nThe header says '3 de 3 tentativas', but the timeline labels the runs 'tentativa 1' and 'tentativa 2' and never shows a third.\n\n<!-- release-check-evidence -->\n**Journeys:** `send-work-back`\n\n## Evidence\n\n```\n{\n  \"journey\": \"send-work-back\",\n  \"evidence\": [\n    {\n      \"surface\": \"/cockpit\"\n    },\n    {\n      \"by\": \"journey:send-work-back\",\n      \"did\": \"Opened #502 after integration and read the header and timeline\",\n      \"saw\": \"'3 de 3 tentativas' in the header; the timeline only lists 'tentativa 1' and 'tentativa 2'\",\n      \"url\": \"https://factory-staging.aquim.ai/cockpit?task=599\",\n      \"kind\": \"step\",\n      \"shotId\": 5187\n    },\n    {\n      \"by\": \"reproduce:466\",\n      \"saw\": \"On /cockpit?task=599 (#502, RELEASED) the header reads '3 of 3 attempts'. The Timeline tab (22 entries) only labels runs 'attempt 1' and 'attempt 2' (e.g. 'codex, attempt 1, following its plan', '7c64cdc, attempt 1', 'codex, attempt 2, rework', 'codex, attempt 2, resumed after an answer', '6bb6ece, attempt 2'). No third attempt appears, then 'integrated' and 'released v0.1.31 by human'. The attempt count in the header disagrees with the timeline.\",\n      \"kind\": \"second_pass\"\n    },\n    {\n      \"by\": \"reproduce:466\",\n      \"did\": \"Opened https://factory-staging.aquim.ai/cockpit?task=599 and read the task header\",\n      \"saw\": \"#502 RELEASED, 'Add a failing check to CI', '3 of 3 attempts'\",\n      \"url\": \"https://factory-staging.aquim.ai/cockpit?task=599\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 5245\n    },\n    {\n      \"by\": \"reproduce:466\",\n      \"did\": \"Clicked the Timeline tab and read all entries\",\n      \"saw\": \"Only 'attempt 1' and 'attempt 2' labels (codex building, running checks 7c64cdc/71cd01f/6bb6ece); no attempt 3; ends with 'integrated' and 'released v0.1.31 by human'\",\n      \"url\": \"https://factory-staging.aquim.ai/cockpit?task=599\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 5246\n    }\n  ],\n  \"actual\": \"The header says '3 de 3 tentativas', but the timeline labels the runs 'tentativa 1' and 'tentativa 2' and never shows a third.\"\n}\n```\n<!-- /release-check-evidence -->\n\n---\nFound by release check round 63: one agent saw it through the product's own interface and a second one reproduced it.\nNo secrets in the body.\n<!-- release-check-filing:63:ce2072bff0327b3c120a78727ce4e2c135881880f686733d1b025a82a99791ff -->",
-    "labels": [
-      "bug",
-      "factory",
-      "release-check"
-    ],
-    "kind": "bug",
-    "integrationBranch": "workspace",
-    "baseSha": "2941acbc26ec6b7dc1c1f7986c054afd20ec3cc6",
-    "checks": [
-      {
-        "name": "install",
-        "command": "corepack enable && pnpm install --frozen-lockfile"
-      },
-      {
-        "name": "types",
-        "command": "pnpm typecheck"
-      },
-      {
-        "name": "tests",
-        "command": "pnpm test"
-      },
-      {
-        "name": "lint",
-        "command": "pnpm lint"
-      },
-      {
-        "name": "format",
-        "command": "pnpm format:check"
-      },
-      {
-        "name": "build",
-        "command": "pnpm build"
-      }
-    ],
-    "fixes": [
-      "pnpm format"
-    ],
-    "egress": [],
-    "original": {
-      "taskId": 3127,
-      "costUsd": 0.1127706,
-      "durationMs": 452134,
-      "attempts": 1,
-      "mergedSha": "766c54a24162c4da1c0e7b3215e15be0dff56eea"
-    },
-    "quick": true
-  },
-  {
     "id": "getloopscale/loopfactory#1251",
     "repository": "getloopscale/loopfactory",
     "issueNumber": 1251,
     "title": "approve-handed-over-work: No handed-over task is available to approve",
-    "body": "**Journey:** `approve-handed-over-work`\n**Severity:** blocker\n**Build under test:** v0.26.12 (`27dd7a764c13d2ff325b67aa932293f87d70be04`), on staging\n\n## Repro\n\n1. Open the staging panel. 2. Select \u201cCaixa de entrada\u201d.\n\n## Expected\n\nA task handed over to the owner is available to review and approve.\n\n## Actual\n\nThe inbox showed \u201c0\u201d and \u201cNada espera por voc\u00ea.\u201d, preventing the approval journey from continuing.\n\n## Evidence\n\n```json\n[\n  {\n    \"by\": \"journey:approve-handed-over-work\",\n    \"did\": \"Opened the inbox to pick a task handed over to the owner.\",\n    \"saw\": \"\u201cCaixa de entrada 0\u201d and \u201cNada espera por voc\u00ea.\u201d\",\n    \"url\": \"https://factory-staging.aquim.ai/inbox\",\n    \"kind\": \"step\",\n    \"shotId\": 1183\n  },\n  {\n    \"by\": \"reproduce:216\",\n    \"saw\": \"The inbox showed \u201c0\u201d and \u201cNada espera por voc\u00ea.\u201d\",\n    \"kind\": \"second_pass\"\n  },\n  {\n    \"by\": \"reproduce:216\",\n    \"did\": \"Opened the staging panel on a fresh page.\",\n    \"saw\": \"\u201cPronto quando voc\u00ea quiser.\u201d and \u201c0 esperando voc\u00ea\u201d.\",\n    \"url\": \"https://factory-staging.aquim.ai/\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1254\n  },\n  {\n    \"by\": \"reproduce:216\",\n    \"did\": \"Selected \u201cCaixa de entrada\u201d.\",\n    \"saw\": \"\u201cCaixa de entrada 0\u201d and \u201cNada espera por voc\u00ea.\u201d\",\n    \"url\": \"https://factory-staging.aquim.ai/inbox\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1255\n  }\n]\n```\n\n---\nFound by release check round 24: one agent saw it through the product's own interface and a second one reproduced it.\nNo secrets in the body.",
+    "body": "**Journey:** `approve-handed-over-work`\n**Severity:** blocker\n**Build under test:** v0.26.12 (`27dd7a764c13d2ff325b67aa932293f87d70be04`), on staging\n\n## Repro\n\n1. Open the staging panel. 2. Select “Caixa de entrada”.\n\n## Expected\n\nA task handed over to the owner is available to review and approve.\n\n## Actual\n\nThe inbox showed “0” and “Nada espera por você.”, preventing the approval journey from continuing.\n\n## Evidence\n\n```json\n[\n  {\n    \"by\": \"journey:approve-handed-over-work\",\n    \"did\": \"Opened the inbox to pick a task handed over to the owner.\",\n    \"saw\": \"“Caixa de entrada 0” and “Nada espera por você.”\",\n    \"url\": \"https://factory-staging.aquim.ai/inbox\",\n    \"kind\": \"step\",\n    \"shotId\": 1183\n  },\n  {\n    \"by\": \"reproduce:216\",\n    \"saw\": \"The inbox showed “0” and “Nada espera por você.”\",\n    \"kind\": \"second_pass\"\n  },\n  {\n    \"by\": \"reproduce:216\",\n    \"did\": \"Opened the staging panel on a fresh page.\",\n    \"saw\": \"“Pronto quando você quiser.” and “0 esperando você”.\",\n    \"url\": \"https://factory-staging.aquim.ai/\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1254\n  },\n  {\n    \"by\": \"reproduce:216\",\n    \"did\": \"Selected “Caixa de entrada”.\",\n    \"saw\": \"“Caixa de entrada 0” and “Nada espera por você.”\",\n    \"url\": \"https://factory-staging.aquim.ai/inbox\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1255\n  }\n]\n```\n\n---\nFound by release check round 24: one agent saw it through the product's own interface and a second one reproduced it.\nNo secrets in the body.",
     "labels": [
       "bug",
       "factory",
@@ -460,7 +354,7 @@
     "repository": "getloopscale/loopfactory",
     "issueNumber": 1622,
     "title": "explorer: History page tells the owner to set a server environment variable",
-    "body": "**Severity:** low\n**Build under test:** v0.35.1 (`1e05c081d08613aa39d1aaed54317b1559860311`), on staging\n\n## Repro\n\n1. Open /history.\n\n## Expected\n\nA message the owner can act on, such as 'History search is not set up. Ask your administrator.', or a hidden entry.\n\n## Actual\n\nThe page says 'A busca no hist\u00f3rico est\u00e1 desligada. Defina FACTORY_TRACE_ENDPOINT com o endere\u00e7o do Looptrace para lig\u00e1-la.' This is a developer instruction. An owner using only the panel cannot act on it, and there is no link or next step.\n\n<!-- release-check-evidence -->\n**Journeys:** `explorer`\n\n## Evidence\n\n```\n{\n  \"journey\": \"explorer\",\n  \"evidence\": [\n    {\n      \"surface\": \"/history\"\n    },\n    {\n      \"by\": \"explorer\",\n      \"did\": \"Opened the Hist\u00f3rico page.\",\n      \"saw\": \"'A busca no hist\u00f3rico est\u00e1 desligada. Defina FACTORY_TRACE_ENDPOINT com o endere\u00e7o do Looptrace para lig\u00e1-la.'\",\n      \"url\": \"https://factory-staging.aquim.ai/history\",\n      \"kind\": \"step\",\n      \"shotId\": 4703\n    },\n    {\n      \"by\": \"reproduce:440\",\n      \"saw\": \"Opening /history showed the heading 'Hist\u00f3rico' and only this text: 'A busca no hist\u00f3rico est\u00e1 desligada. Defina FACTORY_TRACE_ENDPOINT com o endere\u00e7o do Looptrace para lig\u00e1-la.' It is a server environment-variable instruction. The page had no link, no next step and no owner-friendly wording.\",\n      \"kind\": \"second_pass\"\n    },\n    {\n      \"by\": \"reproduce:440\",\n      \"did\": \"Opened https://factory-staging.aquim.ai/history in a fresh headless browser page, signed in as the owner\",\n      \"saw\": \"'A busca no hist\u00f3rico est\u00e1 desligada. Defina FACTORY_TRACE_ENDPOINT com o endere\u00e7o do Looptrace para lig\u00e1-la.'\",\n      \"url\": \"https://factory-staging.aquim.ai/history\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 4756\n    }\n  ],\n  \"actual\": \"The page says 'A busca no hist\u00f3rico est\u00e1 desligada. Defina FACTORY_TRACE_ENDPOINT com o endere\u00e7o do Looptrace para lig\u00e1-la.' This is a developer instruction. An owner using only the panel cannot act on it, and there is no link or next step.\"\n}\n```\n<!-- /release-check-evidence -->\n\n---\nFound by release check round 59: one agent saw it through the product's own interface and a second one reproduced it.\nNo secrets in the body.\n<!-- release-check-filing:59:41edb19216cf9200096b418358f088a5daa050b8e49646a0fa099fe77a791179 -->",
+    "body": "**Severity:** low\n**Build under test:** v0.35.1 (`1e05c081d08613aa39d1aaed54317b1559860311`), on staging\n\n## Repro\n\n1. Open /history.\n\n## Expected\n\nA message the owner can act on, such as 'History search is not set up. Ask your administrator.', or a hidden entry.\n\n## Actual\n\nThe page says 'A busca no histórico está desligada. Defina FACTORY_TRACE_ENDPOINT com o endereço do Looptrace para ligá-la.' This is a developer instruction. An owner using only the panel cannot act on it, and there is no link or next step.\n\n<!-- release-check-evidence -->\n**Journeys:** `explorer`\n\n## Evidence\n\n```\n{\n  \"journey\": \"explorer\",\n  \"evidence\": [\n    {\n      \"surface\": \"/history\"\n    },\n    {\n      \"by\": \"explorer\",\n      \"did\": \"Opened the Histórico page.\",\n      \"saw\": \"'A busca no histórico está desligada. Defina FACTORY_TRACE_ENDPOINT com o endereço do Looptrace para ligá-la.'\",\n      \"url\": \"https://factory-staging.aquim.ai/history\",\n      \"kind\": \"step\",\n      \"shotId\": 4703\n    },\n    {\n      \"by\": \"reproduce:440\",\n      \"saw\": \"Opening /history showed the heading 'Histórico' and only this text: 'A busca no histórico está desligada. Defina FACTORY_TRACE_ENDPOINT com o endereço do Looptrace para ligá-la.' It is a server environment-variable instruction. The page had no link, no next step and no owner-friendly wording.\",\n      \"kind\": \"second_pass\"\n    },\n    {\n      \"by\": \"reproduce:440\",\n      \"did\": \"Opened https://factory-staging.aquim.ai/history in a fresh headless browser page, signed in as the owner\",\n      \"saw\": \"'A busca no histórico está desligada. Defina FACTORY_TRACE_ENDPOINT com o endereço do Looptrace para ligá-la.'\",\n      \"url\": \"https://factory-staging.aquim.ai/history\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 4756\n    }\n  ],\n  \"actual\": \"The page says 'A busca no histórico está desligada. Defina FACTORY_TRACE_ENDPOINT com o endereço do Looptrace para ligá-la.' This is a developer instruction. An owner using only the panel cannot act on it, and there is no link or next step.\"\n}\n```\n<!-- /release-check-evidence -->\n\n---\nFound by release check round 59: one agent saw it through the product's own interface and a second one reproduced it.\nNo secrets in the body.\n<!-- release-check-filing:59:41edb19216cf9200096b418358f088a5daa050b8e49646a0fa099fe77a791179 -->",
     "labels": [
       "bug",
       "factory",
@@ -509,64 +403,11 @@
     "quick": true
   },
   {
-    "id": "getloopscale/loopfactory#1659",
-    "repository": "getloopscale/loopfactory",
-    "issueNumber": 1659,
-    "title": "scoring: judges are calibrated against what happened to each pass, with no person labelling",
-    "body": "**Area:** self-improvement, scoring\n**Severity:** high (no judge is calibrated, so in `auto` no failure a judge finds ever becomes an issue: 97 failed verdicts in the 7 days to 2026-12-28, 0 issues)\n\n## Description\nA judge's failures file an issue only when a calibration run of that judge is `calibrated` (#1235). A calibration measures the judge against labels a person gives on the Self-improvement page (`scorer_calibration_label`). On 2026-12-28 production had 0 labels and 0 calibration runs, so the loop never closes. The owner decided on 2026-12-28 that the loop must run with no manual step: the labels come from what happened to each pass afterwards, not from a person.\n\n## What should happen\nA pass gets an outcome label for a scorer from facts the factory already records, and a calibration run measures the judge against those labels exactly as it does against a person's (`agreementOf`, `calibrationStatus`, `falsePassMax`).\n\nThe outcome of a pass is read from the task after it settled:\n- `task_compliance` (builder): fails when the review sent the work back for missing acceptance (`request_changes` intake events, `isSendBack`), when the release check reproduced a finding on the task's merge, or when the change was reverted; passes when the task was released with an approval in its first review round and no send back.\n- `efficiency` (builder, reviewer): fails when the pass ran out of time (`AGENT_OUT_OF_TIME`, `NO_TIME_LEFT`) or its cost or turns are above the upper control band of its role over the period; passes when it ended inside both bands and the task moved on.\n- `rework` (task): the label already follows from `reworkSeen`.\n- `verbosity`: has no outcome the factory observes. It gets no outcome label, stays informational and never files an issue.\n\nA pass whose outcome is not settled, or is mixed, gets no label (like a judge that could not tell). An outcome label records its source (`outcome`) apart from a person's, and a person's label for the same pass and scorer wins. Calibration runs queue by themselves when a scorer has enough labelled passes and no run for its current judge (`queueStale`).\n\n## Acceptance\n- A test with a released task approved in its first round and a pass judged `fully_compliant` counts an agreement in a calibration run with no person's label.\n- A test with a task sent back for missing acceptance and a pass judged `fully_compliant` counts a false pass.\n- A scorer whose calibration over outcome labels is under `falsePassMax` files its repeated failures in `auto`; one over it files nothing.\n- `verbosity` never gets an outcome label and never files.\n- A person's label for a pass replaces the outcome label in the next run.\n\n## Related\n#1235 (calibration), #1482 (integration on a passing evaluation), #1657 (rollback), #1658 (held-out cases), `scoring/calibration.ts`, `scoring/calibration-store.ts`.\n\n---\nFound while closing the self-improvement loop, 2026-12-28. Decision of the owner: outcome labels, no manual labelling. No secrets in the body.\n",
-    "labels": [
-      "enhancement",
-      "factory",
-      "priority:1"
-    ],
-    "kind": "feature",
-    "integrationBranch": "workspace",
-    "baseSha": "2240f4c0f5442782776715425ef240dd180fa5e1",
-    "checks": [
-      {
-        "name": "install",
-        "command": "corepack enable && pnpm install --frozen-lockfile"
-      },
-      {
-        "name": "types",
-        "command": "pnpm typecheck"
-      },
-      {
-        "name": "tests",
-        "command": "pnpm test"
-      },
-      {
-        "name": "lint",
-        "command": "pnpm lint"
-      },
-      {
-        "name": "format",
-        "command": "pnpm format:check"
-      },
-      {
-        "name": "build",
-        "command": "pnpm build"
-      }
-    ],
-    "fixes": [
-      "pnpm format"
-    ],
-    "egress": [],
-    "original": {
-      "taskId": 3133,
-      "costUsd": 0.34824960000000005,
-      "durationMs": 464013,
-      "attempts": 1,
-      "mergedSha": "3e134cac761a95ba2219ea6ef224a5d732d4cbff"
-    },
-    "quick": false
-  },
-  {
     "id": "getloopscale/loopfactory#1357",
     "repository": "getloopscale/loopfactory",
     "issueNumber": 1357,
     "title": "send-work-back: Queued task does not start, blocking the change-request journey",
-    "body": "**Journey:** `send-work-back`\n**Severity:** blocker\n**Build under test:** v0.26.33 (`58a8596c8a5b49677d66be0060f964ad049867d8`), on staging\n\n## Repro\n\n1. Create a request in getloopscale/factory-sandbox for a deliberately failing test. 2. Open Cockpit and follow the task once a minute for twenty minutes. 3. Open the task.\n\n## Expected\n\nThe task progresses until it offers the owner a way to ask for changes.\n\n## Actual\n\nRequest #33 remained queued through the twenty-minute observation. Its details said nothing had been said or done, and the agent took no message while the task was in intake.\n\n## Evidence\n\n```json\n[\n  {\n    \"by\": \"journey:send-work-back\",\n    \"did\": \"Viewed the task after twenty minutes.\",\n    \"saw\": \"\u201cQUEUED,\u201d \u201cNothing was said or done yet,\u201d and \u201cThe agent takes no message while the task is in intake.\u201d\",\n    \"url\": \"https://factory-staging.aquim.ai/cockpit?task=59\",\n    \"kind\": \"step\",\n    \"shotId\": 1626\n  },\n  {\n    \"by\": \"journey:send-work-back\",\n    \"did\": \"Checked the Cockpit after twenty minutes.\",\n    \"saw\": \"\u201cWorking now 0,\u201d \u201cNo agent is working right now,\u201d and \u201cQueued 30.\u201d\",\n    \"url\": \"https://factory-staging.aquim.ai/cockpit\",\n    \"kind\": \"step\",\n    \"shotId\": 1625\n  },\n  {\n    \"by\": \"reproduce:254\",\n    \"saw\": \"Request #37 was shown as queued at the start and at the twenty-minute check. It was also shown queued at the intervening checks except one, when the task had not yet appeared after a reload. Its details said nothing had been said or done and that the agent takes no message while the task is in intake.\",\n    \"kind\": \"second_pass\"\n  },\n  {\n    \"by\": \"reproduce:254\",\n    \"did\": \"Created a request for a deliberately failing test in getloopscale/factory-sandbox.\",\n    \"saw\": \"\u201cRequest #37 created.\u201d\",\n    \"url\": \"https://factory-staging.aquim.ai/requests\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1673\n  },\n  {\n    \"by\": \"reproduce:254\",\n    \"did\": \"Opened Cockpit and began the observation.\",\n    \"saw\": \"\u201cQueued 34\u201d and task \u201c#37\u201d appeared in the queue.\",\n    \"url\": \"https://factory-staging.aquim.ai/cockpit\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1674\n  },\n  {\n    \"by\": \"reproduce:254\",\n    \"did\": \"Checked Cockpit at twenty minutes.\",\n    \"saw\": \"\u201cQueued 34\u201d and task \u201c#37\u201d appeared in the queue.\",\n    \"url\": \"https://factory-staging.aquim.ai/cockpit\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1678\n  },\n  {\n    \"by\": \"reproduce:254\",\n    \"did\": \"Opened task #37 after the observation.\",\n    \"saw\": \"\u201cQUEUED\u201d; \u201cNothing was said or done yet.\u201d; \u201cThe agent takes no message while the task is in intake.\u201d\",\n    \"url\": \"https://factory-staging.aquim.ai/cockpit?task=67\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1679\n  },\n  {\n    \"by\": \"reproduce:254\",\n    \"saw\": \"Screenshot 01-home.png\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1669\n  },\n  {\n    \"by\": \"reproduce:254\",\n    \"saw\": \"Screenshot 02-requests.png\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1670\n  },\n  {\n    \"by\": \"reproduce:254\",\n    \"saw\": \"Screenshot 03-new-request.png\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1671\n  },\n  {\n    \"by\": \"reproduce:254\",\n    \"saw\": \"Screenshot 04-request-filled.png\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1672\n  },\n  {\n    \"by\": \"reproduce:254\",\n    \"saw\": \"Screenshot 07-cockpit-5.png\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1675\n  },\n  {\n    \"by\": \"reproduce:254\",\n    \"saw\": \"Screenshot 08-cockpit-10.png\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1676\n  },\n  {\n    \"by\": \"reproduce:254\",\n    \"saw\": \"Screenshot 09-cockpit-15.png\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1677\n  }\n]\n```\n\n---\nFound by release check round 29: one agent saw it through the product's own interface and a second one reproduced it.\nNo secrets in the body.",
+    "body": "**Journey:** `send-work-back`\n**Severity:** blocker\n**Build under test:** v0.26.33 (`58a8596c8a5b49677d66be0060f964ad049867d8`), on staging\n\n## Repro\n\n1. Create a request in getloopscale/factory-sandbox for a deliberately failing test. 2. Open Cockpit and follow the task once a minute for twenty minutes. 3. Open the task.\n\n## Expected\n\nThe task progresses until it offers the owner a way to ask for changes.\n\n## Actual\n\nRequest #33 remained queued through the twenty-minute observation. Its details said nothing had been said or done, and the agent took no message while the task was in intake.\n\n## Evidence\n\n```json\n[\n  {\n    \"by\": \"journey:send-work-back\",\n    \"did\": \"Viewed the task after twenty minutes.\",\n    \"saw\": \"“QUEUED,” “Nothing was said or done yet,” and “The agent takes no message while the task is in intake.”\",\n    \"url\": \"https://factory-staging.aquim.ai/cockpit?task=59\",\n    \"kind\": \"step\",\n    \"shotId\": 1626\n  },\n  {\n    \"by\": \"journey:send-work-back\",\n    \"did\": \"Checked the Cockpit after twenty minutes.\",\n    \"saw\": \"“Working now 0,” “No agent is working right now,” and “Queued 30.”\",\n    \"url\": \"https://factory-staging.aquim.ai/cockpit\",\n    \"kind\": \"step\",\n    \"shotId\": 1625\n  },\n  {\n    \"by\": \"reproduce:254\",\n    \"saw\": \"Request #37 was shown as queued at the start and at the twenty-minute check. It was also shown queued at the intervening checks except one, when the task had not yet appeared after a reload. Its details said nothing had been said or done and that the agent takes no message while the task is in intake.\",\n    \"kind\": \"second_pass\"\n  },\n  {\n    \"by\": \"reproduce:254\",\n    \"did\": \"Created a request for a deliberately failing test in getloopscale/factory-sandbox.\",\n    \"saw\": \"“Request #37 created.”\",\n    \"url\": \"https://factory-staging.aquim.ai/requests\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1673\n  },\n  {\n    \"by\": \"reproduce:254\",\n    \"did\": \"Opened Cockpit and began the observation.\",\n    \"saw\": \"“Queued 34” and task “#37” appeared in the queue.\",\n    \"url\": \"https://factory-staging.aquim.ai/cockpit\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1674\n  },\n  {\n    \"by\": \"reproduce:254\",\n    \"did\": \"Checked Cockpit at twenty minutes.\",\n    \"saw\": \"“Queued 34” and task “#37” appeared in the queue.\",\n    \"url\": \"https://factory-staging.aquim.ai/cockpit\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1678\n  },\n  {\n    \"by\": \"reproduce:254\",\n    \"did\": \"Opened task #37 after the observation.\",\n    \"saw\": \"“QUEUED”; “Nothing was said or done yet.”; “The agent takes no message while the task is in intake.”\",\n    \"url\": \"https://factory-staging.aquim.ai/cockpit?task=67\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1679\n  },\n  {\n    \"by\": \"reproduce:254\",\n    \"saw\": \"Screenshot 01-home.png\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1669\n  },\n  {\n    \"by\": \"reproduce:254\",\n    \"saw\": \"Screenshot 02-requests.png\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1670\n  },\n  {\n    \"by\": \"reproduce:254\",\n    \"saw\": \"Screenshot 03-new-request.png\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1671\n  },\n  {\n    \"by\": \"reproduce:254\",\n    \"saw\": \"Screenshot 04-request-filled.png\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1672\n  },\n  {\n    \"by\": \"reproduce:254\",\n    \"saw\": \"Screenshot 07-cockpit-5.png\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1675\n  },\n  {\n    \"by\": \"reproduce:254\",\n    \"saw\": \"Screenshot 08-cockpit-10.png\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1676\n  },\n  {\n    \"by\": \"reproduce:254\",\n    \"saw\": \"Screenshot 09-cockpit-15.png\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1677\n  }\n]\n```\n\n---\nFound by release check round 29: one agent saw it through the product's own interface and a second one reproduced it.\nNo secrets in the body.",
     "labels": [
       "bug",
       "factory",
@@ -619,7 +460,7 @@
     "repository": "getloopscale/loopfactory",
     "issueNumber": 1254,
     "title": "enable-a-repository: Repository health cannot read recent commit checks",
-    "body": "**Journey:** `enable-a-repository`\n**Severity:** high\n**Build under test:** v0.26.12 (`27dd7a764c13d2ff325b67aa932293f87d70be04`), on staging\n\n## Repro\n\n1. Open Repositories as the owner. 2. Select getloopscale/factory-sandbox. 3. In Sa\u00fade do reposit\u00f3rio, select Verificar de novo.\n\n## Expected\n\nThe enabled repository's health has no item the owner must fix.\n\n## Actual\n\nHealth reported 10 of 12 operational items in order and said reading recent workspace commit checks failed because GitHub returned 403. Rechecking showed the same error.\n\n## Evidence\n\n```json\n[\n  {\n    \"by\": \"journey:enable-a-repository\",\n    \"did\": \"Rechecked repository health.\",\n    \"saw\": \"\\\"o GitHub respondeu 403\\\", \\\"Resource not accessible by integration\\\" and \\\"Como resolver: Verifique de novo daqui a pouco.\\\"\",\n    \"url\": \"https://factory-staging.aquim.ai/repositories\",\n    \"kind\": \"step\",\n    \"shotId\": 1155\n  },\n  {\n    \"by\": \"reproduce:209\",\n    \"saw\": \"The same failure appeared after rechecking: repository health showed 10 of 12 operational items passing and said GitHub returned 403 when reading recent workspace commit checks.\",\n    \"kind\": \"second_pass\"\n  },\n  {\n    \"by\": \"reproduce:209\",\n    \"did\": \"Opened Repositories as the owner.\",\n    \"saw\": \"\u201cRepositories\u201d, \u201cENABLED\u201d and \u201cRepository health\u201d\",\n    \"url\": \"https://factory-staging.aquim.ai/repositories\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1206\n  },\n  {\n    \"by\": \"reproduce:209\",\n    \"did\": \"Selected getloopscale/factory-sandbox.\",\n    \"saw\": \"\u201cgetloopscale/factory-sandbox\u201d and \u201cBack to the repositories\u201d\",\n    \"url\": \"https://factory-staging.aquim.ai/repositories/getloopscale/factory-sandbox\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1207\n  },\n  {\n    \"by\": \"reproduce:209\",\n    \"did\": \"Returned to Repositories and selected \u201cCheck again\u201d under Repository health.\",\n    \"saw\": \"\u201c10 of 12 passing\u201d and \u201creading the checks of the recent commits of workspace on getloopscale/factory-sandbox failed (GitHub answered 403\u201d; the item was marked \u201cCOULD NOT READ\u201d.\",\n    \"url\": \"https://factory-staging.aquim.ai/repositories\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1208\n  },\n  {\n    \"by\": \"reproduce:209\",\n    \"saw\": \"Screenshot 00-initial.png\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1205\n  }\n]\n```\n\n---\nFound by release check round 24: one agent saw it through the product's own interface and a second one reproduced it.\nNo secrets in the body.",
+    "body": "**Journey:** `enable-a-repository`\n**Severity:** high\n**Build under test:** v0.26.12 (`27dd7a764c13d2ff325b67aa932293f87d70be04`), on staging\n\n## Repro\n\n1. Open Repositories as the owner. 2. Select getloopscale/factory-sandbox. 3. In Saúde do repositório, select Verificar de novo.\n\n## Expected\n\nThe enabled repository's health has no item the owner must fix.\n\n## Actual\n\nHealth reported 10 of 12 operational items in order and said reading recent workspace commit checks failed because GitHub returned 403. Rechecking showed the same error.\n\n## Evidence\n\n```json\n[\n  {\n    \"by\": \"journey:enable-a-repository\",\n    \"did\": \"Rechecked repository health.\",\n    \"saw\": \"\\\"o GitHub respondeu 403\\\", \\\"Resource not accessible by integration\\\" and \\\"Como resolver: Verifique de novo daqui a pouco.\\\"\",\n    \"url\": \"https://factory-staging.aquim.ai/repositories\",\n    \"kind\": \"step\",\n    \"shotId\": 1155\n  },\n  {\n    \"by\": \"reproduce:209\",\n    \"saw\": \"The same failure appeared after rechecking: repository health showed 10 of 12 operational items passing and said GitHub returned 403 when reading recent workspace commit checks.\",\n    \"kind\": \"second_pass\"\n  },\n  {\n    \"by\": \"reproduce:209\",\n    \"did\": \"Opened Repositories as the owner.\",\n    \"saw\": \"“Repositories”, “ENABLED” and “Repository health”\",\n    \"url\": \"https://factory-staging.aquim.ai/repositories\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1206\n  },\n  {\n    \"by\": \"reproduce:209\",\n    \"did\": \"Selected getloopscale/factory-sandbox.\",\n    \"saw\": \"“getloopscale/factory-sandbox” and “Back to the repositories”\",\n    \"url\": \"https://factory-staging.aquim.ai/repositories/getloopscale/factory-sandbox\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1207\n  },\n  {\n    \"by\": \"reproduce:209\",\n    \"did\": \"Returned to Repositories and selected “Check again” under Repository health.\",\n    \"saw\": \"“10 of 12 passing” and “reading the checks of the recent commits of workspace on getloopscale/factory-sandbox failed (GitHub answered 403”; the item was marked “COULD NOT READ”.\",\n    \"url\": \"https://factory-staging.aquim.ai/repositories\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1208\n  },\n  {\n    \"by\": \"reproduce:209\",\n    \"saw\": \"Screenshot 00-initial.png\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1205\n  }\n]\n```\n\n---\nFound by release check round 24: one agent saw it through the product's own interface and a second one reproduced it.\nNo secrets in the body.",
     "labels": [
       "bug",
       "factory",
@@ -672,7 +513,7 @@
     "repository": "getloopscale/loopfactory",
     "issueNumber": 1585,
     "title": "explorer: Requests statistics card is cut off, so some figures are hidden",
-    "body": "**Severity:** low\n**Build under test:** v0.31.1 (`9a9c21e282b4a5f764248ea97381d0adc06d6a3b`), on staging\n\n## Repro\n\n1. Open https://factory-staging.aquim.ai/requests in a 1280x800 window. 2. Look at the 'How requests are going' card. 3. Switch the language to Portugu\u00eas (the same crop shows there).\n\n## Expected\n\nAll the figures are visible, or the card clearly scrolls.\n\n## Actual\n\nThe card is cropped at a fixed height. The second row (Changes requested, Unreviewed after 7 days, Cost per request) is cut in half, and its values are only partly visible. This is easy to miss as it looks like the page ends there.\n\n<!-- release-check-evidence -->\n**Journeys:** `explorer`\n\n## Evidence\n\n```\n{\n  \"journey\": \"explorer\",\n  \"evidence\": [\n    {\n      \"surface\": \"/requests\"\n    },\n    {\n      \"by\": \"explorer\",\n      \"did\": \"Opened Requests and switched the language to Portugu\u00eas\",\n      \"saw\": \"'Altera\u00e7\u00f5es pedidas', 'Sem avalia\u00e7\u00e3o ap\u00f3s 7 dias', 'Custo por pedido' with the values cut off by the card edge\",\n      \"url\": \"https://factory-staging.aquim.ai/requests\",\n      \"kind\": \"step\"\n    },\n    {\n      \"by\": \"reproduce:395\",\n      \"saw\": \"On https://factory-staging.aquim.ai/requests at 1280x800 the 'Como os pedidos est\u00e3o indo' card (the 'How requests are going' card) is cut off. The panel opened in Portugu\u00eas, so I did not switch language. The first row of figures shows in full: Do pedido ao ar 34m, Esperando por voc\u00ea 0m, No ar sem uma pessoa 83%, Devolvidos 2%, Aceitos 0. The second row (Altera\u00e7\u00f5es pedidas, Sem avalia\u00e7\u00e3o ap\u00f3s 7 dias, Custo por pedido) is cut in half, so its values are only partly visible (the cost reads roughly '$0.08', cropped). The card is a fixed-height box (about 266px visible, 327px of content) that scrolls internally, with no visible hint that it scrolls. The kanban board starts right below it, so it looks like the card ends there.\",\n      \"kind\": \"second_pass\"\n    },\n    {\n      \"by\": \"reproduce:395\",\n      \"did\": \"Opened /requests in a 1280x800 headless browser and looked at the stats card\",\n      \"saw\": \"The second row of the card is cut mid-height: 'Altera\u00e7\u00f5es pedidas', 'Sem avalia\u00e7\u00e3o ap\u00f3s 7 dias' and 'Custo por pedido' labels show, but their values are half hidden. The card is a container with overflow auto, 266px visible and 327px of content.\",\n      \"url\": \"https://factory-staging.aquim.ai/requests\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 4093\n    }\n  ],\n  \"actual\": \"The card is cropped at a fixed height. The second row (Changes requested, Unreviewed after 7 days, Cost per request) is cut in half, and its values are only partly visible. This is easy to miss as it looks like the page ends there.\"\n}\n```\n<!-- /release-check-evidence -->\n\n---\nFound by release check round 54: one agent saw it through the product's own interface and a second one reproduced it.\nNo secrets in the body.\n<!-- release-check-filing:54:03d383172d436b52e0ead457a3ae5c568ead48cf1d1903548136bf88d0bbf777 -->",
+    "body": "**Severity:** low\n**Build under test:** v0.31.1 (`9a9c21e282b4a5f764248ea97381d0adc06d6a3b`), on staging\n\n## Repro\n\n1. Open https://factory-staging.aquim.ai/requests in a 1280x800 window. 2. Look at the 'How requests are going' card. 3. Switch the language to Português (the same crop shows there).\n\n## Expected\n\nAll the figures are visible, or the card clearly scrolls.\n\n## Actual\n\nThe card is cropped at a fixed height. The second row (Changes requested, Unreviewed after 7 days, Cost per request) is cut in half, and its values are only partly visible. This is easy to miss as it looks like the page ends there.\n\n<!-- release-check-evidence -->\n**Journeys:** `explorer`\n\n## Evidence\n\n```\n{\n  \"journey\": \"explorer\",\n  \"evidence\": [\n    {\n      \"surface\": \"/requests\"\n    },\n    {\n      \"by\": \"explorer\",\n      \"did\": \"Opened Requests and switched the language to Português\",\n      \"saw\": \"'Alterações pedidas', 'Sem avaliação após 7 dias', 'Custo por pedido' with the values cut off by the card edge\",\n      \"url\": \"https://factory-staging.aquim.ai/requests\",\n      \"kind\": \"step\"\n    },\n    {\n      \"by\": \"reproduce:395\",\n      \"saw\": \"On https://factory-staging.aquim.ai/requests at 1280x800 the 'Como os pedidos estão indo' card (the 'How requests are going' card) is cut off. The panel opened in Português, so I did not switch language. The first row of figures shows in full: Do pedido ao ar 34m, Esperando por você 0m, No ar sem uma pessoa 83%, Devolvidos 2%, Aceitos 0. The second row (Alterações pedidas, Sem avaliação após 7 dias, Custo por pedido) is cut in half, so its values are only partly visible (the cost reads roughly '$0.08', cropped). The card is a fixed-height box (about 266px visible, 327px of content) that scrolls internally, with no visible hint that it scrolls. The kanban board starts right below it, so it looks like the card ends there.\",\n      \"kind\": \"second_pass\"\n    },\n    {\n      \"by\": \"reproduce:395\",\n      \"did\": \"Opened /requests in a 1280x800 headless browser and looked at the stats card\",\n      \"saw\": \"The second row of the card is cut mid-height: 'Alterações pedidas', 'Sem avaliação após 7 dias' and 'Custo por pedido' labels show, but their values are half hidden. The card is a container with overflow auto, 266px visible and 327px of content.\",\n      \"url\": \"https://factory-staging.aquim.ai/requests\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 4093\n    }\n  ],\n  \"actual\": \"The card is cropped at a fixed height. The second row (Changes requested, Unreviewed after 7 days, Cost per request) is cut in half, and its values are only partly visible. This is easy to miss as it looks like the page ends there.\"\n}\n```\n<!-- /release-check-evidence -->\n\n---\nFound by release check round 54: one agent saw it through the product's own interface and a second one reproduced it.\nNo secrets in the body.\n<!-- release-check-filing:54:03d383172d436b52e0ead457a3ae5c568ead48cf1d1903548136bf88d0bbf777 -->",
     "labels": [
       "bug",
       "factory",
@@ -827,64 +668,11 @@
     "quick": true
   },
   {
-    "id": "getloopscale/loopfactory#1625",
-    "repository": "getloopscale/loopfactory",
-    "issueNumber": 1625,
-    "title": "integration: never push to a pull request that is in the merge queue",
-    "body": "**Area:** integration, `pull_request` delivery\n**Severity:** high (blocks enabling getloopscale/loop-runtime, whose develop takes changes only through a merge queue)\n\n## Description\nIn a repository whose integration branch takes changes through a merge queue, the factory can push to a pull request that is already in the queue. A push to a queued pull request removes it from the queue. That throws away the owner's queue position and the merge group's checks.\n\n#1552 made the factory recognise a merge queue only so it would not turn on auto-merge or merge on its own (`mergeQueueRefusal` in `factory/merge-queue.ts`). Nothing asks whether a pull request is in the queue before the factory pushes to its branch.\n\n## Where it pushes to an open pull request\n- `integrate-after-ci`, in `src/server/factory/await-ci.ts`: `send_back` (a required check failed), `merge_base` (the base was fixed) and `send_back_conflict` (the pull request conflicts) queue a run that pushes to the work branch.\n- The coordinator: `sendBackByCoordinator`, `mergeBaseByCoordinator` and `retry_from_finding`.\n- The `conversation` job and an owner's send-back from the panel, when the task's pull request is open.\n\n## Expected\nWhile a task's pull request is in the merge queue (GitHub GraphQL `PullRequest.isInMergeQueue`, or `mergeQueueEntry` not null), nothing the factory starts on its own pushes to its branch:\n- `integrate-after-ci` leaves the task waiting and records why;\n- the coordinator's decision is a `wait`;\n- a person's send-back from the panel is refused with the reason, until the pull request leaves the queue.\n\nOnce GitHub merges it, `adoptPullRequestMerge` records it as today. Once the queue drops it, the factory acts as today.\n\n## Acceptance\n- A test where the pull request of a `pull_request` delivery task is in the merge queue and a required check failed: `integrate-after-ci` queues no run and leaves the task waiting with the reason.\n- A test where the same pull request is out of the queue: the send-back happens as today.\n- A test where the coordinator's send-back for a queued pull request becomes a `wait`.\n- A test where the panel's send-back for a queued pull request is refused with a reason a person reads.\n\n## Related\n#1550 (open the pull request and stop), #1552 (merge queue recognition). getloopscale/loop-runtime is the repository waiting for this.\n\n---\nFound while checking the prerequisites for enabling loop-runtime, 2026-12-27.\nNo secrets in the body.\n",
-    "labels": [
-      "bug",
-      "factory",
-      "priority:1"
-    ],
-    "kind": "bug",
-    "integrationBranch": "workspace",
-    "baseSha": "c357ff80d699a20215ee53074bfee9054d3103e5",
-    "checks": [
-      {
-        "name": "install",
-        "command": "corepack enable && pnpm install --frozen-lockfile"
-      },
-      {
-        "name": "types",
-        "command": "pnpm typecheck"
-      },
-      {
-        "name": "tests",
-        "command": "pnpm test"
-      },
-      {
-        "name": "lint",
-        "command": "pnpm lint"
-      },
-      {
-        "name": "format",
-        "command": "pnpm format:check"
-      },
-      {
-        "name": "build",
-        "command": "pnpm build"
-      }
-    ],
-    "fixes": [
-      "pnpm format"
-    ],
-    "egress": [],
-    "original": {
-      "taskId": 3110,
-      "costUsd": 0.8878896000000001,
-      "durationMs": 588327,
-      "attempts": 1,
-      "mergedSha": "e7da608278aac96aec3efb24a1e7dfd6c80ca7ec"
-    },
-    "quick": false
-  },
-  {
     "id": "getloopscale/loopfactory#1557",
     "repository": "getloopscale/loopfactory",
     "issueNumber": 1557,
     "title": "enable-a-repository: Accepting the proposed checks removes the test check",
-    "body": "**Severity:** high\n**Build under test:** v0.30.5 (`a400639ad2d4c7f718cd2825ba54d1338b6b6cf5`), on staging\n\n## Repro\n\n1. Open Repositories and select getloopscale/factory-sandbox.\n2. Select \u201cSet this up for me\u201d for checks.\n3. Choose \u201cUse this\u201d on the proposal and save settings.\n4. Prove the saved checks and inspect the checks field.\n\n## Expected\n\nThe accepted install and test checks remain in the saved settings and are covered by the proof.\n\n## Actual\n\nThe proposal listed both \u201cinstall: npm ci\u201d and \u201ctest: npm test\u201d, but the saved checks field showed only \u201cinstall: npm ci\u201d. The proof reported the install check passed and said every saved check had been proven.\n\n<!-- release-check-evidence -->\n**Journeys:** `enable-a-repository`\n\n## Evidence\n\n```\n{\n  \"journey\": \"enable-a-repository\",\n  \"evidence\": [\n    {\n      \"surface\": \"/repositories\"\n    },\n    {\n      \"by\": \"journey:enable-a-repository\",\n      \"did\": \"Inspected the proposed checks before accepting them\",\n      \"saw\": \"\u201cinstall: npm ci\u201d and \u201ctest: npm test\u201d; the existing checks field also showed \u201ctest: npm test\u201d.\",\n      \"url\": \"https://factory-staging.aquim.ai/repositories\",\n      \"kind\": \"step\",\n      \"shotId\": 3873\n    },\n    {\n      \"by\": \"journey:enable-a-repository\",\n      \"did\": \"Inspected the saved checks after proof\",\n      \"saw\": \"The checks field showed only \u201cinstall: npm ci\u201d.\",\n      \"url\": \"https://factory-staging.aquim.ai/repositories\",\n      \"kind\": \"step\",\n      \"shotId\": 3878\n    },\n    {\n      \"by\": \"journey:enable-a-repository\",\n      \"did\": \"Inspected the proof result\",\n      \"saw\": \"\u201cEvery saved check has been proven\u201d and \u201cinstall \u2026 PASSED\u201d.\",\n      \"url\": \"https://factory-staging.aquim.ai/repositories\",\n      \"kind\": \"step\",\n      \"shotId\": 3877\n    },\n    {\n      \"by\": \"reproduce:387\",\n      \"saw\": \"The proposal and accepted field contained both checks. After saving and proving the unproven check, the proof showed test passed and said all saved checks had been proven, but the saved field contained only test: npm test. The missing check in this pass was install, rather than test.\",\n      \"kind\": \"second_pass\"\n    },\n    {\n      \"by\": \"reproduce:387\",\n      \"did\": \"Opened the checks proposal for getloopscale/factory-sandbox.\",\n      \"saw\": \"The proposal listed \u201cinstall: npm ci\u201d and \u201ctest: npm test\u201d.\",\n      \"url\": \"https://factory-staging.aquim.ai/repositories\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 3965\n    },\n    {\n      \"by\": \"reproduce:387\",\n      \"did\": \"Selected \u201cUsar isto\u201d.\",\n      \"saw\": \"The checks field contained \u201cinstall: npm ci\u201d and \u201ctest: npm test\u201d.\",\n      \"url\": \"https://factory-staging.aquim.ai/repositories\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 3966\n    },\n    {\n      \"by\": \"reproduce:387\",\n      \"did\": \"Saved the settings.\",\n      \"saw\": \"\u201cSalvo.\u201d and \u201cEstas verifica\u00e7\u00f5es ainda n\u00e3o foram provadas: test.\u201d\",\n      \"url\": \"https://factory-staging.aquim.ai/repositories\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 3967\n    },\n    {\n      \"by\": \"reproduce:387\",\n      \"did\": \"Selected \u201cProvar estas verifica\u00e7\u00f5es\u201d and waited for the result.\",\n      \"saw\": \"\u201ctest\u201d, \u201cPASSOU\u201d and \u201cTodas as verifica\u00e7\u00f5es salvas j\u00e1 foram provadas.\u201d\",\n      \"url\": \"https://factory-staging.aquim.ai/repositories\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 3969\n    },\n    {\n      \"by\": \"reproduce:387\",\n      \"did\": \"Reloaded the page and inspected the saved checks field.\",\n      \"saw\": \"The field contained only \u201ctest: npm test\u201d.\",\n      \"url\": \"https://factory-staging.aquim.ai/repositories\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 3971\n    },\n    {\n      \"by\": \"reproduce:387\",\n      \"saw\": \"Screenshot 01-home.png\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 3962\n    },\n    {\n      \"by\": \"reproduce:387\",\n      \"saw\": \"Screenshot 02-repositories.png\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 3963\n    },\n    {\n      \"by\": \"reproduce:387\",\n      \"saw\": \"Screenshot 03-proposal.png\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 3964\n    },\n    {\n      \"by\": \"reproduce:387\",\n      \"saw\": \"Screenshot 07-proof-start.png\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 3968\n    },\n    {\n      \"by\": \"reproduce:387\",\n      \"saw\": \"Screenshot 09-field-after-proof.png\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 3970\n    }\n  ],\n  \"actual\": \"The proposal listed both \u201cinstall: npm ci\u201d and \u201ctest: npm test\u201d, but the saved checks field showed only \u201cinstall: npm ci\u201d. The proof reported the install check passed and said every saved check had been proven.\"\n}\n```\n<!-- /release-check-evidence -->\n\n---\nFound by release check round 52: one agent saw it through the product's own interface and a second one reproduced it.\nNo secrets in the body.\n<!-- release-check-filing:52:75401aef8e332cb503bd856bdebd75cd5e2f2ecffb7a9c84f254d8578f114466 -->",
+    "body": "**Severity:** high\n**Build under test:** v0.30.5 (`a400639ad2d4c7f718cd2825ba54d1338b6b6cf5`), on staging\n\n## Repro\n\n1. Open Repositories and select getloopscale/factory-sandbox.\n2. Select “Set this up for me” for checks.\n3. Choose “Use this” on the proposal and save settings.\n4. Prove the saved checks and inspect the checks field.\n\n## Expected\n\nThe accepted install and test checks remain in the saved settings and are covered by the proof.\n\n## Actual\n\nThe proposal listed both “install: npm ci” and “test: npm test”, but the saved checks field showed only “install: npm ci”. The proof reported the install check passed and said every saved check had been proven.\n\n<!-- release-check-evidence -->\n**Journeys:** `enable-a-repository`\n\n## Evidence\n\n```\n{\n  \"journey\": \"enable-a-repository\",\n  \"evidence\": [\n    {\n      \"surface\": \"/repositories\"\n    },\n    {\n      \"by\": \"journey:enable-a-repository\",\n      \"did\": \"Inspected the proposed checks before accepting them\",\n      \"saw\": \"“install: npm ci” and “test: npm test”; the existing checks field also showed “test: npm test”.\",\n      \"url\": \"https://factory-staging.aquim.ai/repositories\",\n      \"kind\": \"step\",\n      \"shotId\": 3873\n    },\n    {\n      \"by\": \"journey:enable-a-repository\",\n      \"did\": \"Inspected the saved checks after proof\",\n      \"saw\": \"The checks field showed only “install: npm ci”.\",\n      \"url\": \"https://factory-staging.aquim.ai/repositories\",\n      \"kind\": \"step\",\n      \"shotId\": 3878\n    },\n    {\n      \"by\": \"journey:enable-a-repository\",\n      \"did\": \"Inspected the proof result\",\n      \"saw\": \"“Every saved check has been proven” and “install … PASSED”.\",\n      \"url\": \"https://factory-staging.aquim.ai/repositories\",\n      \"kind\": \"step\",\n      \"shotId\": 3877\n    },\n    {\n      \"by\": \"reproduce:387\",\n      \"saw\": \"The proposal and accepted field contained both checks. After saving and proving the unproven check, the proof showed test passed and said all saved checks had been proven, but the saved field contained only test: npm test. The missing check in this pass was install, rather than test.\",\n      \"kind\": \"second_pass\"\n    },\n    {\n      \"by\": \"reproduce:387\",\n      \"did\": \"Opened the checks proposal for getloopscale/factory-sandbox.\",\n      \"saw\": \"The proposal listed “install: npm ci” and “test: npm test”.\",\n      \"url\": \"https://factory-staging.aquim.ai/repositories\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 3965\n    },\n    {\n      \"by\": \"reproduce:387\",\n      \"did\": \"Selected “Usar isto”.\",\n      \"saw\": \"The checks field contained “install: npm ci” and “test: npm test”.\",\n      \"url\": \"https://factory-staging.aquim.ai/repositories\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 3966\n    },\n    {\n      \"by\": \"reproduce:387\",\n      \"did\": \"Saved the settings.\",\n      \"saw\": \"“Salvo.” and “Estas verificações ainda não foram provadas: test.”\",\n      \"url\": \"https://factory-staging.aquim.ai/repositories\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 3967\n    },\n    {\n      \"by\": \"reproduce:387\",\n      \"did\": \"Selected “Provar estas verificações” and waited for the result.\",\n      \"saw\": \"“test”, “PASSOU” and “Todas as verificações salvas já foram provadas.”\",\n      \"url\": \"https://factory-staging.aquim.ai/repositories\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 3969\n    },\n    {\n      \"by\": \"reproduce:387\",\n      \"did\": \"Reloaded the page and inspected the saved checks field.\",\n      \"saw\": \"The field contained only “test: npm test”.\",\n      \"url\": \"https://factory-staging.aquim.ai/repositories\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 3971\n    },\n    {\n      \"by\": \"reproduce:387\",\n      \"saw\": \"Screenshot 01-home.png\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 3962\n    },\n    {\n      \"by\": \"reproduce:387\",\n      \"saw\": \"Screenshot 02-repositories.png\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 3963\n    },\n    {\n      \"by\": \"reproduce:387\",\n      \"saw\": \"Screenshot 03-proposal.png\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 3964\n    },\n    {\n      \"by\": \"reproduce:387\",\n      \"saw\": \"Screenshot 07-proof-start.png\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 3968\n    },\n    {\n      \"by\": \"reproduce:387\",\n      \"saw\": \"Screenshot 09-field-after-proof.png\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 3970\n    }\n  ],\n  \"actual\": \"The proposal listed both “install: npm ci” and “test: npm test”, but the saved checks field showed only “install: npm ci”. The proof reported the install check passed and said every saved check had been proven.\"\n}\n```\n<!-- /release-check-evidence -->\n\n---\nFound by release check round 52: one agent saw it through the product's own interface and a second one reproduced it.\nNo secrets in the body.\n<!-- release-check-filing:52:75401aef8e332cb503bd856bdebd75cd5e2f2ecffb7a9c84f254d8578f114466 -->",
     "labels": [
       "bug",
       "factory",
@@ -937,7 +725,7 @@
     "repository": "getloopscale/loopfactory",
     "issueNumber": 1604,
     "title": "explorer: Health page lists two identical problems that can't be told apart, and part of the text isn't translated",
-    "body": "**Severity:** low\n**Build under test:** v0.34.1 (`c2e9b30728a1bc4f074453cbd691f9889964af05`), on staging\n\n## Repro\n\n1. Open /health with the panel language set to Portugu\u00eas. 2. Read the \"Problemas encontrados\" card.\n\n## Expected\n\nEach problem names the snapshot or task it refers to, so the owner knows which one \"Apagar o instant\u00e2neo\" deletes. All text is in the chosen language.\n\n## Actual\n\nTwo rows show the same title (\"Um instant\u00e2neo de que ningu\u00e9m prec\u2026\", cut off), the same \"orphaned \u00b7 desde h\u00e1 1h\" and the same English sentence \"a snapshot that no waiting question needs\". Nothing identifies the snapshot. Each row has its own \"Apagar o instant\u00e2nio\" button. The words \"orphaned\" and the sentence are in English inside the Portuguese page. I did not press the delete button.\n\n<!-- release-check-evidence -->\n**Journeys:** `explorer`\n\n## Evidence\n\n```\n{\n  \"journey\": \"explorer\",\n  \"evidence\": [\n    {\n      \"surface\": \"/health\"\n    },\n    {\n      \"by\": \"explorer\",\n      \"did\": \"Opened the Health page and read the problems card\",\n      \"saw\": \"\\\"Problemas encontrados 2\\\", with two rows that both read \\\"Um instant\u00e2neo de que ningu\u00e9m prec\u2026 orphaned \u00b7 desde h\u00e1 1h a snapshot that no waiting question needs\\\"\",\n      \"url\": \"https://factory-staging.aquim.ai/health\",\n      \"kind\": \"step\",\n      \"shotId\": 4306\n    },\n    {\n      \"by\": \"reproduce:415\",\n      \"saw\": \"On /health in Portugu\u00eas, the 'Problemas encontrados' card shows a count of 2. Both rows read 'Um instant\u00e2neo de que ningu\u00e9m prec\u2026' (cut off), 'orphaned \u00b7 desde h\u00e1 1h' and 'a snapshot that no waiting question needs'. Nothing in either row says which snapshot or task it refers to. Each row has its own 'Apagar o instant\u00e2neo' button, which I did not press. The word 'orphaned' and the sentence 'a snapshot that no waiting question needs' are in English inside the Portuguese page.\",\n      \"kind\": \"second_pass\"\n    },\n    {\n      \"by\": \"reproduce:415\",\n      \"did\": \"Opened /health with the panel language set to Portugu\u00eas and read the 'Problemas encontrados' card.\",\n      \"saw\": \"Two identical rows: 'Um instant\u00e2neo de que ningu\u00e9m prec\u2026' / 'orphaned \u00b7 desde h\u00e1 1h' / 'a snapshot that no waiting question needs' / 'Apagar o instant\u00e2neo'. Nothing in either row identifies the snapshot or task.\",\n      \"url\": \"https://factory-staging.aquim.ai/health\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 4356\n    }\n  ],\n  \"actual\": \"Two rows show the same title (\\\"Um instant\u00e2neo de que ningu\u00e9m prec\u2026\\\", cut off), the same \\\"orphaned \u00b7 desde h\u00e1 1h\\\" and the same English sentence \\\"a snapshot that no waiting question needs\\\". Nothing identifies the snapshot. Each row has its own \\\"Apagar o instant\u00e2nio\\\" button. The words \\\"orphaned\\\" and the sentence are in English inside the Portuguese page. I did not press the delete button.\"\n}\n```\n<!-- /release-check-evidence -->\n\n---\nFound by release check round 56: one agent saw it through the product's own interface and a second one reproduced it.\nNo secrets in the body.\n<!-- release-check-filing:56:7d6c884062a0cc3675a4f617aa97cbe0832c9d2ef1e4c9f14f33a61984c9bf95 -->",
+    "body": "**Severity:** low\n**Build under test:** v0.34.1 (`c2e9b30728a1bc4f074453cbd691f9889964af05`), on staging\n\n## Repro\n\n1. Open /health with the panel language set to Português. 2. Read the \"Problemas encontrados\" card.\n\n## Expected\n\nEach problem names the snapshot or task it refers to, so the owner knows which one \"Apagar o instantâneo\" deletes. All text is in the chosen language.\n\n## Actual\n\nTwo rows show the same title (\"Um instantâneo de que ninguém prec…\", cut off), the same \"orphaned · desde há 1h\" and the same English sentence \"a snapshot that no waiting question needs\". Nothing identifies the snapshot. Each row has its own \"Apagar o instantânio\" button. The words \"orphaned\" and the sentence are in English inside the Portuguese page. I did not press the delete button.\n\n<!-- release-check-evidence -->\n**Journeys:** `explorer`\n\n## Evidence\n\n```\n{\n  \"journey\": \"explorer\",\n  \"evidence\": [\n    {\n      \"surface\": \"/health\"\n    },\n    {\n      \"by\": \"explorer\",\n      \"did\": \"Opened the Health page and read the problems card\",\n      \"saw\": \"\\\"Problemas encontrados 2\\\", with two rows that both read \\\"Um instantâneo de que ninguém prec… orphaned · desde há 1h a snapshot that no waiting question needs\\\"\",\n      \"url\": \"https://factory-staging.aquim.ai/health\",\n      \"kind\": \"step\",\n      \"shotId\": 4306\n    },\n    {\n      \"by\": \"reproduce:415\",\n      \"saw\": \"On /health in Português, the 'Problemas encontrados' card shows a count of 2. Both rows read 'Um instantâneo de que ninguém prec…' (cut off), 'orphaned · desde há 1h' and 'a snapshot that no waiting question needs'. Nothing in either row says which snapshot or task it refers to. Each row has its own 'Apagar o instantâneo' button, which I did not press. The word 'orphaned' and the sentence 'a snapshot that no waiting question needs' are in English inside the Portuguese page.\",\n      \"kind\": \"second_pass\"\n    },\n    {\n      \"by\": \"reproduce:415\",\n      \"did\": \"Opened /health with the panel language set to Português and read the 'Problemas encontrados' card.\",\n      \"saw\": \"Two identical rows: 'Um instantâneo de que ninguém prec…' / 'orphaned · desde há 1h' / 'a snapshot that no waiting question needs' / 'Apagar o instantâneo'. Nothing in either row identifies the snapshot or task.\",\n      \"url\": \"https://factory-staging.aquim.ai/health\",\n      \"kind\": \"second_pass\",\n      \"shotId\": 4356\n    }\n  ],\n  \"actual\": \"Two rows show the same title (\\\"Um instantâneo de que ninguém prec…\\\", cut off), the same \\\"orphaned · desde há 1h\\\" and the same English sentence \\\"a snapshot that no waiting question needs\\\". Nothing identifies the snapshot. Each row has its own \\\"Apagar o instantânio\\\" button. The words \\\"orphaned\\\" and the sentence are in English inside the Portuguese page. I did not press the delete button.\"\n}\n```\n<!-- /release-check-evidence -->\n\n---\nFound by release check round 56: one agent saw it through the product's own interface and a second one reproduced it.\nNo secrets in the body.\n<!-- release-check-filing:56:7d6c884062a0cc3675a4f617aa97cbe0832c9d2ef1e4c9f14f33a61984c9bf95 -->",
     "labels": [
       "bug",
       "factory",
@@ -990,7 +778,7 @@
     "repository": "getloopscale/loopfactory",
     "issueNumber": 1216,
     "title": "issue-to-pull-request: No test repository is available",
-    "body": "**Journey:** `issue-to-pull-request`\n**Severity:** blocker\n**Build under test:** v0.26.4 (`91f9e246024b91e0f9f96ae29ae69d39e1f35027`), on staging\n\n## Repro\n\n1. Open Repositories. 2. Select Refresh.\n\n## Expected\n\nA test repository is listed so an issue can be opened.\n\n## Actual\n\nThe page still says the GitHub App is not connected and cannot list repositories.\n\n## Evidence\n\n```json\n[\n  {\n    \"by\": \"journey:issue-to-pull-request\",\n    \"did\": \"Refreshed the repository list.\",\n    \"saw\": \"\u201cThe GitHub App is not connected\u201d and \u201cThe factory has no GitHub App yet, so it cannot list repositories.\u201d\",\n    \"url\": \"https://factory-staging.aquim.ai/repositories\",\n    \"kind\": \"step\",\n    \"shotId\": 1087\n  },\n  {\n    \"by\": \"journey:issue-to-pull-request\",\n    \"did\": \"Opened Setup.\",\n    \"saw\": \"\u201cGITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY_PATH are not set.\u201d\",\n    \"url\": \"https://factory-staging.aquim.ai/setup\",\n    \"kind\": \"step\",\n    \"shotId\": 1088\n  },\n  {\n    \"by\": \"reproduce:197\",\n    \"saw\": \"After selecting Refresh, the page still said the GitHub App was not connected and could not list repositories.\",\n    \"kind\": \"second_pass\"\n  },\n  {\n    \"by\": \"reproduce:197\",\n    \"did\": \"Opened Repositories from a fresh page.\",\n    \"saw\": \"\u201cO GitHub App n\u00e3o est\u00e1 conectado\u201d and \u201cA f\u00e1brica ainda n\u00e3o tem um GitHub App, ent\u00e3o n\u00e3o consegue listar reposit\u00f3rios.\u201d\",\n    \"url\": \"https://factory-staging.aquim.ai/repositories\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1119\n  },\n  {\n    \"by\": \"reproduce:197\",\n    \"did\": \"Selected \u201cAtualizar\u201d (Refresh).\",\n    \"saw\": \"\u201cO GitHub App n\u00e3o est\u00e1 conectado\u201d and \u201cA f\u00e1brica ainda n\u00e3o tem um GitHub App, ent\u00e3o n\u00e3o consegue listar reposit\u00f3rios.\u201d\",\n    \"url\": \"https://factory-staging.aquim.ai/repositories\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1120\n  }\n]\n```\n\n---\nFound by release check round 17: one agent saw it through the product's own interface and a second one reproduced it.\nNo secrets in the body.",
+    "body": "**Journey:** `issue-to-pull-request`\n**Severity:** blocker\n**Build under test:** v0.26.4 (`91f9e246024b91e0f9f96ae29ae69d39e1f35027`), on staging\n\n## Repro\n\n1. Open Repositories. 2. Select Refresh.\n\n## Expected\n\nA test repository is listed so an issue can be opened.\n\n## Actual\n\nThe page still says the GitHub App is not connected and cannot list repositories.\n\n## Evidence\n\n```json\n[\n  {\n    \"by\": \"journey:issue-to-pull-request\",\n    \"did\": \"Refreshed the repository list.\",\n    \"saw\": \"“The GitHub App is not connected” and “The factory has no GitHub App yet, so it cannot list repositories.”\",\n    \"url\": \"https://factory-staging.aquim.ai/repositories\",\n    \"kind\": \"step\",\n    \"shotId\": 1087\n  },\n  {\n    \"by\": \"journey:issue-to-pull-request\",\n    \"did\": \"Opened Setup.\",\n    \"saw\": \"“GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY_PATH are not set.”\",\n    \"url\": \"https://factory-staging.aquim.ai/setup\",\n    \"kind\": \"step\",\n    \"shotId\": 1088\n  },\n  {\n    \"by\": \"reproduce:197\",\n    \"saw\": \"After selecting Refresh, the page still said the GitHub App was not connected and could not list repositories.\",\n    \"kind\": \"second_pass\"\n  },\n  {\n    \"by\": \"reproduce:197\",\n    \"did\": \"Opened Repositories from a fresh page.\",\n    \"saw\": \"“O GitHub App não está conectado” and “A fábrica ainda não tem um GitHub App, então não consegue listar repositórios.”\",\n    \"url\": \"https://factory-staging.aquim.ai/repositories\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1119\n  },\n  {\n    \"by\": \"reproduce:197\",\n    \"did\": \"Selected “Atualizar” (Refresh).\",\n    \"saw\": \"“O GitHub App não está conectado” and “A fábrica ainda não tem um GitHub App, então não consegue listar repositórios.”\",\n    \"url\": \"https://factory-staging.aquim.ai/repositories\",\n    \"kind\": \"second_pass\",\n    \"shotId\": 1120\n  }\n]\n```\n\n---\nFound by release check round 17: one agent saw it through the product's own interface and a second one reproduced it.\nNo secrets in the body.",
     "labels": [
       "bug",
       "factory",
@@ -1089,58 +877,5 @@
       "mergedSha": "d952c13b503f84ea1547e6113ad9cd5899b05d90"
     },
     "quick": true
-  },
-  {
-    "id": "getloopscale/loopfactory#1552",
-    "repository": "getloopscale/loopfactory",
-    "issueNumber": 1552,
-    "title": "integration: recognise a merge queue on the integration or pre-release branch instead of calling auto-merge",
-    "body": "**Area:** integration on a branch that uses a GitHub merge queue (`github/pulls.ts`, `promotion-merge.ts`, the doctor)\n**Severity:** medium. It blocks the full flow on getloopscale/loop-runtime, and today nothing tells the owner.\n\n## Description\nThe factory integrates with auto-merge pinned to a commit (`autoMergeOrMergeable`, `pinPromotion`). It does not know about merge queues. getloopscale/loop-runtime has a ruleset on `develop` with `merge_queue` (REBASE) and the required check \"CI gate\", and the repository has `allow_auto_merge: false`. What the factory would do there is unknown and untested.\n\n## Expected\n1. The doctor reads the rulesets of the integration and pre-release branches and reports a merge queue as its own item, with what the factory will do.\n2. With the \"stop at the pull request\" delivery mode (filed separately), the factory never calls auto-merge or merge on such a branch and waits for the queue to merge. A merge by the queue is recorded like any merge by a person.\n3. Without that mode, the factory either enqueues the pull request through the API meant for queues, pinned to the verified head, or refuses with a reason the owner reads. It never fails silently.\n4. A test with the fake GitHub covers a branch with a queue.\n\n## Related\nThe stop-at-the-pull-request mode and the commit author option.\n\n---\nFiled from the owner's decision of 2026-12-25. No secrets in the body.\n",
-    "labels": [
-      "enhancement",
-      "factory",
-      "priority:2"
-    ],
-    "kind": "feature",
-    "integrationBranch": "workspace",
-    "baseSha": "8eccfd8b37a7acd0fce916f1db0d662fbedf4c65",
-    "checks": [
-      {
-        "name": "install",
-        "command": "corepack enable && pnpm install --frozen-lockfile"
-      },
-      {
-        "name": "types",
-        "command": "pnpm typecheck"
-      },
-      {
-        "name": "tests",
-        "command": "pnpm test"
-      },
-      {
-        "name": "lint",
-        "command": "pnpm lint"
-      },
-      {
-        "name": "format",
-        "command": "pnpm format:check"
-      },
-      {
-        "name": "build",
-        "command": "pnpm build"
-      }
-    ],
-    "fixes": [
-      "pnpm format"
-    ],
-    "egress": [],
-    "original": {
-      "taskId": 3058,
-      "costUsd": 0.6393172,
-      "durationMs": 859828,
-      "attempts": 1,
-      "mergedSha": "92b103349de29817d0deea5aac872d5cf32946a5"
-    },
-    "quick": false
   }
 ]

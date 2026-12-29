@@ -139,6 +139,20 @@ describe('deliveredCandidates', () => {
 
     expect(await deliveredCandidates(getDb())).toEqual([])
   })
+
+  it('leaves out a task whose earlier run already reached verify, since the last run starts from that commit', async () => {
+    await seedTask({
+      events: [
+        { stage: 'sandbox', minute: 0 },
+        { stage: 'verify', minute: 5, detail: { sha: 'fix', attempt: 1 } },
+        { stage: 'sandbox', minute: 60 },
+        { stage: 'verify', minute: 65, detail: { sha: 'on-top-of-fix', attempt: 1 } },
+        { stage: 'done', minute: 70, detail: { costUsd: 0.2, attempts: 1 } },
+      ],
+    })
+
+    expect(await deliveredCandidates(getDb())).toEqual([])
+  })
 })
 
 describe('toCase', () => {
