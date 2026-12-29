@@ -6,7 +6,8 @@ import * as schema from '../db/schema'
 import { scorerVerdict } from '../db/schema'
 import { jobBackend } from '../factory/job-backend'
 
-import { traceBase, type TraceEnv } from './contract'
+import { traceDestination, type TraceEnv } from './contract'
+import { claimSent } from './sent-store'
 import { verdictToOtlp } from './verdict'
 
 /** The key of one verdict's export: the queue holds it once while it waits, and a verdict is recorded once. */
@@ -37,7 +38,8 @@ export async function recordVerdict(
   env: TraceEnv = process.env,
   enqueue: EnqueueVerdict = queueVerdict,
 ): Promise<boolean> {
-  if (!traceBase(env) || row.outcome !== 'judged') {
+  const destination = traceDestination(env)
+  if (!destination || row.outcome !== 'judged') {
     const inserted = await db
       .insert(scorerVerdict)
       .values(row)
@@ -54,6 +56,7 @@ export async function recordVerdict(
         .onConflictDoNothing()
         .returning({ id: scorerVerdict.id })
       if (!inserted) return false
+      await claimSent(tx as unknown as Database, destination, [verdictKey(inserted.id)])
       await enqueue(client as Client, row.runId, inserted.id)
       return true
     })

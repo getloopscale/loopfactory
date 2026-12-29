@@ -253,6 +253,15 @@ export function traceBase(env: TraceEnv = process.env): string | undefined {
   return ingest ? fromIngest(ingest) : undefined
 }
 
+/**
+ * The LoopTrace an export goes to: the host of the base (with its port), or undefined when tracing is off. What the
+ * factory records as sent (`trace_sent`) is tied to it, so a move to another LoopTrace sends again (#1748).
+ */
+export function traceDestination(env: TraceEnv = process.env): string | undefined {
+  const base = traceBase(env)
+  return base ? new URL(base).host : undefined
+}
+
 /** The URL of a route under the base. A parameter of the path that was not given throws. */
 export function traceUrl(
   base: string,
