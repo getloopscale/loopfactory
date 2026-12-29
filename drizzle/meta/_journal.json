@@ -764,6 +764,13 @@
       "when": 1798600907812,
       "tag": "0111_machine_key",
       "breakpoints": true
+    },
+    {
+      "idx": 109,
+      "version": "7",
+      "when": 1798610907812,
+      "tag": "0112_agent_run_own_cost",
+      "breakpoints": true
     }
   ]
 }
