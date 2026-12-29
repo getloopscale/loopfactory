@@ -7,7 +7,9 @@ import {
   TRUTH_RESOLUTION,
   calibrationAsk,
   calibrationPeriod,
+  handedToLoopTrace,
   judgeLabelsOf,
+  nativeVerdictOf,
   loopTraceStatus,
   trustedWith,
   type LoopTraceAnswer,
@@ -156,5 +158,86 @@ describe('what the factory asks LoopTrace', () => {
   it('reads the whole window the outcome labels cover, since the evaluator holds only its own judge', () => {
     const now = new Date('2026-12-28T12:00:00Z')
     expect(calibrationPeriod(now)).toEqual({ from: new Date('2026-11-28T12:00:00Z'), to: now })
+  })
+})
+
+describe('a native evaluator that passes takes over its scorer (#1745)', () => {
+  const native = 'efficiency_native_0a1b2c3d'
+  const answer: LoopTraceAnswer = {
+    ...good,
+    evaluatorName: native,
+    judgeModelSeen: 'gpt-6-luna',
+    promptHashSeen: 'sha256:native',
+  }
+
+  it('hands over within every limit, under the same limits as any judge', () => {
+    expect(handedToLoopTrace(answer, 0.2, native)).toBe(true)
+  })
+
+  it('keeps the factory judge for a request not answered, another evaluator, or any limit passed', () => {
+    expect(handedToLoopTrace(undefined, 0.2, native)).toBe(false)
+    expect(handedToLoopTrace({ ...answer, outcome: 'unreached' }, 0.2, native)).toBe(false)
+    expect(handedToLoopTrace({ ...answer, outcome: 'refused' }, 0.2, native)).toBe(false)
+    expect(handedToLoopTrace(answer, 0.2, 'efficiency_0a1b2c3d')).toBe(false)
+    expect(handedToLoopTrace({ ...answer, n: MIN_PAIRS - 1 }, 0.2, native)).toBe(false)
+    expect(handedToLoopTrace({ ...answer, kappa: KAPPA_MIN - 0.01 }, 0.2, native)).toBe(false)
+    expect(
+      handedToLoopTrace({ ...answer, abstentionRate: ABSTENTION_MAX + 0.01 }, 0.2, native),
+    ).toBe(false)
+    expect(handedToLoopTrace({ ...answer, falsePassRate: 0.15 }, 0.1, native)).toBe(false)
+  })
+
+  const efficiency = scorerOf('efficiency')!
+  const evaluation = {
+    traceId: 't',
+    spanId: 's',
+    label: 'severely_wasteful',
+    score: 0,
+    explanation: 'looped on the same test',
+    judgeModel: 'gpt-6-luna',
+    promptHash: 'sha256:native',
+    costUsd: 0.002,
+    evaluatedAt: '2026-12-28T11:00:00.000Z',
+  }
+  const pass = { runId: 7, taskId: 3, role: 'merger' as const }
+
+  it("keeps a failure as a verdict with its pass, label, LoopTrace's model and prompt hash", () => {
+    expect(nativeVerdictOf(efficiency, evaluation, pass, native)).toEqual({
+      runId: 7,
+      taskId: 3,
+      scorer: 'efficiency',
+      role: 'merger',
+      outcome: 'judged',
+      label: 'severely_wasteful',
+      score: 0,
+      judged: true,
+      failed: true,
+      reason: 'looped on the same test',
+      cause: null,
+      judgeModel: 'gpt-6-luna',
+      fingerprint: 'sha256:native',
+      passProbability: null,
+      confidence: null,
+      costUsd: 0.002,
+    })
+    expect(
+      nativeVerdictOf(efficiency, { ...evaluation, explanation: null }, pass, native)?.reason,
+    ).toContain(native)
+  })
+
+  it('keeps nothing for a passing or unknown label, a trace of no pass, or a role the scorer does not judge', () => {
+    expect(nativeVerdictOf(efficiency, { ...evaluation, label: 'efficient' }, pass, native)).toBe(
+      undefined,
+    )
+    expect(nativeVerdictOf(efficiency, { ...evaluation, label: 'odd' }, pass, native)).toBe(
+      undefined,
+    )
+    expect(nativeVerdictOf(efficiency, { ...evaluation, label: null }, pass, native)).toBe(
+      undefined,
+    )
+    expect(nativeVerdictOf(efficiency, evaluation, undefined, native)).toBeUndefined()
+    expect(
+      nativeVerdictOf(efficiency, evaluation, { ...pass, role: 'reviewer' }, native),
+    ).toBeUndefined()
   })
 })
