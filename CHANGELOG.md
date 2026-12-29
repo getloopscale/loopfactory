@@ -179,6 +179,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- An evaluation of held agent configuration that could not run now says why in the handover and logs `evaluation_unavailable` with the cause, instead of the same message for a wrong integration build, a changed draft and missing credentials (#1805)
 - A release check round deploys staging again from a production that still has the retired `*_STAGING_TOKEN` variables beside their machine keys. Staging's commands inherited the old token without its key and its build refused it, so every round since v0.46.4 ended blocked (#1802)
 - An evaluation case is no longer made from a task whose earlier run already reached the checks: its last run starts from the commits that run pushed, so the case's base already held the fix and a candidate that rightly changed nothing failed. The five cases of `evals/cases.json` built that way (#1651, #1566, #1552, #1659, #1625) and their baseline results are removed (#1795)
 - A backfill of the Self-improvement page no longer waits for another scorer's backfill to end: each open backfill gets an even share of the verdicts of a pass, where the oldest used to take them all for hours (#1789)
