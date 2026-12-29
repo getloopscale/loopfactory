@@ -15,6 +15,7 @@ import { instructionsFingerprint } from '../scoring/judge'
 import { SCORERS, scorerOf } from '../scoring/scorers'
 
 import {
+  EVALUATIONS_PAGES,
   EVALUATOR_NAME,
   isNativeEvaluatorName,
   JUDGE_KEY_ENV_VARIABLE,
@@ -302,5 +303,81 @@ describe('the run of a native evaluator (#1754)', () => {
     expect(retryAfterMs('Tue, 29 Dec 2026 14:05:00 GMT', now)).toBe(300_000)
     expect(retryAfterMs(null, now)).toBe(DEFAULT_RETRY_AFTER_MS)
     expect(retryAfterMs('soon', now)).toBe(DEFAULT_RETRY_AFTER_MS)
+  })
+})
+
+describe('the evaluations of a native evaluator (#1745)', () => {
+  const env = {
+    FACTORY_TRACE_BASE_URL: 'http://127.0.0.1:1/v1/lens',
+    FACTORY_TRACE_TOKEN: 'loopscale_live_test',
+  }
+  const evaluation = (traceId: string) => ({
+    traceId,
+    spanId: 's',
+    label: 'severely_wasteful',
+    score: 0,
+    explanation: 'looped',
+    judgeModel: 'gpt-6-luna',
+    promptHash: 'sha256:native',
+    costUsd: 0.002,
+    evaluatedAt: '2026-12-28T11:00:00.000Z',
+  })
+  const ask = {
+    from: new Date('2026-12-21T12:00:00Z'),
+    to: new Date('2026-12-28T12:00:00Z'),
+    label: 'severely_wasteful',
+  }
+
+  it('asks for one label over the period with the console key, and follows every page', async () => {
+    const urls: URL[] = []
+    const auth: unknown[] = []
+    const send = (async (url: string, init: RequestInit) => {
+      urls.push(new URL(url))
+      auth.push((init.headers as Record<string, string>).authorization)
+      expect(init.method).toBe('GET')
+      const second = urls.length === 1
+      return new Response(
+        JSON.stringify({
+          evaluations: [evaluation(`t${urls.length}`)],
+          nextCursor: second ? 'next' : null,
+        }),
+      )
+    }) as typeof fetch
+    const read = await loopTraceJudges(env, send)!.evaluations('ev-1', ask)
+    expect(read.map((e) => e.traceId)).toEqual(['t1', 't2'])
+    expect(urls[0]!.pathname).toBe('/v1/lens/evaluators/ev-1/evaluations')
+    expect(Object.fromEntries(urls[0]!.searchParams)).toEqual({
+      from: ask.from.toISOString(),
+      to: ask.to.toISOString(),
+      label: 'severely_wasteful',
+      limit: '500',
+    })
+    expect(urls[1]!.searchParams.get('cursor')).toBe('next')
+    expect(auth).toEqual(['Bearer loopscale_live_test', 'Bearer loopscale_live_test'])
+  })
+
+  it('stops after a fixed number of pages', async () => {
+    let calls = 0
+    const send = (async () => {
+      calls++
+      return new Response(JSON.stringify({ evaluations: [], nextCursor: 'more' }))
+    }) as typeof fetch
+    await loopTraceJudges(env, send)!.evaluations('ev-1', ask)
+    expect(calls).toBe(EVALUATIONS_PAGES)
+  })
+
+  it('is unreached on a refusal or an answer in another shape', async () => {
+    const refused = (async () =>
+      new Response('{"code":"NOT_FOUND"}', { status: 404 })) as unknown as typeof fetch
+    await expect(loopTraceJudges(env, refused)!.evaluations('ev-1', ask)).rejects.toThrow(
+      LoopTraceUnreached,
+    )
+    await expect(loopTraceJudges(env, refused)!.evaluations('ev-1', ask)).rejects.toThrow(
+      /404 NOT_FOUND/,
+    )
+    const odd = (async () => new Response('{"items":[]}')) as unknown as typeof fetch
+    await expect(loopTraceJudges(env, odd)!.evaluations('ev-1', ask)).rejects.toThrow(
+      LoopTraceUnreached,
+    )
   })
 })

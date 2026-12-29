@@ -188,6 +188,29 @@ export const TRACE_ROUTES = {
   },
   /** A run LoopTrace answered with a job for (#1754); the document gives the job no schema, so nothing is checked. */
   evaluatorRunJob: { method: 'GET', path: '/evaluator-run-jobs/{id}' },
+  /**
+   * The verdicts an evaluator wrote over a period (loop-trace #105), read for a native evaluator whose calibration
+   * passes (#1745). Called with `?from=&to=&label=&limit=` and `cursor` for the next page.
+   */
+  evaluations: {
+    method: 'GET',
+    path: '/evaluators/{id}/evaluations',
+    reads: {
+      component: 'EvaluationsListResponse',
+      at: ['evaluations'],
+      fields: [
+        'traceId',
+        'spanId',
+        'label',
+        'score',
+        'explanation',
+        'judgeModel',
+        'promptHash',
+        'costUsd',
+        'evaluatedAt',
+      ],
+    },
+  },
   /** Creates the monitor of a configuration watch, with its webhook (#1669). */
   createMonitor: {
     method: 'POST',

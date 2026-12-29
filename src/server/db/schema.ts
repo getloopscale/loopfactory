@@ -2215,6 +2215,41 @@ export const configurationRevision = pgTable(
 )
 
 /**
+ * One change to a repository's overlay (#1729): who proposed it, what it changes, why, the tasks and findings that led
+ * to it, its mode and its state. A change that may never be adjusted (a check, a fix, a gate, a review, egress) is kept
+ * as `refused` with its reason; applying one writes the overlay revision in the same transaction as `applied`.
+ */
+export const overlayAdjustment = pgTable(
+  'overlay_adjustment',
+  {
+    id: serial('id').primaryKey(),
+    repositoryId: integer('repository_id')
+      .notNull()
+      .references(() => repository.id, { onDelete: 'cascade' }),
+    proposedBy: jsonb('proposed_by')
+      .$type<import('../../shared/overlay').AdjustmentProposer>()
+      .notNull(),
+    change: jsonb('change').$type<import('../../shared/overlay').OverlayChange>().notNull(),
+    reason: text('reason').notNull(),
+    evidence: jsonb('evidence')
+      .$type<import('../../shared/overlay').AdjustmentEvidence>()
+      .notNull(),
+    mode: text('mode', { enum: ['trial', 'auto'] }).notNull(),
+    state: text('state', { enum: ['proposed', 'applied', 'kept', 'undone', 'refused'] }).notNull(),
+    /** Why a refused adjustment was refused: the rule, and the sentence that names what it touched. */
+    refusal: text('refusal', { enum: ['check', 'fix', 'gate', 'review', 'egress'] }),
+    refusalDetail: text('refusal_detail'),
+    /** The overlay revision applying it wrote. */
+    revisionId: integer('revision_id').references(() => configurationRevision.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('overlay_adjustment_repository').on(t.repositoryId, t.id)],
+)
+
+/**
  * An outcome of a task sent to Looptrace on one of its passes (#1663): the row is the claim that sends it once per
  * pass and outcome, whatever number of sweeps see it. Written only when the trace endpoint is set.
  */

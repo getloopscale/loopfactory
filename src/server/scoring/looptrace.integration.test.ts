@@ -128,6 +128,10 @@ let evaluator: (name: string) => ReturnType<typeof evaluatorRecord>
 let runAnswer: (
   traceIds: string[],
 ) => Record<string, unknown> | { status: number; headers?: Record<string, string> }
+/** What the stub answers the evaluations of an evaluator with, by label, or a status code for a refusal (#1745). */
+let evaluations: (name: string, label: string) => Record<string, unknown>[] | number
+/** The query of every evaluations request the stub saw. */
+let evaluationAsks: { name: string; query: Record<string, string> }[]
 
 const read = (req: IncomingMessage) =>
   new Promise<string>((ok) => {
@@ -155,6 +159,8 @@ beforeEach(async () => {
     truncated: false,
     errors: [],
   })
+  evaluations = () => []
+  evaluationAsks = []
   evaluator = (name) =>
     name.includes('_native_')
       ? evaluatorRecord(name, { kind: 'decisions', enabled: true, autoEnabled: true })
@@ -185,6 +191,19 @@ beforeEach(async () => {
           return
         }
         res.end(JSON.stringify(answer))
+        return
+      }
+      const listed = /^\/v1\/lens\/evaluators\/ev-([a-z0-9_-]+)\/evaluations$/.exec(path)
+      if (req.method === 'GET' && listed) {
+        const query = Object.fromEntries(new URL(req.url!, 'http://stub').searchParams)
+        evaluationAsks.push({ name: listed[1]!, query })
+        const answer = evaluations(listed[1]!, query.label ?? '')
+        if (typeof answer === 'number') {
+          res.statusCode = answer
+          res.end('{"code":"UNAVAILABLE","message":"off"}')
+          return
+        }
+        res.end(JSON.stringify({ evaluations: answer, nextCursor: null }))
         return
       }
       const calibrate = /^\/v1\/lens\/evaluators\/ev-([a-z0-9_-]+)\/calibrations$/.exec(path)
@@ -1090,6 +1109,171 @@ describe('a new native evaluator runs once over the passes that already have a t
   })
 })
 
+describe("a native judge LoopTrace calibrated judges its scorer's passes instead of the factory (#1745)", () => {
+  const judge = {
+    judgeModel: DECISIONS_JUDGE_MODEL,
+    fingerprint: instructionsFingerprint('efficiency', DECISIONS_JUDGE_MODEL),
+  }
+  const NATIVE = nativeEvaluatorName('efficiency', judge)
+  let calls: ScorerKey[]
+  const onDecisions = (fake: Fake) =>
+    fake.deps({
+      modelOf: (scorer) =>
+        scorer === 'efficiency' || scorer === 'task_compliance'
+          ? DECISIONS_JUDGE_MODEL
+          : 'judge-model',
+      rate: (scorer) => (scorer === 'efficiency' ? 100 : 0),
+      judge: (scorer) => async () => {
+        calls.push(scorer)
+        return { response: '{"label":"efficient","reason":"fine"}', cost: 0.01 }
+      },
+    })
+  /** The native evaluator's last calibration, as a pass of the cron stored it, within the hour. */
+  const nativeCalibration = (over: Partial<typeof scorerLooptraceCalibration.$inferInsert> = {}) =>
+    getDb()
+      .insert(scorerLooptraceCalibration)
+      .values({
+        scorer: 'efficiency',
+        ...judge,
+        evaluatorName: NATIVE,
+        evaluatorId: `ev-${NATIVE}`,
+        fromAt: new Date(NOW.getTime() - 30 * 24 * HOUR),
+        toAt: NOW,
+        createdAt: new Date(NOW.getTime() - 10 * 60_000),
+        outcome: 'answered',
+        reason: '',
+        looptraceId: 'cal-native',
+        judgeModelSeen: 'gpt-6-luna',
+        promptHashSeen: 'sha256:native',
+        n: 40,
+        abstained: 1,
+        agreement: 0.9,
+        kappa: 0.8,
+        kappaStandardError: 0.09,
+        falsePassRate: 0.11,
+        abstentionRate: 1 / 41,
+        truncated: false,
+        ...over,
+      })
+  /** Merger passes LoopTrace's own judge failed, enough to be due, each with its evaluation. */
+  async function nativeFailures() {
+    const taskId = await aTask(4_242)
+    const runIds: number[] = []
+    for (let i = 0; i < FAILURES_DUE; i++) runIds.push(await aPass(taskId, 'merger'))
+    const failed = runIds.map((runId, i) => ({
+      traceId: traceIdOf(runId),
+      spanId: 'root',
+      label: 'severely_wasteful',
+      score: 0,
+      explanation: `looped natively ${i}`,
+      judgeModel: 'gpt-6-luna',
+      promptHash: 'sha256:native',
+      costUsd: 0.002,
+      evaluatedAt: new Date(NOW.getTime() - 30 * 60_000).toISOString(),
+    }))
+    // A trace that is none of the factory's passes is read and left.
+    const stranger = { ...failed[0]!, traceId: 'f'.repeat(32) }
+    evaluations = (name, label) =>
+      name === NATIVE && label === 'severely_wasteful' ? [...failed, stranger] : []
+    return runIds
+  }
+  const exported = () =>
+    queued.filter((job) => job.name === 'export-trace' && job.input.verdict !== undefined)
+
+  beforeEach(() => {
+    calls = []
+  })
+
+  it('makes no judge call for a scorer whose native evaluator passes, and files its fail evaluations as a proposal', async () => {
+    await nativeCalibration()
+    const runIds = await nativeFailures()
+    const fake = new Fake()
+    await scorePasses(onDecisions(fake), 'auto')
+    expect(calls).toEqual([])
+    const asked = evaluationAsks.filter((a) => a.name === NATIVE)
+    expect(asked.map((a) => a.query.label).sort()).toEqual([
+      'severely_wasteful',
+      'significant_waste',
+    ])
+    expect(asked[0]!.query).toMatchObject({
+      from: new Date(NOW.getTime() - 7 * 24 * HOUR).toISOString(),
+      to: NOW.toISOString(),
+    })
+    const verdicts = await getDb().select().from(scorerVerdict).orderBy(scorerVerdict.id)
+    expect(verdicts.map((v) => v.runId)).toEqual(runIds)
+    expect(verdicts[0]).toMatchObject({
+      scorer: 'efficiency',
+      role: 'merger',
+      outcome: 'judged',
+      label: 'severely_wasteful',
+      failed: true,
+      judged: true,
+      reason: 'looped natively 0',
+      judgeModel: 'gpt-6-luna',
+      fingerprint: 'sha256:native',
+      costUsd: 0.002,
+    })
+    // LoopTrace's own verdicts are not sent back to it under the factory's evaluator.
+    expect(exported()).toEqual([])
+    expect(fake.opened).toHaveLength(1)
+    const [proposal] = await proposals()
+    expect(proposal).toMatchObject({
+      scorer: 'efficiency',
+      role: 'merger',
+      mode: 'auto',
+      issueNumber: 71,
+    })
+    const covered = await getDb().select().from(scorerVerdict)
+    expect(covered.every((v) => v.proposalId === proposal!.id)).toBe(true)
+
+    // The next pass reads the same evaluations and records none twice.
+    fake.at = new Date(NOW.getTime() + 10 * 60_000)
+    await scorePasses(onDecisions(fake), 'auto')
+    expect(await getDb().select().from(scorerVerdict)).toHaveLength(FAILURES_DUE)
+    expect(calls).toEqual([])
+  })
+
+  it('keeps the factory judge, and reads nothing, for a native evaluator that does not pass', async () => {
+    await nativeCalibration({ falsePassRate: 0.5 })
+    await nativeFailures()
+    const fake = new Fake()
+    await scorePasses(onDecisions(fake), 'auto')
+    expect(evaluationAsks).toEqual([])
+    expect(calls.length).toBeGreaterThan(0)
+    expect(calls.every((scorer) => scorer === 'efficiency')).toBe(true)
+    const verdicts = await getDb().select().from(scorerVerdict)
+    expect(verdicts.every((v) => v.judgeModel === DECISIONS_JUDGE_MODEL)).toBe(true)
+  })
+
+  it('keeps the factory judge, and reads nothing, when LoopTrace did not answer its last request', async () => {
+    await nativeCalibration()
+    await nativeCalibration({ outcome: 'unreached', reason: 'LoopTrace answered 503' })
+    await nativeFailures()
+    const fake = new Fake()
+    await scorePasses(onDecisions(fake), 'auto')
+    expect(evaluationAsks).toEqual([])
+    expect(calls.length).toBeGreaterThan(0)
+  })
+
+  it('judges in the factory and records why when LoopTrace answers the evaluations with an error', async () => {
+    await nativeCalibration()
+    await nativeFailures()
+    evaluations = () => 503
+    const fake = new Fake()
+    await scorePasses(onDecisions(fake), 'auto')
+    expect(calls.length).toBeGreaterThan(0)
+    const verdicts = await getDb().select().from(scorerVerdict)
+    expect(verdicts.length).toBeGreaterThan(0)
+    expect(verdicts.every((v) => v.judgeModel === DECISIONS_JUDGE_MODEL)).toBe(true)
+    const unread = (await rows()).filter(
+      (r) => r.evaluatorName === NATIVE && r.outcome === 'unreached',
+    )
+    expect(unread).toHaveLength(1)
+    expect(unread[0]!.reason).toContain('503')
+    expect(fake.opened).toEqual([])
+  })
+})
+
 describe('the stub answers what LoopTrace documents', () => {
   it('a calibration and an evaluator carry every field of their components', () => {
     const fields = (name: string) =>
@@ -1099,5 +1283,24 @@ describe('the stub answers what LoopTrace documents', () => {
     const created: EvaluatorAnswer = evaluatorRecord('efficiency') as EvaluatorAnswer
     expect(answer.id).toBe('cal-1')
     expect(created.kind).toBe('rule')
+  })
+
+  it('an evaluation carries every field of its component (#1745)', () => {
+    const schema = document.components.schemas.EvaluationsListResponse as unknown as {
+      properties: { evaluations: { items: { properties: Record<string, unknown> } } }
+    }
+    expect(Object.keys(schema.properties.evaluations.items.properties).sort()).toEqual(
+      [
+        'traceId',
+        'spanId',
+        'label',
+        'score',
+        'explanation',
+        'judgeModel',
+        'promptHash',
+        'costUsd',
+        'evaluatedAt',
+      ].sort(),
+    )
   })
 })
