@@ -98,7 +98,7 @@ const SOURCE_EXTENSIONS = [
  */
 const PREPARE = String.raw`
 const { execFileSync } = require('node:child_process')
-const { basename, extname } = require('node:path')
+const { basename, extname, posix } = require('node:path')
 const [url, base, merge, delivered, integration] = process.argv.slice(2)
 const extensions = new Set(${JSON.stringify(SOURCE_EXTENSIONS)})
 const testFile = ${TEST_FILE}
@@ -152,21 +152,47 @@ function regular(mode) {
   return mode === '100644' || mode === '100755'
 }
 
-// Names the trusted manifests and configs mention: setup files, reporters, script files.
-const mentioned = new Set()
+// Files that decide how Vitest runs, whoever delivers them (#1755).
+function runsVitest(name) {
+  return name === 'package.json' || name === 'pnpm-workspace.yaml' || /^vite(st)?\.(config|workspace)(\.|$)/.test(name)
+}
+// The value after a key, up to the comma or brace that closes it.
+function valueAt(text, start) {
+  let depth = 0
+  let end = start
+  for (; end < text.length; end++) {
+    const c = text[end]
+    if ('[{('.includes(c)) depth++
+    else if (']})'.includes(c)) {
+      if (!depth) break
+      if (!--depth) { end++; break }
+    } else if ((c === ',' || c === '\n') && !depth) break
+  }
+  return text.slice(start, end)
+}
+// Paths the trusted Vitest configs and manifests name as setupFiles, globalSetup or a reporter.
+const named = new Set()
+function nameFile(dir, value) {
+  if (!value.includes('/') && !/\.[cm]?[jt]sx?$/.test(value)) return
+  const path = posix.normalize(posix.join(dir, value))
+  if (!path.startsWith('../')) named.add(path)
+}
 for (const entry of entries('-r', merge)) {
   const path = utf8.decode(entry.name)
   const name = basename(path)
   if (name !== 'package.json' && !/config/i.test(name)) continue
   if (!regular(entry.mode)) refuse(path)
   const text = git('cat-file', 'blob', entry.id).toString()
-  for (const word of text.split(/[\s"'\x60=,:;()[\]{}<>|&]+/)) {
-    const named = word.split('/').pop()
-    if (named) mentioned.add(named)
-  }
   for (const file of overlay) {
     if (text.includes(basename(file))) refuse(file)
   }
+  if (!runsVitest(name)) continue
+  const dir = posix.dirname(path)
+  for (const key of text.matchAll(/\b(?:setupFiles|globalSetup|reporters?)\b['"]?\s*:/g))
+    for (const literal of valueAt(text, key.index + key[0].length).matchAll(/(['"\x60])([^'"\x60]+)\1/g))
+      nameFile(dir, literal[2])
+  for (const option of text.matchAll(/--(?:setupFiles|globalSetup|reporter)[= ]+([^\s"'\x60]+)/g))
+    nameFile(dir, option[1])
 }
 
 // Resolve one component at a time without pathspecs. Never descend into a directory
@@ -194,11 +220,10 @@ const heads = git('bundle', 'unbundle', '../../delivery.bundle').toString().spli
 if (!heads.some(line => line.startsWith(delivered + ' ')) ||
     git('cat-file', '-t', delivered).toString().trim() !== 'commit') throw Error('Missing delivered commit')
 // Delivered files outside the overlay never reach the checkout. A delivery that tries to change how
-// Vitest runs is still named and left unverified (#1755). A lossy name can only match more often.
+// Vitest runs is still named and left unverified (#1755). Every other delivered file goes through.
 for (const raw of records('diff', '--name-only', '-z', '--no-renames', base, delivered, '--')) {
   const path = raw.toString('utf8')
-  const name = basename(path)
-  if (name === 'package.json' || /config|setup|reporter|^\.(npmrc|yarnrc|pnpmfile)/i.test(name) || mentioned.has(name)) {
+  if (runsVitest(basename(path)) || named.has(path) || named.has(path.replace(/\.[^./]+$/, ''))) {
     console.log(JSON.stringify({ reason: 'The delivery changes how Vitest runs: ' + path }))
     process.exit(0)
   }

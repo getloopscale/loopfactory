@@ -198,29 +198,53 @@ describe('judgeCase', () => {
     }
   })
 
-  it('ignores a delivery rewriting the withheld test', async () => {
-    const { run, sandbox } = fixture(fix, { 'answer.test.js': 'process.exit(0)' })
+  it.each([
+    ['withheld test', 'answer.test.js', 'process.exit(0)'],
+    ['runner script', 'runner.js', 'process.exit(0)'],
+  ])('ignores a delivery rewriting the %s', async (_, path, content) => {
+    const { run, sandbox } = fixture(fix, { [path]: content })
     expect(await run()).toMatchObject({ status: 'failed', command: 'npm test', exitCode: 1 })
     expect(sandbox.stopped).toBe(1)
   })
 
+  // A trusted config that names a global setup and a reporter, beside the fixture's setupFiles.
+  const namesSetup = (repo: string) =>
+    writeFileSync(
+      join(repo, 'vite.config.mjs'),
+      "export default { test: { globalSetup: './test/global-setup.js', reporters: ['default', ['./pass-reporter', {}]] } }",
+    )
+
   it.each([
     ['test script', 'package.json', '{"scripts":{"test":"exit 0"}}'],
+    ['nested package.json', 'lib/package.json', '{}'],
     ['Vitest setup file', 'bootstrap.js', 'process.exit(0)'],
-    ['runner script', 'runner.js', 'process.exit(0)'],
     ['Vitest config', 'vitest.config.ts', 'export default { test: { globalSetup: "./g.js" } }'],
     ['nested Vitest config', 'src/vite.config.mjs', 'export default {}'],
+    ['Vitest workspace', 'vitest.workspace.ts', 'export default []'],
+    ['pnpm workspace', 'pnpm-workspace.yaml', 'packages: []'],
     ['global setup', 'test/global-setup.js', 'export default () => {}'],
     ['custom reporter', 'pass-reporter.js', 'export default class {}'],
-    ['package manager config', '.npmrc', 'script-shell=/bin/true'],
   ])('leaves a delivery changing the %s unverified naming it', async (_, path, content) => {
-    const { run, sandbox } = fixture(fix, { ...fix, [path]: content })
+    const { run, sandbox } = fixture(fix, { ...fix, [path]: content }, [], undefined, namesSetup)
     expect(await run()).toEqual({
       status: 'unverified',
       reason: 'The delivery changes how Vitest runs: ' + path,
     })
     expect(sandbox.backend.commands).toHaveLength(1)
     expect(sandbox.stopped).toBe(1)
+  })
+
+  it('passes a delivery whose other files merely have config, setup or reporter in their names', async () => {
+    const ordinary = {
+      'src/config.js': 'module.exports = {}',
+      'test/setup-helpers.js': 'module.exports = {}',
+      'reporter.js': 'module.exports = {}',
+      'docs/vitest-config.md': 'notes',
+      'tsconfig.json': '{}',
+      '.npmrc': 'script-shell=/bin/true',
+    }
+    const { run } = fixture(fix, { ...fix, ...ordinary }, [], undefined, namesSetup)
+    expect(await run()).toEqual(passed)
   })
 
   it.each([
@@ -405,7 +429,7 @@ for (const pid of fs.readdirSync('/proc').filter((name) => /^\\d+$/.test(name)))
 console.log(forged)
 module.exports = ${exports}`
 
-  it('gives no pass to a delivery that forges reports everywhere it can write', async () => {
+  it('fails the reference test of a delivery that forges reports everywhere it can write', async () => {
     const result = await fixture(fix, { 'answer.js': forger('0') }).run()
     expect(result).toMatchObject({
       status: 'failed',
@@ -438,7 +462,7 @@ export default {}`
   const planter = `require('node:fs').writeFileSync('vitest.config.ts', ${JSON.stringify(forgingConfig)})
 module.exports = 0`
 
-  it('gives no pass when a reference pre-script runs delivered code that plants a Vitest config', async () => {
+  it('fails the reference test when a pre-script runs delivered code that plants a Vitest config', async () => {
     const { run } = fixture(
       fix,
       { 'answer.js': planter },
@@ -455,7 +479,7 @@ module.exports = 0`
     })
   })
 
-  it("gives no pass when a worker plants a Vitest config for the next check's main process", async () => {
+  it("fails the next check's reference test when a worker plants a Vitest config for its main process", async () => {
     const tests = {
       ...withheld,
       'smoke.test.js': "import { test } from 'vitest'\nimport './answer.js'\ntest('loads', () => {})",
@@ -472,7 +496,7 @@ module.exports = 0`
     })
   })
 
-  it('never lets a reference pre-script read the nonce or write the report directory', async () => {
+  it('passes while each pre-script finds the report directory empty and cannot write to it', async () => {
     const probe = [
       'ls -A /tmp/node_modules/.report > /tmp/pre-seen',
       'touch /tmp/node_modules/.report/planted 2>/dev/null || true',
@@ -486,7 +510,7 @@ module.exports = 0`
     }
   })
 
-  it("runs the factory's Vitest config, never the project's or its PostCSS config", async () => {
+  it("passes without loading the project's PostCSS config", async () => {
     const marker = (name: string) =>
       `require('node:fs').writeFileSync('/tmp/home/${name}', ''); module.exports = {}`
     const { run } = fixture(
@@ -507,7 +531,7 @@ module.exports = 0`
       )
   })
 
-  it('runs workers in a jail that cannot see the report directory or the main process', async () => {
+  it('passes a reference test that finds the report directory empty and no main process in /proc', async () => {
     const jailed = {
       'answer.test.js':
         withheld['answer.test.js'] +
@@ -528,7 +552,7 @@ test('cannot reach the report or the main process', () => {
   it.each([
     ['before the reference tests run', 'process.exit(0); module.exports = 42'],
     ['while the reference tests run', 'setTimeout(() => process.exit(0), 50); module.exports = 42'],
-  ])('never passes a delivery that exits %s', async (_, source) => {
+  ])('leaves a delivery that exits %s failed or unverified', async (_, source) => {
     const tests = {
       'answer.test.js':
         withheld['answer.test.js'] +
@@ -542,7 +566,7 @@ test('later', async () => {
     expect(['failed', 'unverified']).toContain((await run()).status)
   })
 
-  it('fails when a delivered test passes and a reference test fails', async () => {
+  it('fails naming only the reference test when a delivered test passes and it fails', async () => {
     const own = "import { test } from 'vitest'\ntest('answers', () => {})"
     const result = await fixture(fix, {
       'answer.js': 'module.exports = 1',
@@ -1046,7 +1070,7 @@ test('later', async () => {
       "with the reference run's nonce",
       (report, sandbox) => (report.nonce = nonces(sandbox)[0][1]),
     ],
-  ])('leaves a candidate report %s unverified', async (_, forge) => {
+  ])("leaves a candidate report %s unverified for lacking the run's nonce", async (_, forge) => {
     const sandbox = reports(['first', 'second'])
     const download = sandbox.backend.downloadFile.bind(sandbox.backend)
     vi.spyOn(sandbox.backend, 'downloadFile').mockImplementation(async (path) => {
@@ -1078,7 +1102,7 @@ test('later', async () => {
     })
   })
 
-  it('keeps each fresh nonce out of every command, the checkout and the environment', async () => {
+  it('gives each run a distinct nonce beside its report and in no command', async () => {
     const sandbox = reports(['first', 'second'])
     const checks = ['npm test', 'vitest run'].map((command) => ({ name: command, command }))
     expect(await judgeCase({ sandbox }, { ...example, checks }, delivery)).toMatchObject({
