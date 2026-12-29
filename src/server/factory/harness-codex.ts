@@ -31,7 +31,7 @@ import {
   executeAgent,
   pinnedCli,
   PROMPT_FILE,
-  SUMMARY_MAX,
+  answerFields,
   sum,
   tokenCounts,
   type CodingHarness,
@@ -583,7 +583,7 @@ export function parseCodexResult(
   return {
     ...(!ok && exitCode === TIMED_OUT ? { timedOut: true } : {}),
     ok,
-    summary: (ok ? summary : `codex failed: ${text || `exit ${exitCode}`}`).slice(0, SUMMARY_MAX),
+    ...answerFields(ok ? summary : `codex failed: ${text || `exit ${exitCode}`}`),
     ...(sessionId ? { sessionId } : {}),
     ...usageFields(usage),
     ...refusalFields(refusal, failure ?? text),

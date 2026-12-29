@@ -136,6 +136,7 @@ import {
 import { restoreSession, saveSession, SESSION_ROLES, type SessionRole } from './agent-session'
 import type { ScriptChange } from './guards'
 import {
+  answerOf,
   buildPrompt,
   OWNER_CHANGE_RULE,
   type Clarification,
@@ -1849,7 +1850,7 @@ export class Run {
       const session = first.sessionId ?? (apart ? undefined : this.sessionId)
       if (!apart) this.sessionId = session
       plan =
-        parseNewChangePlan(first.summary) ?? (await this.planAgain(planner, session, timeoutMs))
+        parseNewChangePlan(answerOf(first)) ?? (await this.planAgain(planner, session, timeoutMs))
     } catch (error) {
       // The factory chose that planner, so its quota is no reason to stop the task: the builder plans (#1584).
       if (!(error instanceof QuotaStop) || !apart || !this.automaticPlanner) throw error
@@ -1889,7 +1890,7 @@ export class Run {
       }),
     )
     if (planner.name === this.builder.name) this.sessionId = again.sessionId ?? this.sessionId
-    const plan = again.ok ? parseNewChangePlan(again.summary) : undefined
+    const plan = again.ok ? parseNewChangePlan(answerOf(again)) : undefined
     if (!plan)
       throw new StageFailure(`the agent wrote no plan: ${oneLine(again.summary).slice(0, 700)}`)
     return plan
