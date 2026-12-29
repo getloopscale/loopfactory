@@ -17,6 +17,7 @@ vi.mock('../factory/await-ci', async (original) => ({
 import {
   ActionRefused,
   AutoMergeNotStopped,
+  cancelTask,
   conflictNote,
   requestChanges,
   rerunChecksOf,
@@ -340,6 +341,132 @@ describe('retry', () => {
     const { deps, seen } = setup({ claimed: true, deleteFails: true })
     await expect(retry(deps, 7)).rejects.toThrow('GitHub refused')
     expect(seen).toEqual(['claim', 'delete factory/42'])
+  })
+})
+
+describe("the owner's cancel of a task that will not be done (#1732)", () => {
+  const chain = (rows: () => unknown[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, key) =>
+        key === 'then'
+          ? (resolve: (v: unknown) => void, reject: (e: unknown) => void) =>
+              Promise.resolve().then(rows).then(resolve, reject)
+          : () => chain(rows),
+    })
+
+  const setup = (stage: string, opts: { claimed?: boolean } = {}) => {
+    const seen: string[] = []
+    const row = {
+      id: 2813,
+      stage,
+      repository: 'getloopscale/factory-bench2-loop',
+      issueNumber: 4,
+      headSha: 'abc123',
+      mergedSha: null,
+      resolvedSha: null,
+      pullRequestUrl: 'https://github.com/getloopscale/factory-bench2-loop/pull/9',
+    }
+    const api = new FakeGithub()
+    const repo = api.repo('getloopscale/factory-bench2-loop').prepare()
+    const pull = repo.pullRequest({
+      number: 9,
+      headRef: 'factory/4',
+      baseRef: 'workspace',
+      draft: true,
+    })
+    api.before('closePullRequest', () => void seen.push('close pull request'))
+    const inserted: unknown[] = []
+    const updated: unknown[] = []
+    const tx = {
+      update: () => ({
+        set: (values: unknown) => {
+          seen.push('claim')
+          updated.push(values)
+          return chain(() => (opts.claimed === false ? [] : [{ id: 2813 }]))
+        },
+      }),
+      insert: () => ({
+        values: (values: unknown) => {
+          inserted.push(values)
+          return chain(() => [])
+        },
+      }),
+      execute: async () => {
+        seen.push('delete queued jobs')
+        return { rowCount: 0 }
+      },
+    }
+    const deps = {
+      db: { select: () => chain(() => [row]) },
+      github: { installationToken: async () => ({ token: 't' }) },
+      api,
+      inTransaction: async (work: (tx: never) => Promise<unknown>) => work(tx as never),
+    } as unknown as ActionDeps
+    return { deps, seen, pull, api, inserted, updated }
+  }
+
+  it('ends a handed-over task cancelled, naming the owner and the reason, and closes its draft pull request', async () => {
+    const { deps, seen, pull, inserted, updated } = setup('handoff')
+
+    await expect(cancelTask(deps, 2813, '  Not worth doing.  ')).resolves.toEqual({
+      taskId: 2813,
+      closedPullRequest: 9,
+    })
+
+    expect(updated).toEqual([{ stage: 'cancelled' }])
+    expect(inserted).toEqual([
+      {
+        taskId: 2813,
+        stage: 'cancelled',
+        detail: { reason: 'Not worth doing.', by: 'owner' },
+      },
+    ])
+    expect(seen).toEqual(['claim', 'delete queued jobs', 'close pull request'])
+    expect(pull.state).toBe('closed')
+  })
+
+  it('cancels a failed task too', async () => {
+    const { deps, pull } = setup('failed')
+    await cancelTask(deps, 2813, 'Done by hand elsewhere, not by the factory.')
+    expect(pull.state).toBe('closed')
+  })
+
+  it.each(['merge', 'pr'])(
+    'refuses a task in %s with the reason and changes nothing',
+    async (stage) => {
+      const { deps, seen, inserted } = setup(stage)
+      await expect(cancelTask(deps, 2813, 'Not worth doing.')).rejects.toThrow(
+        new ActionRefused(
+          'the reviewer approved this work and the factory is merging it now: wait until it is delivered',
+        ),
+      )
+      expect(seen).toEqual([])
+      expect(inserted).toEqual([])
+    },
+  )
+
+  it('asks for the reason', async () => {
+    const { deps, seen } = setup('handoff')
+    await expect(cancelTask(deps, 2813, '   ')).rejects.toThrow(
+      new ActionRefused('say why this task will not be done'),
+    )
+    expect(seen).toEqual([])
+  })
+
+  it('closes no pull request when the task moved on before its stage was claimed', async () => {
+    const { deps, seen, pull, inserted } = setup('handoff', { claimed: false })
+    await expect(cancelTask(deps, 2813, 'Not worth doing.')).rejects.toThrow(
+      new ActionRefused('this task moved on before it could be cancelled'),
+    )
+    expect(seen).toEqual(['claim'])
+    expect(inserted).toEqual([])
+    expect(pull.state).not.toBe('closed')
+  })
+
+  it('fails, so the transaction rolls back, when GitHub will not close the pull request', async () => {
+    const { deps, api } = setup('handoff')
+    api.fail('closePullRequest', githubAnswered(502, 'closing #9'))
+    await expect(cancelTask(deps, 2813, 'Not worth doing.')).rejects.toThrow(/502/)
   })
 })
 

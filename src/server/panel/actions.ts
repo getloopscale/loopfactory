@@ -32,6 +32,7 @@ import { acceptHandoffMerge, deliveredAsPullRequest } from '../factory/await-ci'
 import type { IssuesApi } from '../github/issues-api'
 import { writeMerge, type MergeDetail, type MergeJobInput } from '../factory/merge-task'
 import { heldFor } from '../factory/run'
+import { deleteQueuedJobs } from '../ingest/withdraw'
 import { itemIdentifier, squashTitle } from '../factory/run-support'
 import { heldForEvaluation, heldForReview } from '../evals/cases'
 import {
@@ -834,6 +835,41 @@ export async function resolveElsewhere(deps: ActionDeps, taskId: number, note: s
       .insert(stageEvent)
       .values({ taskId, stage: 'done', detail: { decision: 'resolve', note: text } })
     return { decisionId: made.id, sha }
+  })
+}
+
+/**
+ * Ends a handed-over or failed task as not done, on the owner's word (#1732): the stage becomes `cancelled`, the
+ * `cancelled` stage event names the owner and why, the task's queued jobs go, and its pull request that was never
+ * merged (the draft a handoff left) is closed. The pull request is closed after the stage is claimed and inside the
+ * same transaction, so a GitHub refusal leaves the task where it was. The branch stays: the factory label starts the
+ * task over from it.
+ */
+export async function cancelTask(deps: ActionDeps, taskId: number, note: string) {
+  const reason = note.trim()
+  if (reason === '') throw new ActionRefused('say why this task will not be done')
+  const row = await load(deps.db, taskId)
+  mustAllow(row, 'cancel')
+  const number = row.mergedSha ? undefined : pullRequestNumber(row.pullRequestUrl)
+  return deps.inTransaction(async (tx) => {
+    const moved = await tx
+      .update(task)
+      .set({ stage: 'cancelled' })
+      .where(and(eq(task.id, taskId), inArray(task.stage, stagesWhere('cancel', row))))
+      .returning({ id: task.id })
+    if (moved.length === 0)
+      throw new ActionRefused('this task moved on before it could be cancelled')
+    await tx.insert(stageEvent).values({
+      taskId,
+      stage: 'cancelled',
+      detail: { reason: reason.slice(0, NOTE_MAX), by: 'owner' },
+    })
+    await deleteQueuedJobs(tx, taskId)
+    if (number !== undefined) {
+      const { token } = await deps.github.installationToken(row.repository)
+      await deps.api.closePullRequest(row.repository, token, number)
+    }
+    return { taskId, closedPullRequest: number ?? null }
   })
 }
 

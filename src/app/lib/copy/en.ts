@@ -909,6 +909,11 @@ export const en = {
       `The factory could not deliver the issue "${title}" (#${n}) in ${repository}`,
     markResolved: 'Mark as resolved',
     resolvedMessage: 'Marked as delivered another way.',
+    cancelTask: 'Will not be done',
+    cancelPlaceholder:
+      'Why will it not be done? The task is cancelled and its draft pull request closed.',
+    confirmCancel: 'Cancel the task',
+    cancelledMessage: 'Task cancelled: it will not be done.',
   },
   transcript: {
     waitingFirst: 'Waiting for the first step of the agent…',

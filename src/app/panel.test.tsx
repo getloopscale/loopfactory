@@ -751,6 +751,33 @@ describe('task actions', () => {
     })
   })
 
+  it('cancels a handed-over task that will not be done, only with a reason (#1732)', async () => {
+    const handoff = detail({
+      task: { ...base, stage: 'handoff', column: 'attention', headSha: null },
+    })
+    const calls = serve({
+      'POST /api/panel/tasks/5/cancel': { taskId: 5, closedPullRequest: 9 },
+    })
+    render(<TaskActions detail={handoff} onDone={noop} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Will not be done' }))
+    const confirm = screen.getByRole('button', { name: 'Cancel the task' }) as HTMLButtonElement
+    expect(confirm.disabled).toBe(true)
+
+    fireEvent.change(screen.getByLabelText(/Will not be done/), {
+      target: { value: 'The owner decided against it.' },
+    })
+    fireEvent.click(confirm)
+
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0]).toMatchObject({
+      url: '/api/panel/tasks/5/cancel',
+      body: { note: 'The owner decided against it.' },
+    })
+    await waitFor(() =>
+      expect(screen.getByRole('status').textContent).toBe('Task cancelled: it will not be done.'),
+    )
+  })
+
   it('offers a retry for a failed task, asks first, and has nothing for a running one', async () => {
     const failed = detail({
       task: { ...base, stage: 'failed', column: 'attention', headSha: null },

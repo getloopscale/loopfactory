@@ -40,6 +40,7 @@ import {
   requestWaitingChanges,
   withdrawSendBack,
   resolveElsewhere,
+  cancelTask,
   retry,
   retryAutomatically,
   sendBackAutomatically,
@@ -1132,6 +1133,23 @@ describe('actions', () => {
             'only a failed or handed-over task can be resolved another way',
           ),
           ...merging,
+        })
+      })
+
+      it("the owner's cancel (#1732)", async () => {
+        const working =
+          'a task that is queued, running or waiting for an answer is cancelled by closing its issue or removing the factory label'
+        const finished = 'this task is finished: there is nothing left to cancel'
+        expect(await refusals({}, (id) => cancelTask(deps(), id, 'Not worth doing.'))).toEqual({
+          ...inEvery(
+            ['intake', 'sandbox', 'plan', 'build', 'push', 'verify', 'review', 'waiting'],
+            working,
+          ),
+          merge: merging.merge,
+          pr: merging.merge,
+          done: finished,
+          released: finished,
+          cancelled: 'this task is already cancelled',
         })
       })
 
