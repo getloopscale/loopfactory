@@ -33,35 +33,34 @@ afterAll(async () => {
 })
 
 /** The actor a session records, as `context.ts` builds it for the request. */
-const actorFor = async (via: string | undefined) =>
-  (await subjectOfSession(via ? { owner: true, via } : { owner: true }, async () => null))
-    ?.actor as string
+const actorFor = async (via: string) =>
+  (await subjectOfSession({ owner: true, via }, async () => null))?.actor as string
 
 const changes = () => getDb().select().from(panelPersonChange).orderBy(asc(panelPersonChange.id))
 
 describe('the list of people (#1192)', () => {
   it('records every addition, role change and removal with who made it and when', async () => {
-    const token = await actorFor('token')
+    const google = await actorFor('google:boss@example.com')
     const github = await actorFor('github:10')
     const added = await addPerson(
       getDb(),
       { provider: 'github', account: '4242', label: 'ana', role: 'requester' },
-      token,
+      google,
       env,
     )
     expect(await personByAccount(getDb(), 'github', '4242')).toMatchObject({ role: 'requester' })
     await changeRole(getDb(), added.id, 'pm', github)
     await changeRole(getDb(), added.id, 'pm', github)
     expect(await personById(getDb(), added.id)).toMatchObject({ role: 'pm' })
-    await removePerson(getDb(), added.id, await actorFor(undefined))
+    await removePerson(getDb(), added.id, 'key:ops')
     expect(await personById(getDb(), added.id)).toBeNull()
     expect((await listPeople(getDb())).people).toEqual([])
 
     const rows = await changes()
     expect(rows.map((r) => [r.action, r.roleBefore, r.roleAfter, r.actor])).toEqual([
-      ['add', null, 'requester', 'owner:token'],
+      ['add', null, 'requester', 'owner:google:boss@example.com'],
       ['change', 'requester', 'pm', 'owner:github:10'],
-      ['remove', 'pm', null, 'owner:legacy'],
+      ['remove', 'pm', null, 'key:ops'],
     ])
     expect(rows.every((r) => r.personId === added.id && r.at instanceof Date)).toBe(true)
   })
@@ -72,18 +71,18 @@ describe('the list of people (#1192)', () => {
       account: 'pm@example.com',
       label: 'pm@example.com',
     }
-    await addPerson(getDb(), { ...person, role: 'pm' }, 'owner:token', env)
+    await addPerson(getDb(), { ...person, role: 'pm' }, 'owner:github:10', env)
     await expect(
-      addPerson(getDb(), { ...person, role: 'requester' }, 'owner:token', env),
+      addPerson(getDb(), { ...person, role: 'requester' }, 'owner:github:10', env),
     ).rejects.toMatchObject({ code: 'exists' })
     expect(await changes()).toHaveLength(1)
   })
 
   it('refuses a change to a person who is gone', async () => {
-    await expect(changeRole(getDb(), 999_999, 'pm', 'owner:token')).rejects.toMatchObject({
+    await expect(changeRole(getDb(), 999_999, 'pm', 'owner:github:10')).rejects.toMatchObject({
       code: 'not_found',
     })
-    await expect(removePerson(getDb(), 999_999, 'owner:token')).rejects.toMatchObject({
+    await expect(removePerson(getDb(), 999_999, 'owner:github:10')).rejects.toMatchObject({
       code: 'not_found',
     })
     expect(await changes()).toHaveLength(0)

@@ -1930,3 +1930,28 @@ export type PersonView = {
   updatedAt: string
 }
 export type PeopleView = { people: PersonView[] }
+
+/**
+ * The scopes a machine key may hold (#1756): a closed list. `release_check` is what a round needs from the staging
+ * panel, `self_deploy_gate` the reads the self-deploy gate makes there, `operator` the panel API the owner's own
+ * automation calls. No scope manages keys or signs anyone in.
+ */
+export const MACHINE_KEY_SCOPES = ['release_check', 'self_deploy_gate', 'operator'] as const
+export type MachineKeyScope = (typeof MACHINE_KEY_SCOPES)[number]
+/** The longest a machine key may live, in days. */
+export const MACHINE_KEY_MAX_DAYS = 90
+
+/** A machine key as the panel lists it: never its value, never its hash. */
+export type MachineKeyView = {
+  id: number
+  name: string
+  scope: MachineKeyScope
+  createdAt: string
+  expiresAt: string
+  revokedAt: string | null
+  lastUsedAt: string | null
+  state: 'active' | 'expired' | 'revoked'
+}
+export type MachineKeysView = { keys: MachineKeyView[] }
+/** The answer to a creation, the only one that ever holds the key's value. */
+export type MachineKeyCreated = { key: string; machineKey: MachineKeyView }

@@ -141,12 +141,35 @@ describe('ownerAccounts', () => {
 })
 
 describe('panelSessions', () => {
-  it('writes the same cookie the token login writes, which signs the owner in', async () => {
+  it('writes the panel cookie, which signs the owner in', async () => {
     const headers = new Headers()
     await panelSessions(SECRET).createSessionWeb?.(headers, { kind: 'owner', via: 'github:1' })
     const cookie = (headers.get('set-cookie') ?? '').split(';')[0] as string
     expect(cookie).toMatch(/^loopfactory_panel=/)
     expect(await ownerFromNodeRequest({ headers: { cookie } } as never, env)).toBe(true)
+  })
+
+  // What the token login's tests checked of its cookie, now of the only sign-in left (#1756).
+  it('writes a cookie that is HttpOnly and lasts one week', async () => {
+    const headers = new Headers()
+    await panelSessions(SECRET).createSessionWeb?.(headers, { kind: 'owner', via: 'github:1' })
+    expect(headers.get('set-cookie')).toMatch(/(^|;\s*)HttpOnly(;|$)/i)
+    expect(headers.get('set-cookie')).toMatch(/(^|;\s*)Max-Age=604800(;|$)/i)
+  })
+
+  describe('in production', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs()
+    })
+
+    it('writes the cookie with Secure', async () => {
+      vi.stubEnv('NODE_ENV', 'production')
+      // In production LoopZero refuses a secret that does not look generated.
+      const secret = '3f9a1c7e5b2d8046af13ce97b5d20e8c4a6f1b3d9e7c5a20'
+      const headers = new Headers()
+      await panelSessions(secret).createSessionWeb?.(headers, { kind: 'owner', via: 'github:1' })
+      expect(headers.get('set-cookie')).toMatch(/(^|;\s*)Secure(;|$)/i)
+    })
   })
 
   it('refuses to write a session for a person the list no longer holds', async () => {

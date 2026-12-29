@@ -2423,31 +2423,20 @@ describe('inbox', () => {
 })
 
 describe('login', () => {
-  it('sends the token and shows a wrong one as an error', async () => {
+  it('offers only the configured accounts and sends no token (#1756)', async () => {
     const calls = serve({
-      'GET /api/panel/login': { configured: true },
-      'POST /api/panel/login': () =>
-        new Response(JSON.stringify({ error: 'login_refused', message: 'wrong token' }), {
-          status: 401,
-        }),
+      'GET /api/panel/login': { configured: true, providers: ['github'] },
     })
     render(
       <MemoryRouter>
         <LoginPage />
       </MemoryRouter>,
     )
-    const button = screen.getByRole('button', { name: 'Sign in' }) as HTMLButtonElement
-    expect(button.disabled).toBe(true)
-
-    fireEvent.change(screen.getByLabelText('Panel token'), { target: { value: 'guess' } })
-    fireEvent.click(button)
-
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('wrong token'))
-    expect(calls.find((c) => c.method === 'POST')).toMatchObject({
-      url: '/api/panel/login',
-      body: { token: 'guess' },
-      csrf: '1',
-    })
+    const github = await screen.findByRole('link', { name: 'Sign in with GitHub' })
+    expect(github.getAttribute('href')).toBe('/api/panel/auth/github/start')
+    expect(screen.queryByLabelText('Panel token')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull()
+    expect(calls.some((c) => c.method === 'POST')).toBe(false)
   })
 })
 

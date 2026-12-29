@@ -2,9 +2,29 @@ import type { RoutePolicyInput, RouteSubject } from 'loopzero/server/define'
 
 import type { PanelRole } from '../../shared/panel'
 
-/** Only the signed-in owner. Everything under /api/panel uses it except the login itself. */
+/** Why a subject is refused: a machine key outside its scope names the scope it lacks (#1756). */
+function refusalOf(subject: RouteSubject | null | undefined, otherwise: string): string {
+  const refusal = (subject as { refusal?: unknown } | null | undefined)?.refusal
+  return typeof refusal === 'string' && refusal !== '' ? refusal : otherwise
+}
+
+/**
+ * Only the owner: signed in, or a machine key inside its scope for this request (`context.ts` decides). Everything
+ * under /api/panel uses it except the login itself.
+ */
 export const ownerOnly = ({ subject }: RoutePolicyInput) =>
-  subject?.id === 'owner' ? true : { allowed: false as const, reason: 'sign in to the panel' }
+  subject?.id === 'owner'
+    ? true
+    : { allowed: false as const, reason: refusalOf(subject, 'sign in to the panel') }
+
+/** Only the owner signed in with an account, never a machine key: what manages the keys themselves. */
+export const ownerSession = ({ subject }: RoutePolicyInput) =>
+  subject?.id === 'owner' && !('machine' in subject)
+    ? true
+    : {
+        allowed: false as const,
+        reason: refusalOf(subject, 'sign in to the panel with an account'),
+      }
 
 const PERSON_ROLES: readonly string[] = ['requester', 'pm', 'viewer']
 
@@ -27,7 +47,10 @@ export function roles(...admitted: readonly Exclude<PanelRole, 'owner'>[]) {
     if (role === 'owner' || (role !== null && admitted.includes(role))) return true
     return {
       allowed: false as const,
-      reason: role === null ? 'sign in to the panel' : `the role ${role} may not do this`,
+      reason:
+        role === null
+          ? refusalOf(subject, 'sign in to the panel')
+          : `the role ${role} may not do this`,
     }
   }
 }

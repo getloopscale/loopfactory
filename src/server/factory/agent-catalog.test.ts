@@ -302,7 +302,7 @@ describe('the catalog of agents', () => {
     const view = catalog({
       OPENROUTER_API_KEY: 'sk-or-SECRET',
       GITHUB_APP_PRIVATE_KEY_PATH: '/secret/key',
-      FACTORY_PANEL_TOKEN: 'tok-SECRET',
+      FACTORY_PANEL_SECRET: 'tok-SECRET',
     })
     const text = JSON.stringify(view)
     for (const secret of ['sk-or-SECRET', '/secret/key', 'tok-SECRET'])

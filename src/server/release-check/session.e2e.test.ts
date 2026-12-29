@@ -5,33 +5,24 @@ import { createIsolatedSandbox, type IsolatedSandbox } from '../factory/sandbox'
 
 import { stagingFromEnv } from './deps'
 import { isPng } from './evidence'
-import {
-  BROWSER,
-  SHOTS_DIR,
-  WORK_DIR,
-  collectShots,
-  passEgress,
-  prepareBrowser,
-  stagingCookie,
-} from './session'
+import { BROWSER, SHOTS_DIR, WORK_DIR, collectShots, passEgress, prepareBrowser } from './session'
 
 // Runs a real E2B sandbox against the real staging panel: needs E2B_API_KEY, the browser template, and
-// FACTORY_RELEASE_CHECK_STAGING_URL with FACTORY_RELEASE_CHECK_STAGING_TOKEN. It proves what the unit tests cannot: that
-// the firewall signs the staging host, so a browser inside the sandbox is the owner without holding the cookie.
+// FACTORY_RELEASE_CHECK_STAGING_URL with FACTORY_RELEASE_CHECK_STAGING_KEY. It proves what the unit tests cannot: that
+// the firewall puts the machine key on the staging host as a bearer, so a browser inside the sandbox is the owner
+// without holding the key (#1756).
 const staging = stagingFromEnv(process.env)
 
 describe.skipIf(!staging)('a release check pass on the real staging', () => {
   let sandbox: IsolatedSandbox
-  let cookie: string
   const url = (path: string) => new URL(path, staging!.url).toString()
   const sh = (command: string, timeoutMs = 90_000) =>
     sandbox.backend.execute(command, { timeoutMs })
 
   beforeAll(async () => {
-    cookie = await stagingCookie(staging!)
     sandbox = await createIsolatedSandbox(e2bSandboxProvider(), {
       timeoutMs: 10 * 60_000,
-      egress: passEgress(staging!.url, cookie, []),
+      egress: passEgress(staging!, []),
       image: 'browser',
     })
     await prepareBrowser(sandbox.backend, staging!.url)
@@ -41,14 +32,14 @@ describe.skipIf(!staging)('a release check pass on the real staging', () => {
     await sandbox?.stop()
   })
 
-  it('is the owner for a request that carries no cookie of its own', async () => {
+  it('is the owner for a request that carries no key of its own', async () => {
     const me = await sh(`curl -sS ${url('/api/panel/me')}`)
 
     expect(me.stdout).toContain('"owner":true')
   })
 
-  it('never has the cookie inside the sandbox', async () => {
-    const value = cookie.split('=')[1]!
+  it('never has the key inside the sandbox', async () => {
+    const value = staging!.key
     const env = await sh('env; cat ~/.netrc 2>/dev/null; true')
 
     expect(env.stdout).not.toContain(value)

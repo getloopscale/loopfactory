@@ -1,10 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useState } from 'react'
 
-import { Button, Input } from '@getloopscale/ui'
-
-import { get, post } from '../lib/api'
+import { get } from '../lib/api'
 import { useCopy } from '../lib/copy'
-import { changePushIdentity } from '../lib/push-identity'
 
 /** What the server said about sign-in: not asked yet, configured or not, or a read that failed. */
 type Status = 'loading' | 'configured' | 'unconfigured' | 'failed'
@@ -24,11 +21,12 @@ function signInError(t: Copy, search: string): string | undefined {
   return t.login.providerFailed
 }
 
+/**
+ * The sign-in: one button for each account the server offers (#1192). The shared token login is gone (#1756), so
+ * the page has no text box: a machine reaches the panel with a key of its scope, never through this page.
+ */
 export default function LoginPage() {
   const { t } = useCopy()
-  const [token, setToken] = useState('')
-  const [error, setError] = useState<string>()
-  const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState<Status>('loading')
   const [providers, setProviders] = useState<Provider[]>([])
   const refused = signInError(t, window.location.search)
@@ -49,19 +47,6 @@ export default function LoginPage() {
     }
   }, [])
 
-  async function submit(event: FormEvent) {
-    event.preventDefault()
-    setBusy(true)
-    setError(undefined)
-    try {
-      await changePushIdentity(() => post('/api/panel/login', { token }))
-      window.location.assign('/')
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-      setBusy(false)
-    }
-  }
-
   if (status === 'unconfigured') {
     return (
       <div className="mx-auto mt-16 max-w-sm space-y-3">
@@ -74,7 +59,7 @@ export default function LoginPage() {
   }
 
   return (
-    <form onSubmit={submit} className="mx-auto mt-16 max-w-sm space-y-3">
+    <div className="mx-auto mt-16 max-w-sm space-y-3">
       <h1 className="text-xl font-semibold">{t.login.title}</h1>
       {status === 'failed' ? (
         <p role="status" className="text-sm text-muted-foreground">
@@ -97,27 +82,8 @@ export default function LoginPage() {
               {provider === 'github' ? t.login.withGithub : t.login.withGoogle}
             </a>
           ))}
-          <p className="pt-2 text-center text-xs text-muted-foreground">{t.login.orToken}</p>
         </div>
       ) : null}
-      <label className="block text-sm">
-        <span className="text-foreground">{t.login.token}</span>
-        <Input
-          type="password"
-          autoComplete="current-password"
-          value={token}
-          onChange={(e) => setToken(e.target.value)}
-          className="mt-1 w-full"
-        />
-      </label>
-      {error ? (
-        <p role="alert" className="text-sm text-destructive">
-          {error}
-        </p>
-      ) : null}
-      <Button type="submit" disabled={busy || token === ''}>
-        {t.login.submit}
-      </Button>
-    </form>
+    </div>
   )
 }
