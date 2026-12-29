@@ -736,6 +736,13 @@
       "when": 1798560532587,
       "tag": "0107_trace_sent",
       "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1798570906812,
+      "tag": "0108_overlay_adjustment",
+      "breakpoints": true
     }
   ]
 }

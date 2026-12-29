@@ -2,12 +2,11 @@
  * What LoopTrace accepts as the body of `POST /v1/evaluators` for a `decisions` evaluator (loop-trace #102, #107),
  * kept apart from the factory's own idea of it (`trace/evaluators.ts`) so a test fails when the body drifts.
  *
- * The recorded OpenAPI document (`recorded/looptrace-v0.72.1-openapi.json`) predates the `decisions` kind and lists no
- * request bodies, so this is written from LoopTrace's `decisionsConfigSchema` and its filter clause as the owner
- * described them on #1744: the config is strict and takes `instructions`, `choices`, `passChoices`, `inputFields`,
- * `abstainBand: {min, max}` and `apiKeyEnv`; a filter clause is `{column, op, value}` over a span column, with no
- * attribute column. Only the operator the owner named is listed. Replace this with the recorded document's schema
- * once a LoopTrace release documents the kind.
+ * Written from LoopTrace's `decisionsConfigSchema` and its filter clause as the owner described them on #1744: the
+ * config is strict and takes `instructions`, `choices`, `passChoices`, `inputFields`, `abstainBand: {min, max}` and
+ * `apiKeyEnv`; a filter clause is `{column, op, value}` over a span column, with no attribute column. Only the
+ * operator the owner named is listed. The recorded document (`recorded/looptrace-c2702b1-openapi.json`) now describes
+ * this body as `EvaluatorCreateBody`; this copy gives way to that schema once a test validates the body against it.
  */
 
 import { z } from 'zod'
