@@ -1,8 +1,13 @@
-import { and, desc, eq, isNull, max, ne, or } from 'drizzle-orm'
+import { and, desc, eq } from 'drizzle-orm'
 
 import type { Database } from '../db'
-import { agentRun, scorerLooptraceCalibration, scorerVerdict } from '../db/schema'
-import { LoopTraceUnreached, type LoopTraceJudges } from '../trace/evaluators'
+import { scorerLooptraceCalibration } from '../db/schema'
+import {
+  judgeEvaluatorName,
+  LoopTraceUnreached,
+  type JudgeIdentity,
+  type LoopTraceJudges,
+} from '../trace/evaluators'
 
 import type { CurrentJudge } from './calibration-store'
 import {
@@ -19,31 +24,12 @@ export type LoopTraceRow = typeof scorerLooptraceCalibration.$inferSelect
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-/** The end of the last pass a verdict of another judge of the scorer was given on, if any. */
-async function otherJudgeLastAt(
-  db: Database,
-  scorer: ScorerKey,
-  judge: { judgeModel: string; fingerprint: string },
-): Promise<Date | undefined> {
-  const [row] = await db
-    .select({ at: max(agentRun.at) })
-    .from(scorerVerdict)
-    .innerJoin(agentRun, eq(agentRun.id, scorerVerdict.runId))
-    .where(
-      and(
-        eq(scorerVerdict.scorer, scorer),
-        or(
-          ne(scorerVerdict.judgeModel, judge.judgeModel),
-          isNull(scorerVerdict.fingerprint),
-          ne(scorerVerdict.fingerprint, judge.fingerprint),
-        ),
-      ),
-    )
-  return row?.at ?? undefined
-}
-
 /** Why the evaluator LoopTrace answered with is not the one the factory keeps, or undefined when it is. */
-function notOurs(evaluator: { kind: string; enabled: boolean; autoEnabled?: boolean }) {
+function notOurs(
+  evaluator: { name: string; kind: string; enabled: boolean; autoEnabled?: boolean },
+  name: string,
+) {
+  if (evaluator.name !== name) return `LoopTrace answered with the evaluator ${evaluator.name}`
   if (evaluator.kind !== 'rule') return `its kind is ${evaluator.kind}, not rule`
   if (evaluator.autoEnabled === true) return 'it runs on its own (autoEnabled)'
   if (evaluator.enabled) return 'it is enabled'
@@ -53,26 +39,28 @@ function notOurs(evaluator: { kind: string; enabled: boolean; autoEnabled?: bool
 async function askOne(
   deps: { db: Database; looptrace: LoopTraceJudges; now: Date },
   scorer: Scorer,
-  judge: { judgeModel: string; fingerprint: string },
+  judge: JudgeIdentity,
 ) {
-  const period = calibrationPeriod(deps.now, await otherJudgeLastAt(deps.db, scorer.key, judge))
+  const name = judgeEvaluatorName(scorer.key, judge)
+  const period = calibrationPeriod(deps.now)
   const base = {
     scorer: scorer.key,
     ...judge,
+    evaluatorName: name,
     fromAt: period.from,
     toAt: period.to,
     createdAt: deps.now,
   }
   try {
-    const evaluator = await deps.looptrace.evaluator(scorer.key)
-    const refused = notOurs(evaluator)
+    const evaluator = await deps.looptrace.evaluator(name)
+    const refused = notOurs(evaluator, name)
     if (refused) {
       // Its verdicts may not all be the judge's: LoopTrace's figures would not be this judge's.
       await deps.db.insert(scorerLooptraceCalibration).values({
         ...base,
         outcome: 'refused',
         evaluatorId: evaluator.id,
-        reason: `the LoopTrace evaluator ${scorer.key} is not the one the factory keeps: ${refused}`,
+        reason: `the LoopTrace evaluator ${name} is not the one the factory keeps: ${refused}`,
       })
       return
     }
@@ -98,7 +86,12 @@ async function askOne(
     if (!(error instanceof LoopTraceUnreached)) throw error
     const reason = message(error).slice(0, 600)
     console.error(
-      JSON.stringify({ event: 'looptrace_calibration_unreached', scorer: scorer.key, reason }),
+      JSON.stringify({
+        event: 'looptrace_calibration_unreached',
+        scorer: scorer.key,
+        evaluator: name,
+        reason,
+      }),
     )
     await deps.db
       .insert(scorerLooptraceCalibration)
@@ -107,8 +100,8 @@ async function askOne(
 }
 
 /**
- * Asks LoopTrace for the calibration of each scorer's judge as it is now, at most once every `ASK_EVERY_MS` for
- * the same judge, and keeps every answer, and every request that got none with why.
+ * Asks LoopTrace for the calibration of each scorer's judge as it is now, of the judge's own evaluator, at most once
+ * every `ASK_EVERY_MS` for that evaluator, and keeps every answer, and every request that got none with why.
  */
 export async function askLoopTrace(deps: {
   db: Database
@@ -121,7 +114,12 @@ export async function askLoopTrace(deps: {
     const [last] = await deps.db
       .select({ createdAt: scorerLooptraceCalibration.createdAt })
       .from(scorerLooptraceCalibration)
-      .where(forJudge(scorer.key, judge))
+      .where(
+        and(
+          forJudge(scorer.key, judge),
+          eq(scorerLooptraceCalibration.evaluatorName, judgeEvaluatorName(scorer.key, judge)),
+        ),
+      )
       .orderBy(desc(scorerLooptraceCalibration.id))
       .limit(1)
     if (last && deps.now.getTime() - last.createdAt.getTime() < ASK_EVERY_MS) continue
@@ -129,7 +127,7 @@ export async function askLoopTrace(deps: {
   }
 }
 
-const forJudge = (scorer: ScorerKey, judge: { judgeModel: string; fingerprint: string }) =>
+const forJudge = (scorer: ScorerKey, judge: JudgeIdentity) =>
   and(
     eq(scorerLooptraceCalibration.scorer, scorer),
     eq(scorerLooptraceCalibration.judgeModel, judge.judgeModel),
@@ -176,6 +174,7 @@ export async function loopTraceStandings(
 export const answerOf = (row: LoopTraceRow): LoopTraceAnswer => ({
   outcome: row.outcome,
   reason: row.reason,
+  evaluatorName: row.evaluatorName,
   judgeModelSeen: row.judgeModelSeen,
   promptHashSeen: row.promptHashSeen,
   n: row.n,

@@ -7,7 +7,8 @@ import { CANDIDATE_DAYS } from './calibration-store'
 import { failed, type Scorer } from './scorers'
 
 /**
- * A judge's calibration in LoopTrace (#1670): its verdicts on the passes, sent as `eval.<scorer>.label`, against
+ * A judge's calibration in LoopTrace (#1670): its verdicts on the passes, sent as `eval.<evaluator>.label` under the
+ * judge's own evaluator (`judgeEvaluatorName`, #1706), against
  * the scorer's own truth on each pass, sent as `eval.truth_<scorer>.label` (#1706): the outcome label the factory
  * recorded for that pass and scorer (#1659), the same one its own calibration reads, with no person labelling. The
  * task's fate (`eval.outcome.*`) is no judge's truth: a pass whose task was sent back may still have been efficient.
@@ -59,14 +60,11 @@ export function judgeLabelsOf(scorer: Scorer): { pass: string[]; fail: string[] 
 }
 
 /**
- * The period of a calibration: the last `PERIOD_MS`, started after the last pass a verdict of another judge (another
- * model or other instructions) was given on. LoopTrace reads every verdict under the scorer's name and selects by the
- * start of the pass, and a pass starts before it ends, so nothing another judge said is in the period.
+ * The period of a calibration: the last `PERIOD_MS`, the window the outcome labels cover. The evaluator holds only its
+ * own judge's verdicts (#1706), so the whole window is that judge's, a backfill of older passes included.
  */
-export function calibrationPeriod(now: Date, otherJudgeLastAt: Date | undefined) {
-  const floor = now.getTime() - PERIOD_MS
-  const after = otherJudgeLastAt ? otherJudgeLastAt.getTime() + 1 : floor
-  return { from: new Date(Math.max(floor, after)), to: now }
+export function calibrationPeriod(now: Date) {
+  return { from: new Date(now.getTime() - PERIOD_MS), to: now }
 }
 
 /**
@@ -88,6 +86,8 @@ export function calibrationAsk(scorer: Scorer, period: { from: Date; to: Date })
 export type LoopTraceAnswer = {
   outcome: 'answered' | 'refused' | 'unreached'
   reason: string
+  /** The evaluator the request was for; null for one asked of the evaluator every judge of the scorer shared. */
+  evaluatorName: string | null
   /** What LoopTrace says it calibrated: null for the rule evaluator the factory keeps. */
   judgeModelSeen: string | null
   promptHashSeen: string | null
@@ -100,12 +100,19 @@ export type LoopTraceAnswer = {
 }
 
 /**
- * Where a scorer stands in LoopTrace: `unreached` when it gave no answer, `refused` for one the factory does not
- * trust, `other_judge` when LoopTrace says it calibrated a model or a prompt the factory never sent, `insufficient`
+ * Where a judge stands in LoopTrace, given the evaluator that holds its verdicts now: `other_judge` for a request
+ * about any other evaluator (another judge's, or the one every judge of the scorer shared), answered or not, or when
+ * LoopTrace says it calibrated a model or a prompt the factory never sent; `unreached` when it gave no answer,
+ * `refused` for one the factory does not trust, `insufficient`
  * with fewer than `MIN_PAIRS` pairs or no bad work to tell a false pass by, `abstains` past `ABSTENTION_MAX`,
  * `above_threshold` past the owner's false pass limit, `low_agreement` under `KAPPA_MIN`, `calibrated` otherwise.
  */
-export function loopTraceStatus(answer: LoopTraceAnswer, falsePassMax: number): LoopTraceStatus {
+export function loopTraceStatus(
+  answer: LoopTraceAnswer,
+  falsePassMax: number,
+  evaluatorName: string,
+): LoopTraceStatus {
+  if (answer.evaluatorName !== evaluatorName) return 'other_judge'
   if (answer.outcome !== 'answered') return answer.outcome
   if (answer.judgeModelSeen !== null || answer.promptHashSeen !== null) return 'other_judge'
   if (answer.n === null || answer.n < MIN_PAIRS) return 'insufficient'

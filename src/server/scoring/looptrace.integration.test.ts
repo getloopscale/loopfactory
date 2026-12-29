@@ -26,7 +26,7 @@ import {
 } from '../db/schema'
 import type { NewIssue } from '../github/issues-api'
 import type { CalibrationAnswer, EvaluatorAnswer } from '../trace/evaluators'
-import { loopTraceJudges } from '../trace/evaluators'
+import { judgeEvaluatorName, loopTraceJudges } from '../trace/evaluators'
 import { truthKey, truthPayloadOf, type TruthInput } from '../trace/truth-store'
 import { verdictPayloadOf } from '../trace/verdict-store'
 
@@ -49,17 +49,18 @@ const enqueueInTransaction = vi.fn(async (_client: unknown, job: Queued) => {
 })
 vi.mock('../factory/job-backend', () => ({ jobBackend: () => ({ enqueueInTransaction }) }))
 
-/** The document the stub's answers are checked against: what LoopTrace serves at 31f18d9. */
+/** The document the stub's answers are checked against: what LoopTrace v0.72.1 serves. */
 const document = JSON.parse(
-  readFileSync(
-    join(__dirname, '../../test/recorded/looptrace-31f18d9-2026-12-28-openapi.json'),
-    'utf8',
-  ),
+  readFileSync(join(__dirname, '../../test/recorded/looptrace-v0.72.1-openapi.json'), 'utf8'),
 ) as { components: { schemas: Record<string, { properties?: Record<string, unknown> }> } }
 
 const NOW = new Date('2026-12-28T12:00:00Z')
 const HOUR = 60 * 60_000
 const FACTORY = 'getloopscale/loopfactory'
+/** The evaluator of a scorer's judge as the tests run it: the model `judge-model` with the scorer's instructions. */
+const evaluatorOf = (scorer: ScorerKey, judgeModel = 'judge-model') =>
+  judgeEvaluatorName(scorer, { judgeModel, fingerprint: instructionsFingerprint(scorer) })
+const EFFICIENCY = evaluatorOf('efficiency')
 
 /** A calibration record as LoopTrace answers it, with every field of `CalibrationRecord`. */
 function record(over: Partial<CalibrationAnswer & Record<string, unknown>> = {}) {
@@ -152,7 +153,7 @@ beforeEach(async () => {
         res.end('{}')
         return
       }
-      const calibrate = /^\/v1\/lens\/evaluators\/ev-([a-z_]+)\/calibrations$/.exec(path)
+      const calibrate = /^\/v1\/lens\/evaluators\/ev-([a-z0-9_-]+)\/calibrations$/.exec(path)
       if (req.method === 'POST' && calibrate) {
         const answer = calibration(calibrate[1]!)
         if (typeof answer === 'number') {
@@ -329,7 +330,46 @@ describe('verdicts reach LoopTrace (#1670)', () => {
     const payload = await verdictPayloadOf(getDb(), verdicts[0]!.id)
     const span = payload!.resourceSpans[0]!.scopeSpans[0]!.spans[0]!
     const attrs = Object.fromEntries(span.attributes.map((a) => [a.key, Object.values(a.value)[0]]))
-    expect(attrs[`eval.${verdicts[0]!.scorer}.label`]).toBe('abstain')
+    expect(attrs[`eval.${evaluatorOf(verdicts[0]!.scorer as ScorerKey)}.label`]).toBe('abstain')
+    expect(attrs).not.toHaveProperty(`eval.${verdicts[0]!.scorer}.label`)
+  })
+
+  it('sends each verdict under the evaluator of the judge that gave it, and none of a judge it cannot tell (#1706)', async () => {
+    const taskId = await aTask(1)
+    const verdictOf = async (judgeModel: string, fingerprint: string | null) => {
+      const [row] = await getDb()
+        .insert(scorerVerdict)
+        .values({
+          runId: await aPass(taskId),
+          taskId,
+          scorer: 'efficiency',
+          role: 'builder',
+          outcome: 'judged',
+          label: 'efficient',
+          score: 1,
+          judged: true,
+          failed: false,
+          reason: 'fine',
+          judgeModel,
+          fingerprint,
+        })
+        .returning({ id: scorerVerdict.id })
+      return row!.id
+    }
+    const labelsOf = async (id: number) => {
+      const payload = await verdictPayloadOf(getDb(), id)
+      const span = payload!.resourceSpans[0]!.scopeSpans[0]!.spans[0]!
+      return span.attributes.map((a) => a.key).filter((key) => key.endsWith('.label'))
+    }
+    const fingerprint = instructionsFingerprint('efficiency')
+    expect(await labelsOf(await verdictOf('judge-model', fingerprint))).toEqual([
+      `eval.${EFFICIENCY}.label`,
+    ])
+    expect(await labelsOf(await verdictOf('another-model', fingerprint))).toEqual([
+      `eval.${evaluatorOf('efficiency', 'another-model')}.label`,
+    ])
+    // A verdict kept before its judge's instructions were: no evaluator is that judge's.
+    expect(await verdictPayloadOf(getDb(), await verdictOf('judge-model', null))).toBeUndefined()
   })
 
   it('queues nothing when LoopTrace is not configured', async () => {
@@ -456,9 +496,10 @@ describe("outcome labels reach LoopTrace as each scorer's truth (#1706)", () => 
     await recordOutcomeLabels(getDb(), NOW)
     expect(queued.map((q) => q.input.truth?.scorer)).toEqual(['task_compliance'])
     await scorePasses(new Fake().deps(), 'trial')
-    const askedFor = (scorer: string) =>
-      seen.find((s) => s.path === `/v1/lens/evaluators/ev-${scorer}/calibrations`)?.body
-    for (const scorer of ['verbosity', 'rework']) {
+    const askedFor = (scorer: ScorerKey) =>
+      seen.find((s) => s.path === `/v1/lens/evaluators/ev-${evaluatorOf(scorer)}/calibrations`)
+        ?.body
+    for (const scorer of ['verbosity', 'rework'] as const) {
       expect(askedFor(scorer)).toMatchObject({
         groundTruth: { source: 'span_evaluation', name: `truth_${scorer}` },
       })
@@ -479,7 +520,7 @@ describe('only a judge LoopTrace calibrates against its own truth files in auto 
     const created = seen.find((s) => s.path === '/v1/lens/evaluators' && s.method === 'POST')
     expect(created?.auth).toBe('Bearer loopscale_live_test')
     expect(created?.body).toEqual({
-      name: 'efficiency',
+      name: EFFICIENCY,
       kind: 'rule',
       config: { predicate: '' },
       target: '',
@@ -487,7 +528,7 @@ describe('only a judge LoopTrace calibrates against its own truth files in auto 
       autoEnabled: false,
       sampling: 0,
     })
-    const asked = seen.find((s) => s.path === '/v1/lens/evaluators/ev-efficiency/calibrations')
+    const asked = seen.find((s) => s.path === `/v1/lens/evaluators/ev-${EFFICIENCY}/calibrations`)
     expect(asked?.body).toEqual({
       from: new Date(NOW.getTime() - 30 * 24 * HOUR).toISOString(),
       to: NOW.toISOString(),
@@ -508,7 +549,8 @@ describe('only a judge LoopTrace calibrates against its own truth files in auto 
       judgeModel: 'judge-model',
       fingerprint: instructionsFingerprint('efficiency'),
       looptraceId: 'cal-1',
-      evaluatorId: 'ev-efficiency',
+      evaluatorId: `ev-${EFFICIENCY}`,
+      evaluatorName: EFFICIENCY,
       n: 40,
       agreement: 0.9,
       kappa: 0.8,
@@ -572,7 +614,84 @@ describe('only a judge LoopTrace calibrates against its own truth files in auto 
     fake.at = new Date(NOW.getTime() + 10 * 60_000)
     await scorePasses(fake.deps(), 'trial')
     const asked = seen.filter((s) => s.path.endsWith('/calibrations'))
-    expect(asked.filter((s) => s.path.includes('ev-efficiency'))).toHaveLength(1)
+    expect(asked.filter((s) => s.path.includes(`ev-${EFFICIENCY}/`))).toHaveLength(1)
+  })
+
+  it("reads every verdict of the current judge in the window, even on passes older than another judge's (#1706)", async () => {
+    // The current judge backfilled older passes; another model judged a newer one.
+    const taskId = await aTask(2)
+    const newer = await aPass(taskId)
+    await getDb()
+      .update(agentRun)
+      .set({ at: new Date(NOW.getTime() - 10 * 60_000) })
+      .where(eq(agentRun.id, newer))
+    await getDb()
+      .insert(scorerVerdict)
+      .values({
+        runId: newer,
+        taskId,
+        scorer: 'efficiency',
+        role: 'builder',
+        outcome: 'judged',
+        label: 'efficient',
+        score: 1,
+        judged: true,
+        failed: false,
+        reason: 'fine',
+        judgeModel: 'another-model',
+        fingerprint: instructionsFingerprint('efficiency'),
+      })
+    await scorePasses(new Fake().deps(), 'trial')
+    const asked = seen.find((s) => s.path === `/v1/lens/evaluators/ev-${EFFICIENCY}/calibrations`)
+    expect(asked?.body).toMatchObject({
+      from: new Date(NOW.getTime() - 30 * 24 * HOUR).toISOString(),
+      to: NOW.toISOString(),
+    })
+  })
+
+  it("files nothing on an answer LoopTrace gave about the scorer's shared evaluator, before each judge had its own (#1706)", async () => {
+    // Every figure within the limits, for this judge, but asked of the evaluator every judge of the scorer shared.
+    await getDb()
+      .insert(scorerLooptraceCalibration)
+      .values({
+        scorer: 'efficiency',
+        judgeModel: 'judge-model',
+        fingerprint: instructionsFingerprint('efficiency'),
+        outcome: 'answered',
+        reason: '',
+        fromAt: new Date(NOW.getTime() - 30 * 24 * HOUR),
+        toAt: NOW,
+        evaluatorId: 'ev-efficiency',
+        looptraceId: 'cal-0',
+        n: 40,
+        abstained: 1,
+        agreement: 0.9,
+        kappa: 0.8,
+        falsePassRate: 0.11,
+        abstentionRate: 1 / 41,
+        truncated: false,
+        createdAt: new Date(NOW.getTime() - 10 * 60_000),
+      })
+    calibration = () => 503
+    const fake = new Fake()
+    await scorePasses(fake.deps(), 'auto')
+    expect(fake.opened).toEqual([])
+    // The judge's own evaluator is asked at once, though the shared one was asked ten minutes ago.
+    const efficiency = (await rows()).filter((r) => r.scorer === 'efficiency')
+    expect(efficiency.map((r) => [r.outcome, r.evaluatorName])).toEqual([
+      ['answered', null],
+      ['unreached', EFFICIENCY],
+    ])
+  })
+
+  it('refuses an evaluator LoopTrace answers under another name', async () => {
+    evaluator = () => evaluatorRecord('efficiency')
+    const fake = new Fake()
+    await scorePasses(fake.deps(), 'auto')
+    expect(fake.opened).toEqual([])
+    const [row] = (await rows()).filter((r) => r.scorer === 'efficiency')
+    expect(row).toMatchObject({ outcome: 'refused', evaluatorName: EFFICIENCY })
+    expect(row!.reason).toContain('efficiency')
   })
 })
 

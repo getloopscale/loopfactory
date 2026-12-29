@@ -2,13 +2,15 @@ import { createHash } from 'node:crypto'
 
 import { redactSecrets } from '../factory/transcript'
 
+import { judgeEvaluatorName, type JudgeIdentity } from './evaluators'
 import { attributes, double, SESSION_ATTRIBUTE, sessionOf, spanIdOf, traceIdOf } from './spans'
 
 /**
  * A scorer's verdict on a pass, as LoopTrace receives it (#1670): one new span on the judged pass's trace that
- * carries `eval.<scorer>.label`, `.score` and `.explanation`. LoopTrace turns those attributes into a
- * `span_evaluation` named after the scorer, the rows it calibrates an evaluator of that name from. It never
- * replaces a span it has seen, so a verdict is a span of its own, never a resend of the pass.
+ * carries `eval.<evaluator>.label`, `.score` and `.explanation`, the evaluator of the judge that gave it
+ * (`judgeEvaluatorName`, #1706). LoopTrace turns those attributes into a `span_evaluation` of that name, the rows it
+ * calibrates the evaluator from. It never replaces a span it has seen, so a verdict is a span of its own, never a
+ * resend of the pass.
  */
 
 /** The label LoopTrace reads as a judge that could not tell (`ABSTAIN_LABEL` in loop-trace #74). */
@@ -22,12 +24,21 @@ export type SentVerdict = {
   /** False for the label that says the judge could not tell. */
   judged: boolean
   reason: string
+  /** The judge that gave it, whose evaluator holds it. */
+  judge: JudgeIdentity
   at: Date
 }
 
-/** A span id of its own for each pass and scorer: never one of the pass's, the same on a retry. */
-export const verdictSpanIdOf = (runId: number, scorer: string) =>
-  createHash('sha256').update(`loopfactory:verdict:${runId}:${scorer}`).digest('hex').slice(0, 16)
+/**
+ * A span id of its own for each pass and evaluator: never one of the pass's, the same on a retry. Keyed by the
+ * evaluator, never the scorer alone, so a verdict sent once under the scorer's name and again under its judge's is a
+ * new span LoopTrace keeps.
+ */
+export const verdictSpanIdOf = (runId: number, evaluator: string) =>
+  createHash('sha256')
+    .update(`loopfactory:verdict:${runId}:${evaluator}`)
+    .digest('hex')
+    .slice(0, 16)
 
 /**
  * What LoopTrace is told the judge answered: its own label, or `abstain` when it could not tell. An abstention has
@@ -40,10 +51,11 @@ const nano = (at: Date) => String(BigInt(at.getTime()) * 1_000_000n)
 
 export function verdictToOtlp(runId: number, taskId: number, verdict: SentVerdict) {
   const session = sessionOf(taskId)
-  const key = `eval.${verdict.scorer}`
+  const evaluator = judgeEvaluatorName(verdict.scorer, verdict.judge)
+  const key = `eval.${evaluator}`
   const span = {
     traceId: traceIdOf(runId),
-    spanId: verdictSpanIdOf(runId, verdict.scorer),
+    spanId: verdictSpanIdOf(runId, evaluator),
     parentSpanId: spanIdOf(runId, 'root'),
     name: `${verdict.scorer}: ${sentLabelOf(verdict)}`,
     kind: 1 as const,

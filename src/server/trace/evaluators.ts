@@ -1,14 +1,41 @@
 /**
- * The judges' side of LoopTrace (#1670): one evaluator per scorer, which holds the verdicts the factory sends as
- * `eval.<scorer>.label`, and its calibration against the scorer's own truth on each pass (`truth.ts`). Reached only through the console
- * contract (`contract.ts`). LoopTrace calibrates an evaluator by id, so each scorer gets one, a `rule` evaluator that
- * is off and never runs on its own: LoopTrace's evaluators are `rule` or `llm_judge`, and only an `llm_judge` calls
- * a model. Creating it is idempotent, since LoopTrace upserts an evaluator by name.
+ * The judges' side of LoopTrace (#1670): one evaluator per judge (#1706), which holds the verdicts the factory sends
+ * as `eval.<evaluator>.label`, and its calibration against the scorer's own truth on each pass (`truth.ts`). Reached
+ * only through the console contract (`contract.ts`). LoopTrace calibrates an evaluator by id, so each judge gets one,
+ * a `rule` evaluator that is off and never runs on its own: LoopTrace's evaluators are `rule` or `llm_judge`, and
+ * only an `llm_judge` calls a model. Creating it is idempotent, since LoopTrace upserts an evaluator by name.
  */
+
+import { createHash } from 'node:crypto'
 
 import { z } from 'zod'
 
 import { traceBase, traceHeaders, traceUrl, TRACE_ROUTES, type TraceEnv } from './contract'
+
+/** The names LoopTrace accepts for an evaluator (`EvaluatorRecord.name`); none holds a dot, which `eval.<name>.*` needs. */
+export const EVALUATOR_NAME = /^[a-z0-9_-]{1,64}$/
+
+/** A judge as the factory tells one from another: the model and the hash of its instructions. */
+export type JudgeIdentity = { judgeModel: string; fingerprint: string }
+
+/**
+ * The evaluator that holds one judge's verdicts (#1706): the scorer and the first 8 hex digits of a hash of the model
+ * and the instructions. LoopTrace pairs a calibration's verdicts with its evaluator by name, so verdicts of every
+ * judge of a scorer under one name could only be told apart by when their passes started, and a backfill judges old
+ * passes. A model name may hold characters LoopTrace refuses, so it goes into the hash, never into the name.
+ */
+export function judgeEvaluatorName(scorer: string, judge: JudgeIdentity): string {
+  const digest = createHash('sha256')
+    .update(`${judge.judgeModel}\n${judge.fingerprint}`)
+    .digest('hex')
+  const name = `${scorer}_${digest.slice(0, 8)}`
+  if (!EVALUATOR_NAME.test(name)) {
+    throw new Error(
+      `the evaluator name ${name} is not one LoopTrace accepts (${EVALUATOR_NAME.source})`,
+    )
+  }
+  return name
+}
 
 /** What the factory reads of an `EvaluatorRecord`. */
 export const evaluatorAnswerSchema = z.object({
@@ -65,13 +92,13 @@ export class LoopTraceUnreached extends Error {
 }
 
 export type LoopTraceJudges = {
-  /** The evaluator that holds a scorer's verdicts, created or put back as the factory keeps it. */
+  /** The evaluator that holds a judge's verdicts, created or put back as the factory keeps it. */
   evaluator(name: string): Promise<EvaluatorAnswer>
   calibrate(evaluatorId: string, ask: CalibrationAsk): Promise<CalibrationAnswer>
 }
 
 /**
- * The evaluator the factory keeps for a scorer: a rule that is off, never runs on its own and judges no span, so
+ * The evaluator the factory keeps for a judge: a rule that is off, never runs on its own and judges no span, so
  * the only verdicts under its name are the ones the factory sends.
  */
 export const evaluatorBody = (name: string) => ({

@@ -464,18 +464,23 @@ reads that file, not a convention.
   candidates keep only a person's labels.
   With tracing on, LoopTrace calibrates each judge too (#1670). `recordVerdict` (`trace/verdict-store.ts`) queues an
   `export-trace` with `verdict` in the transaction that records a judged verdict, and the job sends one new span on
-  the pass's trace with `eval.<scorer>.label`, `abstain` for the label that could not tell (`trace/verdict.ts`). Each
-  hour `askLoopTrace` (`scoring/looptrace-store.ts`) puts back one evaluator per scorer in LoopTrace, a `rule` that is
-  off and never runs on its own (`evaluatorBody` in `trace/evaluators.ts`; LoopTrace upserts it by name), and asks for
-  its calibration against the scorer's own truth, `eval.truth_<scorer>.label` read with the scorer's own pass and
+  the pass's trace with `eval.<evaluator>.label`, `abstain` for the label that could not tell (`trace/verdict.ts`).
+  The evaluator is the judge's own (#1706): `judgeEvaluatorName` in `trace/evaluators.ts` names it after the scorer
+  and the first 8 hex digits of a sha256 of the verdict's `judge_model` and `fingerprint`, inside LoopTrace's
+  `^[a-z0-9_-]{1,64}$`, the span id is keyed by that name, and a verdict with no fingerprint is not sent. Each
+  hour `askLoopTrace` (`scoring/looptrace-store.ts`) puts back the evaluator of each scorer's current judge in
+  LoopTrace, a `rule` that is off and never runs on its own (`evaluatorBody`; LoopTrace upserts it by name), and asks
+  for its calibration against the scorer's own truth, `eval.truth_<scorer>.label` read with the scorer's own pass and
   fail labels, never the task's `eval.outcome` (#1706): every write or removal of an outcome label in
   `recordOutcomeLabels` queues, in its transaction, an `export-trace` with `truth` that sends one new span on the
   pass's trace with the label, or `unsettled` for one removed (`trace/truth.ts`, `truth-store.ts`), timed and keyed by
   when it was written, and the calibration pairs the newest (`TRUTH_RESOLUTION`, `latest`), which is the label the
   factory holds; a scorer with no outcome labels (`verbosity`, `rework`) gets no truth and is `insufficient` there. The
-  period starts after the last pass another judge gave a verdict on (`calibrationPeriod`), since the evaluator is not tied to a model or a prompt.
-  Every request is a `scorer_looptrace_calibration` row: `answered`, `refused` (the evaluator is not the factory's)
-  or `unreached` with why. `looptrace-calibration.ts` is pure: `loopTraceStatus` holds an answer to `MIN_PAIRS`, the
+  period is the last `CANDIDATE_DAYS` (`calibrationPeriod`), a backfill's verdicts on older passes included, since the
+  evaluator holds only its judge's verdicts. Every request is a `scorer_looptrace_calibration` row with the
+  evaluator it was for (`evaluator_name`): `answered`, `refused` (the evaluator is not the factory's, or LoopTrace
+  answered with another name) or `unreached` with why. `looptrace-calibration.ts` is pure: `loopTraceStatus` reads a request about any evaluator but the current judge's
+  as `other_judge` (a row from before #1706 names none), and holds an answer to `MIN_PAIRS`, the
   owner's `falsePassMax`, `KAPPA_MIN` and `ABSTENTION_MAX`, and `trustedWith` never loosens: when LoopTrace answered
   the judge as it is now, both calibrations must pass; when it was never reached for it, or tracing is off, the
   factory's decides alone. An `unreached` request never replaces an answer LoopTrace gave the same judge.

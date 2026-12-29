@@ -202,3 +202,34 @@ describe('the search of the bar', () => {
     expect(screen.queryByRole('button', { name: t.palette.open })).toBeNull()
   })
 })
+
+describe('what the factory is doing now', () => {
+  const pulse = {
+    deliveredLastHour: 0,
+    deliveredLast24Hours: 0,
+    leadTimeP50Minutes: null,
+    queued: 0,
+    working: 0,
+  }
+
+  const mountWithPulse = () =>
+    render(
+      <CopyProvider>
+        <ThemeProvider themes={builtinThemes} defaultTheme="violet-forge" defaultMode="dark">
+          <MemoryRouter initialEntries={['/']}>
+            <TopBar pulse={pulse} />
+          </MemoryRouter>
+        </ThemeProvider>
+      </CopyProvider>,
+    )
+
+  const factoryNow = () => screen.getByTitle(t.topBar.factoryNow)
+
+  it('keeps a space between the working and the queued counts, in either language', () => {
+    mountWithPulse()
+    expect(factoryNow().textContent).toBe('0 trabalhando 0 na fila')
+    fireEvent.click(screen.getByRole('button', { name: ptBR.topBar.switchLanguage }))
+    t = en
+    expect(factoryNow().textContent).toBe('0 working 0 queued')
+  })
+})

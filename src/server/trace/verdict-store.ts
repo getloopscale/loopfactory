@@ -62,16 +62,22 @@ export async function recordVerdict(
   }
 }
 
-/** The span of one stored verdict, or undefined for a verdict that is gone or holds no label of the judge. */
+/**
+ * The span of one stored verdict, or undefined for a verdict that is gone, holds no label of the judge, or was kept
+ * before its judge's instructions were (no fingerprint), so no judge's evaluator may hold it.
+ */
 export async function verdictPayloadOf(db: Database, verdictId: number) {
   const [row] = await db.select().from(scorerVerdict).where(eq(scorerVerdict.id, verdictId))
-  if (!row || row.outcome !== 'judged' || row.label === null) return undefined
+  if (!row || row.outcome !== 'judged' || row.label === null || row.fingerprint === null) {
+    return undefined
+  }
   return verdictToOtlp(row.runId, row.taskId, {
     scorer: row.scorer,
     label: row.label,
     score: row.score,
     judged: row.judged,
     reason: row.reason,
+    judge: { judgeModel: row.judgeModel, fingerprint: row.fingerprint },
     at: row.createdAt,
   })
 }
