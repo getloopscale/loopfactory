@@ -49,10 +49,10 @@ const enqueueInTransaction = vi.fn(async (_client: unknown, job: Queued) => {
 })
 vi.mock('../factory/job-backend', () => ({ jobBackend: () => ({ enqueueInTransaction }) }))
 
-/** The document the stub's answers are checked against: what LoopTrace serves at 31f18d9. */
+/** The document the stub's answers are checked against: what LoopTrace v0.72.1 serves. */
 const document = JSON.parse(
   readFileSync(
-    join(__dirname, '../../test/recorded/looptrace-31f18d9-2026-12-28-openapi.json'),
+    join(__dirname, '../../test/recorded/looptrace-v0.72.1-openapi.json'),
     'utf8',
   ),
 ) as { components: { schemas: Record<string, { properties?: Record<string, unknown> }> } }
