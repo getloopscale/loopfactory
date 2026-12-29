@@ -160,6 +160,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The outcome of each pass reaches LoopTrace with its score. The score went as an OTLP integer, which OTLP JSON writes as a string, and LoopTrace keeps only a number, so every outcome arrived with a label and no score, and the monitor of a configuration watch could never breach. It now goes as a double. Outcomes already sent stay unscored in LoopTrace and count in a monitor's window as passes that did not go bad, until 30 newer outcomes push them out (#1669)
 - LoopTrace now calibrates each scorer against that scorer's own outcome label, the one the factory's own calibration reads, instead of against whether the task was released. A pass that was efficient on a task sent back once counted as a failure there, which gave `efficiency` a kappa of 0. Every outcome label the factory writes, changes or removes goes to LoopTrace as `eval.truth_<scorer>.label` on the pass's trace, and the calibration pairs the newest one. `verbosity` and `rework` have no outcome labels, so LoopTrace finds nothing to pair them with and reports them as insufficient (#1706)
 - A tab left open during a deploy moves to the new version by itself. It used to show "Something went wrong" until the page was reloaded.
 - On a narrow screen, the buttons and tags of a row move under its text when less than 128px is left for it, so a repository keeps its name. A long note beside a page title wraps instead of running off the screen.

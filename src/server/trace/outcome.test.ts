@@ -35,9 +35,18 @@ describe('outcome span', () => {
     expect(attrs(span)).toMatchObject({
       'session.id': sessionOf(42),
       'eval.outcome.label': 'released',
-      'eval.outcome.score': '1',
+      'eval.outcome.score': 1,
       'eval.outcome.explanation': 'released with no send-back',
     })
+  })
+
+  it('sends the score as an OTLP double, since LoopTrace drops a score that arrives as an integer string', () => {
+    for (const score of [0, 1]) {
+      const [span] = spanOf(outcomeToOtlp(7, 42, { label: 'sent_back', score, reason: 'r', at }))
+      expect(span!.attributes.find((a) => a.key === 'eval.outcome.score')?.value).toEqual({
+        doubleValue: score,
+      })
+    }
   })
 
   it('has one span id per pass and outcome, the same on a retry', () => {

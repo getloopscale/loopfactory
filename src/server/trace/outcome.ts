@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 
-import { attributes, SESSION_ATTRIBUTE, sessionOf, spanIdOf, traceIdOf } from './spans'
+import { attributes, double, SESSION_ATTRIBUTE, sessionOf, spanIdOf, traceIdOf } from './spans'
 
 /**
  * What became of a task, as Looptrace receives it on each of the task's passes (#1663). Looptrace turns the span
@@ -48,7 +48,9 @@ export function outcomeToOtlp(runId: number, taskId: number, outcome: Outcome) {
       'gen_ai.conversation.id': session,
       'factory.task_id': taskId,
       [`eval.${OUTCOME_EVALUATION}.label`]: outcome.label,
-      [`eval.${OUTCOME_EVALUATION}.score`]: outcome.score,
+      // A double, never an OTLP `intValue`: LoopTrace keeps an evaluation's score only when it is a number, and
+      // OTLP JSON sends an integer as a string, so a 0 or a 1 sent as an integer reached it with no score.
+      [`eval.${OUTCOME_EVALUATION}.score`]: double(outcome.score),
       [`eval.${OUTCOME_EVALUATION}.explanation`]: outcome.reason,
     }),
     status: { code: 1 as const },

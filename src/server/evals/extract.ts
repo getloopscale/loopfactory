@@ -67,6 +67,23 @@ export async function deliveredCandidates(db: Database): Promise<Candidate[]> {
   }))
 }
 
+/**
+ * The repositories among `repositories` that GitHub says are public, each read once (#1716). A case clones its
+ * repository with no credential, so a private one can never run; one whose visibility could not be read
+ * (`isPrivate` answers undefined or throws) is left out too, since a case that cannot be cloned wastes a baseline.
+ */
+export async function publicRepositories(
+  repositories: Iterable<string>,
+  isPrivate: (repository: string) => Promise<boolean | undefined>,
+): Promise<Set<string>> {
+  const found = new Set<string>()
+  for (const repository of new Set(repositories)) {
+    const answer = await isPrivate(repository).catch(() => undefined)
+    if (answer === false) found.add(repository)
+  }
+  return found
+}
+
 /** What a case needs from outside the database: the issue, the commit history and the owner's settings. */
 export type CaseSources = {
   issue(
