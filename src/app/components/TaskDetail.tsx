@@ -127,7 +127,8 @@ function SideToggle({ closed, onToggle }: { closed: boolean; onToggle: () => voi
 
 /** The column with the head, the actions and the conversation in each shape. */
 const MAIN: Record<Layout, string> = {
-  workbench: 'flex min-h-0 min-w-0 flex-1 flex-col gap-4',
+  // Its blocks keep their height and the column scrolls when they do not fit, never cut (#1793).
+  workbench: 'flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto',
   tabbed: `${WELL} shrink-0`,
   stack: `min-w-0 ${STACK}`,
 }
@@ -903,7 +904,7 @@ export function TaskDetailView({
       data-side={beside ? side : undefined}
       className={frameClass(layout, side)}
     >
-      <div className={talking ? `${WELL} min-h-0 flex-1` : MAIN[layout]}>
+      <div className={talking ? `${WELL} min-h-0 flex-1 overflow-y-auto` : MAIN[layout]}>
         <div className="relative">
           <TaskHead task={task} above={above} tabs={tabbed ? tabs : undefined} />
           {beside && closed ? (

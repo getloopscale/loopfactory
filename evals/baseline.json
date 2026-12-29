@@ -807,154 +807,6 @@
       }
     },
     {
-      "id": "getloopscale/loopfactory#1566",
-      "passed": false,
-      "reason": "the agent made no change",
-      "costUsd": 0.8511586,
-      "costComplete": true,
-      "costByRole": {
-        "builder": 0.8511586,
-        "reviewer": 0,
-        "security": 0,
-        "lens": 0
-      },
-      "durationMs": 157534,
-      "timing": {
-        "steps": [
-          {
-            "step": "sandbox",
-            "ms": 516
-          },
-          {
-            "step": "clone",
-            "ms": 60010
-          },
-          {
-            "step": "install",
-            "ms": 5626
-          },
-          {
-            "step": "plan",
-            "role": "planner",
-            "ms": 50961
-          },
-          {
-            "step": "build",
-            "role": "builder",
-            "ms": 21140
-          },
-          {
-            "step": "fixes",
-            "ms": 18802
-          }
-        ],
-        "unaccountedMs": 479
-      },
-      "attempts": 1,
-      "reviewRounds": 0,
-      "reachedVerdict": false,
-      "reviews": [],
-      "agentSummary": "I changed nothing, as the plan said. Issue #1566 can't be built yet because PR #1564, which it depends on, is not in this branch.\n\n**What I checked**\n- PR #1564's commit `d6b3174c` is not in this checkout (`git cat-file` says it is not a valid object).\n- `grep -rn 'adoptPullRequestMerge\\|delivery_pull_request' src` finds nothing. There is no `repository.delivery` setting for the three guards to read, and no `adoptPullRequestMerge` to delete the branch from.\n- `git status` and `git diff HEAD` are empty, so A1 holds.\n- After `pnpm install --frozen-lockfile`, the improver and coordinator unit tests pass unchanged: `src/server/improver/decide.test.ts`, `src/server/coordinator/decide.test.ts` and `src/server/coordinator/unblock.test.ts`, 119 tests. That covers A2.\n\n**What I assumed:** that you do not want PR #1564 copied into this branch. Attempt 1 (`7a715c30`) did that and attempt 2 (`f5cb34c8`) reverted it, and a copy would clash with #1564's `0097` migration, its schema change and its changes to `await-ci.ts`.\n\n**Next step for a person:** merge PR #1564 into `workspace`, start `factory/1566` again from `workspace`, and run the issue again. That run should:\n1. **Improver:** add `delivery_pull_request` to `skipReason` in `src/server/improver/decide.ts`, with a case in `decide.test.ts`.\n2. **Reruns:** where a check would be rerun for such a repository, send the work back to the builder with the failing output instead. That is `src/server/coordinator/decide.ts:189` and the `rerun_checks` answer in `unblock.ts:162`. The tests assert that no rerun call reaches the fake GitHub.\n3. **Work branch:** after `adoptPullRequestMerge` records the merge, delete the work branch with `deleteBranch`, never the base. Test it in `pull-request-delivery.integration.test.ts`. That file's `nothingMerged()` forbids `deleteBranch`, so the new case has to allow it.\n\nLEARNED: In this checkout `origin/workspace` points to the same commit as `factory/1566` (`f5cb34c8`), so `git merge-base --is-ancestor <sha> origin/workspace` shows what this branch holds, not what is upstream."
-    },
-    {
-      "id": "getloopscale/loopfactory#1651",
-      "passed": true,
-      "reason": "approved",
-      "costUsd": 1.5989518999999999,
-      "costComplete": true,
-      "costByRole": {
-        "builder": 1.3988747999999998,
-        "reviewer": 0.09043529999999998,
-        "security": 0.0503754,
-        "lens": 0.059266400000000004
-      },
-      "durationMs": 611735,
-      "timing": {
-        "steps": [
-          {
-            "step": "sandbox",
-            "ms": 747
-          },
-          {
-            "step": "clone",
-            "ms": 60643
-          },
-          {
-            "step": "install",
-            "ms": 7625
-          },
-          {
-            "step": "plan",
-            "role": "planner",
-            "ms": 88137
-          },
-          {
-            "step": "build",
-            "role": "builder",
-            "ms": 76808
-          },
-          {
-            "step": "fixes",
-            "ms": 18482
-          },
-          {
-            "step": "checks",
-            "ms": 286854
-          },
-          {
-            "step": "test_proof",
-            "ms": 3365
-          },
-          {
-            "step": "review",
-            "role": "reviewer",
-            "ms": 47658
-          },
-          {
-            "step": "security",
-            "role": "security",
-            "ms": 8809
-          },
-          {
-            "step": "lens",
-            "role": "reviewer",
-            "ms": 11832
-          }
-        ],
-        "unaccountedMs": 775
-      },
-      "attempts": 1,
-      "reviewRounds": 1,
-      "reachedVerdict": true,
-      "reviews": [
-        {
-          "verdict": "approve",
-          "summary": "The verifies aggregate now takes the highest attempt from build and verify events of the current run, keeping the intake boundary and the count fallback. A new test covers a rework build that never reached the checks. The new SQL could not run here because there is no Postgres.",
-          "findings": [],
-          "tests": [
-            {
-              "command": "pnpm typecheck",
-              "result": "passed"
-            },
-            {
-              "command": "pnpm vitest run src/server/panel/panel.integration.test.ts",
-              "result": "not run",
-              "note": "no DATABASE_URL in the sandbox, so the integration tests cannot run"
-            }
-          ]
-        }
-      ],
-      "caseJudge": {
-        "advisory": true,
-        "verdict": {
-          "status": "unmeasured",
-          "command": "corepack enable && pnpm install --frozen-lockfile",
-          "reason": "Unsupported Vitest command: corepack enable && pnpm install --frozen-lockfile"
-        },
-        "durationMs": 5302
-      }
-    },
-    {
       "id": "getloopscale/loopfactory#1251",
       "passed": true,
       "reason": "approved",
@@ -1142,56 +994,6 @@
         },
         "durationMs": 5078
       }
-    },
-    {
-      "id": "getloopscale/loopfactory#1659",
-      "passed": false,
-      "reason": "the agent made no change",
-      "costUsd": 1.2043402,
-      "costComplete": true,
-      "costByRole": {
-        "builder": 1.2043402,
-        "reviewer": 0,
-        "security": 0,
-        "lens": 0
-      },
-      "durationMs": 173116,
-      "timing": {
-        "steps": [
-          {
-            "step": "sandbox",
-            "ms": 687
-          },
-          {
-            "step": "clone",
-            "ms": 62637
-          },
-          {
-            "step": "install",
-            "ms": 5665
-          },
-          {
-            "step": "plan",
-            "role": "planner",
-            "ms": 60771
-          },
-          {
-            "step": "build",
-            "role": "builder",
-            "ms": 19037
-          },
-          {
-            "step": "fixes",
-            "ms": 23845
-          }
-        ],
-        "unaccountedMs": 474
-      },
-      "attempts": 1,
-      "reviewRounds": 0,
-      "reachedVerdict": false,
-      "reviews": [],
-      "agentSummary": "I changed no files. Issue #1659 was already built and merged before this pass, and its unit tests pass here.\n\n- **Already merged:** commit d6cc0e00 (\"scoring: judges are calibrated against what happened to each pass, with no person labelling (#1659)\") is on `factory/1659`, and the branch has no difference from `workspace`.\n- **Tests run:** `pnpm exec vitest run` on `outcome.test.ts`, `calibration.test.ts`, `decide.test.ts` and `scorers.test.ts` in `src/server/scoring/`: 4 files, 68 tests, all passed. They show A1–A4, A6, and the `rerunDue` part of A8.\n- **Not run:** `calibration.integration.test.ts` and `apply.integration.test.ts`. They need Postgres, and this sandbox has none (`DATABASE_URL` is not set, and there is no `docker` or `psql`). So A5, A7 and the queueing part of A8 are proven only by those merged tests, which I could not run here. A9 can only be confirmed in production after deployment.\n\nWhat I assumed:\n- **Why the task came back:** I found no send-back reason, so I assumed it was queued again after the merge (for example, the label was added again). I did not add an artificial change, and an empty diff may be what the factory receives.\n- **`rework`:** I left it as it is, with no outcome label and `calibrated: false`. I read the issue's line \"the label already follows from `reworkSeen`\" as asking for nothing more.\n\nLEARNED: Issue #1659 (outcome labels for calibration) is already merged as d6cc0e00. Its code is in `src/server/scoring/outcome.ts` and `outcome-store.ts`, and the column was added by `drizzle/0099_outcome_labels.sql`.\nLEARNED: The sandbox has no Postgres (no `DATABASE_URL`, `docker` or `psql`), so `*.integration.test.ts` files can't run during a pass. Only the unit tests can."
     },
     {
       "id": "getloopscale/loopfactory#1357",
@@ -1675,56 +1477,6 @@
       }
     },
     {
-      "id": "getloopscale/loopfactory#1625",
-      "passed": false,
-      "reason": "the agent made no change",
-      "costUsd": 1.0682649999999998,
-      "costComplete": true,
-      "costByRole": {
-        "builder": 1.0682649999999998,
-        "reviewer": 0,
-        "security": 0,
-        "lens": 0
-      },
-      "durationMs": 245617,
-      "timing": {
-        "steps": [
-          {
-            "step": "sandbox",
-            "ms": 506
-          },
-          {
-            "step": "clone",
-            "ms": 64247
-          },
-          {
-            "step": "install",
-            "ms": 5720
-          },
-          {
-            "step": "plan",
-            "role": "planner",
-            "ms": 114715
-          },
-          {
-            "step": "build",
-            "role": "builder",
-            "ms": 40017
-          },
-          {
-            "step": "fixes",
-            "ms": 19923
-          }
-        ],
-        "unaccountedMs": 489
-      },
-      "attempts": 1,
-      "reviewRounds": 0,
-      "reachedVerdict": false,
-      "reviews": [],
-      "agentSummary": "I changed no files. The issue's behaviour was already on this branch in commit b1ef5752, and nothing I could run here fails.\n\n**Checks run in this sandbox:**\n- The five touched unit test files pass, 273 tests: `merge-queue-wait`, `merge-queue`, `ci-wait`, `panel/actions` and `github/pulls`.\n- In the planning turn, `tsc --noEmit` exited 0, Prettier was clean and ESLint reported 0 errors on the touched files.\n\n**Not run:** the two Postgres integration files, `pull-request-delivery.integration.test.ts` and `await-ci.integration.test.ts`. There is no `DATABASE_URL`, Postgres or Docker here, and the integration config refuses to load without them on purpose. So A1 and A2 (the two `integrate-after-ci` tests, in and out of the queue) are unconfirmed until the factory runs `pnpm test:integration`. I checked those tests by reading them: every helper they use exists, `sentBack` is reset before each test, and the guard against unexpected merge calls does not include `pullRequestInMergeQueue`.\n\n**Where each part of the issue already lives:**\n- **`integrate-after-ci`:** `take` in `src/server/factory/await-ci.ts` asks `mergeQueueHold` before a send-back, a merge of the base or a conflict send-back. While the pull request is queued, the task stays waiting and the reason goes into `result.inMergeQueue`, which the cron logs.\n- **Coordinator:** `mergeQueueWait` in `src/server/coordinator/merge-queue-wait.ts`, wired into `coordinate.ts`, turns any decision that would push to the branch into a `wait`.\n- **Panel:** `refuseWhileInMergeQueue` in `src/server/panel/actions.ts` refuses a send-back, guidance or a merge of the base with a reason a person can read.\n- **`conversation` job:** its ask turn never pushes, and guide mode goes through the panel refusal above.\n\n**Assumptions:**\n- This pass was most likely started because of the integration suites, which I couldn't run. If they fail, those two test files or `await-ci.ts` are where to look.\n- While a pull request stays queued, the `integrate_after_ci` log line repeats every 2 minutes. I left it, since the issue only asks that the reason be recorded.\n\nLEARNED: The integration suites (`*.integration.test.ts`) won't load without `DATABASE_URL`, and this sandbox has no Postgres or Docker, so only unit tests can run here.\nLEARNED: `src/test/fake-github.ts` uses `repo(name).mergeQueued` (pull numbers in the queue) and `repo(name).mergeQueues` (branch to merge method) to fake merge-queue state.\nLEARNED: `passLine` in `src/server/factory/pass-line.ts` logs a cron pass only when one of its result arrays is non-empty, so a new array field in a pass result shows up in the log."
-    },
-    {
       "id": "getloopscale/loopfactory#1557",
       "passed": false,
       "reason": "`set -e\ngit -C /work/work for-each-ref --format='%(refname) %(symref)' | while read -r ref target; do\n  [ \"$ref\" = \"refs/heads/factory/1557\" ] && continue\n  [ -n \"$target\" ] && continue\n  case \"$ref\" in\n    refs/tags/*) git -C /work/work merge-base --is-ancestor \"$ref\" e1c254c8f9faa394e32931a1eda2e1c696efcdb9 || git -C /work/work update-ref -d \"$ref\" || exit 1 ;;\n    *) met=$(git -C /work/work merge-base \"$ref\" e1c254c8f9faa394e32931a1eda2e1c696efcdb9 || true)\n       if [ -n \"$met\" ]; then git -C /work/work update-ref \"$ref\" \"$met\" || exit 1; else git -C /work/work update-ref -d \"$ref\" || exit 1; fi ;;\n  esac\ndone\ngit -C /work/work reflog expire --expire=now --all\ngit -C /work/work gc --prune=now --quiet` exited 124: timed out after 30000 ms",
@@ -2049,40 +1801,14 @@
         },
         "durationMs": 5106
       }
-    },
-    {
-      "id": "getloopscale/loopfactory#1552",
-      "passed": false,
-      "reason": "`set -e\ngit -C /work/work for-each-ref --format='%(refname) %(symref)' | while read -r ref target; do\n  [ \"$ref\" = \"refs/heads/factory/1552\" ] && continue\n  [ -n \"$target\" ] && continue\n  case \"$ref\" in\n    refs/tags/*) git -C /work/work merge-base --is-ancestor \"$ref\" 8eccfd8b37a7acd0fce916f1db0d662fbedf4c65 || git -C /work/work update-ref -d \"$ref\" || exit 1 ;;\n    *) met=$(git -C /work/work merge-base \"$ref\" 8eccfd8b37a7acd0fce916f1db0d662fbedf4c65 || true)\n       if [ -n \"$met\" ]; then git -C /work/work update-ref \"$ref\" \"$met\" || exit 1; else git -C /work/work update-ref -d \"$ref\" || exit 1; fi ;;\n  esac\ndone\ngit -C /work/work reflog expire --expire=now --all\ngit -C /work/work gc --prune=now --quiet` exited 124: timed out after 30000 ms",
-      "cause": "environment",
-      "costUsd": 0,
-      "costComplete": false,
-      "durationMs": 35141,
-      "timing": {
-        "steps": [
-          {
-            "step": "sandbox",
-            "ms": 550
-          },
-          {
-            "step": "clone",
-            "ms": 34590
-          }
-        ],
-        "unaccountedMs": 1
-      },
-      "attempts": 0,
-      "reviewRounds": 0,
-      "reachedVerdict": false,
-      "reviews": []
     }
   ],
   "spentUsd": 26.000309072,
   "summary": {
-    "cases": 24,
-    "passed": 18,
-    "passRate": 0.75,
-    "meanCostUsd": 1.05015255,
-    "meanDurationMs": 351957.25
+    "cases": 19,
+    "passed": 17,
+    "passRate": 0.8947368421052632,
+    "meanCostUsd": 1.0779444999999999,
+    "meanDurationMs": 380201.63157894736
   }
 }
