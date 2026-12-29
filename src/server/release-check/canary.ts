@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { stagingCookie, type StagingAccess } from './session'
+import { stagingHeaders, type StagingAccess } from './session'
 
 export const CANARY_LIMIT_MS = 10 * 60_000
 const POLL_MS = 10_000
@@ -30,16 +30,15 @@ export async function runCanary(
   }: { fetcher?: typeof fetch; now?: () => number; sleep?: (ms: number) => Promise<void> } = {},
 ): Promise<string | undefined> {
   const deadline = now() + CANARY_LIMIT_MS
-  let operation = 'sign in'
+  let operation = 'jobs'
   let waiting = 'start the canary'
   try {
-    const cookie = await stagingCookie(access, fetcher)
     async function request(path: string, body?: object) {
       operation = path
       const response = await fetcher(new URL('/api/panel/' + path, access.url), {
         method: body ? 'POST' : 'GET',
         headers: {
-          cookie,
+          ...stagingHeaders(access),
           ...(body && { 'content-type': 'application/json', 'x-loopzero-action': '1' }),
         },
         body: body && JSON.stringify(body),

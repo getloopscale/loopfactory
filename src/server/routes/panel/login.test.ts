@@ -1,56 +1,54 @@
+import { executeWebRequest } from 'loopzero/server/http'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { GET, POST } from './login'
-
-type Handler = (ctx: unknown) => Promise<Response>
-const call = (token: string, forwardedFor: string) =>
-  (POST as unknown as { handler: Handler }).handler({
-    body: { token },
-    request: new Request('http://localhost:3000/api/panel/login', {
-      method: 'POST',
-      headers: { 'x-forwarded-for': forwardedFor },
-    }),
-  })
+import * as routes from './login'
+import { GET, TOKEN_LOGIN_REMOVED } from './login'
 
 const TOKEN = 't'.repeat(40)
 
+const post = (body: unknown) =>
+  executeWebRequest(
+    new Request('http://localhost/api/panel/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-loopzero-action': '1' },
+      body: JSON.stringify(body),
+    }),
+    routes,
+  )
+
 afterEach(() => vi.unstubAllEnvs())
 
-describe('POST /api/panel/login', () => {
-  it('does not let a changing X-Forwarded-For skip the limit, and the right token still signs in', async () => {
+describe('POST /api/panel/login (#1756)', () => {
+  it('answers 401 to the old token value and creates no session', async () => {
     vi.stubEnv('FACTORY_PANEL_TOKEN', TOKEN)
     vi.stubEnv('FACTORY_PANEL_SECRET', 's'.repeat(40))
-    const statuses: number[] = []
-    for (let i = 0; i < 6; i++) statuses.push((await call('wrong', `10.0.0.${i}`)).status)
-    expect(statuses).toEqual([401, 401, 401, 401, 401, 429])
-    const right = await call(TOKEN, '10.0.0.99')
-    expect(right.status).toBe(200)
-    expect(right.headers.get('set-cookie')).toMatch(/^loopfactory_panel=/)
+    const response = await post({ token: TOKEN })
+    expect(response.status).toBe(401)
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect(await response.json()).toEqual({ error: 'login_refused', message: TOKEN_LOGIN_REMOVED })
+  })
+
+  it('answers 401 to any other value too, and never echoes it', async () => {
+    const response = await post({ token: 'guess-value' })
+    expect(response.status).toBe(401)
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect(await response.text()).not.toContain('guess-value')
   })
 })
 
 describe('GET /api/panel/login', () => {
   const status = async () =>
-    (await (GET as unknown as { handler: Handler }).handler({})) as unknown as {
+    (await (GET as unknown as { handler: (ctx: unknown) => Promise<unknown> }).handler({})) as {
       configured: boolean
       providers: string[]
     }
 
-  it('says sign-in is not configured when the token or the secret is missing', async () => {
+  it('says sign-in is not configured without an account provider, whatever the token', async () => {
     vi.stubEnv('FACTORY_PANEL_URL', '')
-    vi.stubEnv('FACTORY_PANEL_TOKEN', '')
-    vi.stubEnv('FACTORY_PANEL_SECRET', '')
-    expect(await status()).toEqual({ configured: false, providers: [] })
-    vi.stubEnv('FACTORY_PANEL_TOKEN', TOKEN)
-    expect(await status()).toEqual({ configured: false, providers: [] })
-  })
-
-  it('says it is configured and answers neither credential', async () => {
     vi.stubEnv('FACTORY_PANEL_TOKEN', TOKEN)
     vi.stubEnv('FACTORY_PANEL_SECRET', 's'.repeat(40))
-    vi.stubEnv('FACTORY_PANEL_URL', '')
     const answer = await status()
-    expect(answer).toEqual({ configured: true, providers: [] })
+    expect(answer).toEqual({ configured: false, providers: [] })
     expect(JSON.stringify(answer)).not.toContain(TOKEN)
   })
 
@@ -62,7 +60,7 @@ describe('GET /api/panel/login', () => {
     vi.stubEnv('FACTORY_GITHUB_OAUTH_CLIENT_ID', 'gh-client')
     vi.stubEnv('FACTORY_GITHUB_OAUTH_CLIENT_SECRET', 'gh-client-secret-value')
     const answer = await status()
-    expect(answer.providers).toEqual(['github'])
+    expect(answer).toEqual({ configured: true, providers: ['github'] })
     expect(JSON.stringify(answer)).not.toContain('gh-client-secret-value')
   })
 })

@@ -7,12 +7,15 @@ import { LOCK_SECONDS } from './src/server/factory/lease'
 import { isServerOnly, isWorkerOnly, mainProcessCronLock } from './src/server/factory/worker-only'
 
 import { activateClient, BUILD_DIR, STAGE_DIR } from './src/server/ops/client-assets'
+import { retiredCredentials } from './src/server/panel/retired-credentials'
 import { traceBase } from './src/server/trace/contract'
 
 if (process.argv[2] === 'start' && !isWorkerOnly()) activateClient()
 
 // A LoopTrace base outside the LoopScale Console contract stops the factory here, before it serves or runs a job.
 traceBase()
+// The shared panel token is gone (#1756): its staging variables stop the factory here, naming the key to set.
+retiredCredentials()
 
 /**
  * The project has two surfaces, and one of them is the whole backend.

@@ -12,19 +12,20 @@ import {
   passEgress,
   prepareBrowser,
   SHOTS_DIR,
-  stagingCookie,
+  stagingHeaders,
+  stagingKeyCheck,
   WORK_DIR,
   type SessionDeps,
 } from './session'
 
-const ACCESS = { url: 'https://staging.example:8443/', token: 'the-owner-token' }
-const signedIn = () =>
-  new Response('{"ok":true}', {
-    headers: { 'set-cookie': 'loopfactory_panel=sealed; Path=/; HttpOnly; Max-Age=604800' },
-  })
+const KEY = 'lfk_' + 'k'.repeat(43)
+const ACCESS = { url: 'https://staging.example:8443/', key: KEY }
 
 /** A provider that records each spec and stop, a harness that answers `result`, and the commands that ran. */
-function world(result: Partial<HarnessResult> = {}, fetched: () => Response = signedIn) {
+function world(
+  result: Partial<HarnessResult> = {},
+  answered: () => Response = () => Response.json({}),
+) {
   const specs: SandboxSpec[] = []
   const commands: string[] = []
   const inputs: HarnessInput[] = []
@@ -55,45 +56,71 @@ function world(result: Partial<HarnessResult> = {}, fetched: () => Response = si
       return { ok: true, summary: '{"passed":true,"observed":"fine"}', ...result }
     },
   } as unknown as CodingHarness
-  const fetchImpl = vi.fn(async () => fetched()) as unknown as typeof fetch
+  const fetchImpl = vi.fn(async () => answered()) as unknown as typeof fetch
   const deps: SessionDeps = { sandbox, harness: () => harness, roundId: 3, fetch: fetchImpl }
   return { deps, specs, commands, inputs, fetchImpl, stops: () => stops }
 }
 
-describe('signing in to the staging panel', () => {
-  it('posts the token to the login of the panel and keeps only the cookie pair', async () => {
+describe('reaching the staging panel (#1756)', () => {
+  it('sends the machine key as a bearer, and nothing as a cookie', () => {
+    expect(stagingHeaders(ACCESS)).toEqual({ authorization: `Bearer ${KEY}` })
+  })
+
+  it('checks the key with one read of the panel, as a bearer and never in the address', async () => {
     const { fetchImpl } = world()
 
-    expect(await stagingCookie(ACCESS, fetchImpl)).toBe('loopfactory_panel=sealed')
+    await stagingKeyCheck(ACCESS, fetchImpl)
 
     const [url, init] = vi.mocked(fetchImpl).mock.calls[0]
-    expect(String(url)).toBe('https://staging.example:8443/api/panel/login')
-    expect(init?.method).toBe('POST')
-    expect(JSON.parse(String(init?.body))).toEqual({ token: 'the-owner-token' })
+    expect(String(url)).toBe('https://staging.example:8443/api/panel/setup')
+    expect(String(url)).not.toContain(KEY)
+    expect(init?.method ?? 'GET').toBe('GET')
+    expect(init?.headers).toEqual({ authorization: `Bearer ${KEY}` })
   })
 
-  it('sends the action header the panel requires of every write, without which it answers 403', async () => {
-    const { fetchImpl } = world()
+  it.each([401, 403, 503])(
+    'says what the panel answered (%i) when it refuses the key, and never the key',
+    async (status) => {
+      const { fetchImpl } = world({}, () => new Response(KEY, { status }))
 
-    await stagingCookie(ACCESS, fetchImpl)
+      const error = await stagingKeyCheck(ACCESS, fetchImpl).catch((e: Error) => e)
 
-    const headers = new Headers(vi.mocked(fetchImpl).mock.calls[0][1]?.headers)
-    expect(headers.get('x-loopzero-action')).toBe('1')
+      expect((error as Error).message).toBe(
+        `the staging panel answered ${status} to FACTORY_RELEASE_CHECK_STAGING_KEY`,
+      )
+      expect((error as Error).message).not.toContain(KEY)
+    },
+  )
+
+  it('keeps no cookie the panel sets: a pass carries only its key', async () => {
+    const { deps, specs } = world(
+      {},
+      () =>
+        new Response('{}', {
+          headers: { 'set-cookie': 'loopfactory_panel=sealed; Path=/; HttpOnly' },
+        }),
+    )
+
+    await agentWith(deps, ACCESS)('Do the journey.', 'explorer')
+
+    const staging = specs[0].egress?.find((rule) => rule.domain === 'staging.example')
+    expect(staging?.headers).toEqual({ authorization: `Bearer ${KEY}` })
+    expect(JSON.stringify(specs[0].egress)).not.toContain('sealed')
   })
 
-  it('says what the panel answered when it refuses, and never the token', async () => {
-    const { fetchImpl } = world({}, () => new Response('no', { status: 401 }))
-
-    const error = await stagingCookie(ACCESS, fetchImpl).catch((e: Error) => e)
-
-    expect((error as Error).message).toBe('the staging panel answered 401 to the sign-in')
-    expect((error as Error).message).not.toContain('the-owner-token')
-  })
-
-  it('refuses a sign-in that set no cookie', async () => {
-    const { fetchImpl } = world({}, () => new Response('{"ok":true}'))
-
-    await expect(stagingCookie(ACCESS, fetchImpl)).rejects.toThrow('without a session cookie')
+  it('cancels the check when its signal is aborted', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    await expect(
+      stagingKeyCheck(
+        ACCESS,
+        async (_, options) => {
+          options?.signal?.throwIfAborted()
+          return Response.json({})
+        },
+        controller.signal,
+      ),
+    ).rejects.toThrow()
   })
 })
 
@@ -101,8 +128,8 @@ describe('what a pass may reach', () => {
   it('signs only the staging host, and leaves GitHub and npm unsigned', () => {
     const agent = [{ domain: 'api.provider.example', headers: { 'x-api-key': 'k' } }]
 
-    expect(passEgress(ACCESS.url, 'loopfactory_panel=sealed', agent)).toEqual([
-      { domain: 'staging.example', headers: { cookie: 'loopfactory_panel=sealed' } },
+    expect(passEgress(ACCESS, agent)).toEqual([
+      { domain: 'staging.example', headers: { authorization: `Bearer ${KEY}` } },
       { domain: 'github.com' },
       { domain: 'registry.npmjs.org' },
       { domain: 'api.provider.example', headers: { 'x-api-key': 'k' } },
@@ -230,11 +257,13 @@ describe('one agent pass', () => {
   })
 
   it('keeps the token and the cookie out of the prompt', async () => {
-    const { deps, inputs } = world()
+    const { deps, inputs, specs } = world()
 
     await agentWith(deps, ACCESS)('Do the journey.', 'explorer')
 
     expect(JSON.stringify(inputs)).not.toMatch(/the-owner-token|sealed/)
+    expect(JSON.stringify(inputs)).not.toContain(KEY)
+    expect(JSON.stringify(specs[0].egress)).toContain(`Bearer ${KEY}`)
   })
 
   it.each([
@@ -277,23 +306,21 @@ describe('one agent pass', () => {
 
     expect(await agentWith(deps, ACCESS)('p', 'explorer')).toEqual({
       ok: false,
-      reason: 'the staging panel answered 503 to the sign-in',
+      reason: 'the staging panel answered 503 to FACTORY_RELEASE_CHECK_STAGING_KEY',
     })
     expect(specs).toEqual([])
   })
-})
 
-it('cancels an owner sign-in when the gate expires', async () => {
-  const controller = new AbortController()
-  controller.abort()
-  await expect(
-    stagingCookie(
-      ACCESS,
-      async (_, options) => {
-        options?.signal?.throwIfAborted()
-        return signedIn()
-      },
-      controller.signal,
-    ),
-  ).rejects.toThrow()
+  it.each([401, 403])(
+    'starts no sandbox when staging refuses the key (%i: revoked, expired or of another scope)',
+    async (status) => {
+      const { deps, specs } = world({}, () => new Response(null, { status }))
+
+      expect(await agentWith(deps, ACCESS)('p', 'explorer')).toEqual({
+        ok: false,
+        reason: `the staging panel answered ${status} to FACTORY_RELEASE_CHECK_STAGING_KEY`,
+      })
+      expect(specs).toEqual([])
+    },
+  )
 })

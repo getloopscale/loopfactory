@@ -343,32 +343,38 @@ describe('the Setup staging reports (#1203)', () => {
 })
 
 describe('readSetup', () => {
-  const ACCESS = { url: 'https://staging.example/panel', token: 'owner-token-secret' }
-  const signIn = () =>
-    new Response('{}', { headers: { 'set-cookie': 'loopfactory_panel=sealed; Path=/; HttpOnly' } })
+  const ACCESS = { url: 'https://staging.example/panel', key: 'lfk_' + 's'.repeat(43) }
   const staging = (setup: () => Response) => {
-    const asked: { url: string; cookie: string | null }[] = []
+    const asked: { url: string; authorization: string | null; cookie: string | null }[] = []
     const fetcher = (async (url: URL, init?: RequestInit) => {
-      asked.push({ url: String(url), cookie: new Headers(init?.headers).get('cookie') })
-      return String(url).endsWith('/login') ? signIn() : setup()
+      const headers = new Headers(init?.headers)
+      asked.push({
+        url: String(url),
+        authorization: headers.get('authorization'),
+        cookie: headers.get('cookie'),
+      })
+      return setup()
     }) as unknown as typeof fetch
     return { asked, fetcher }
   }
 
-  it('signs in as the owner and reads the report with the session', async () => {
+  it('reads the report with the machine key as a bearer, in one request and no sign-in', async () => {
     const s = staging(() => new Response(JSON.stringify(UNCONFIGURED.report)))
     expect(await readSetup(ACCESS, s.fetcher)).toEqual(UNCONFIGURED)
-    expect(s.asked.at(-1)).toEqual({
-      url: 'https://staging.example/api/panel/setup',
-      cookie: 'loopfactory_panel=sealed',
-    })
+    expect(s.asked).toEqual([
+      {
+        url: 'https://staging.example/api/panel/setup',
+        authorization: `Bearer ${ACCESS.key}`,
+        cookie: null,
+      },
+    ])
   })
 
-  it('says what the panel answered to a refused sign-in or read, never the token', async () => {
+  it('says what the panel answered to a refused key or read, never the key', async () => {
     const refused = (async () => new Response('', { status: 401 })) as unknown as typeof fetch
     const read = await readSetup(ACCESS, refused)
-    expect(read).toEqual({ error: 'the staging panel answered 401 to the sign-in' })
-    expect(JSON.stringify(read)).not.toContain(ACCESS.token)
+    expect(read).toEqual({ error: '/api/panel/setup answered 401' })
+    expect(JSON.stringify(read)).not.toContain(ACCESS.key)
     expect(
       await readSetup(ACCESS, staging(() => new Response('', { status: 503 })).fetcher),
     ).toEqual({ error: '/api/panel/setup answered 503' })
@@ -515,14 +521,15 @@ describe('stagingPreflight and the repositories', () => {
 })
 
 describe('readRepositories', () => {
-  const ACCESS = { url: 'https://staging.example/panel', token: 'owner-token-secret' }
+  const ACCESS = { url: 'https://staging.example/panel', key: 'lfk_' + 'r'.repeat(43) }
   const staging = (list: () => Response) => {
-    const asked: { url: string; cookie: string | null }[] = []
+    const asked: { url: string; authorization: string | null }[] = []
     const fetcher = (async (url: URL, init?: RequestInit) => {
-      asked.push({ url: String(url), cookie: new Headers(init?.headers).get('cookie') })
-      return String(url).endsWith('/login')
-        ? new Response('{}', { headers: { 'set-cookie': 'loopfactory_panel=sealed; Path=/' } })
-        : list()
+      asked.push({
+        url: String(url),
+        authorization: new Headers(init?.headers).get('authorization'),
+      })
+      return list()
     }) as unknown as typeof fetch
     return { asked, fetcher }
   }
@@ -531,13 +538,15 @@ describe('readRepositories', () => {
       JSON.stringify({ ...LISTED, agents: [], installations: [], error: null, ...extra }),
     )
 
-  it('signs in as the owner and reads the list with the session', async () => {
+  it('reads the list with the machine key as a bearer, in one request', async () => {
     const s = staging(() => view({}))
     expect(await readRepositories(ACCESS, s.fetcher)).toEqual(LISTED)
-    expect(s.asked.at(-1)).toEqual({
-      url: 'https://staging.example/api/panel/repositories',
-      cookie: 'loopfactory_panel=sealed',
-    })
+    expect(s.asked).toEqual([
+      {
+        url: 'https://staging.example/api/panel/repositories',
+        authorization: `Bearer ${ACCESS.key}`,
+      },
+    ])
   })
 
   it('is an error when the App is not connected or GitHub could not be asked', async () => {
@@ -555,8 +564,8 @@ describe('readRepositories', () => {
   it('is an error for a refusal, an answer that is not a list, or a failed read', async () => {
     const refused = (async () => new Response('', { status: 401 })) as unknown as typeof fetch
     const read = await readRepositories(ACCESS, refused)
-    expect(read).toEqual({ error: 'the staging panel answered 401 to the sign-in' })
-    expect(JSON.stringify(read)).not.toContain(ACCESS.token)
+    expect(read).toEqual({ error: '/api/panel/repositories answered 401' })
+    expect(JSON.stringify(read)).not.toContain(ACCESS.key)
     expect(
       await readRepositories(ACCESS, staging(() => new Response('', { status: 503 })).fetcher),
     ).toEqual({ error: '/api/panel/repositories answered 503' })
@@ -697,7 +706,7 @@ describe('deployStaging', () => {
       ...env,
       PATH: '/bin',
       GITHUB_APP_PRIVATE_KEY: 'caller',
-      FACTORY_SELF_DEPLOY_STAGING_TOKEN: 'owner',
+      FACTORY_SELF_DEPLOY_STAGING_KEY: 'lfk_owner',
       UNRELATED_SECRET: 'private',
     }
     await deployStaging(
@@ -707,7 +716,7 @@ describe('deployStaging', () => {
       async (command, args, options) => {
         expect(options.env.PATH).toBe('/bin')
         expect(options.env.GITHUB_APP_PRIVATE_KEY).toBeUndefined()
-        expect(options.env.FACTORY_SELF_DEPLOY_STAGING_TOKEN).toBeUndefined()
+        expect(options.env.FACTORY_SELF_DEPLOY_STAGING_KEY).toBeUndefined()
         expect(options.env.UNRELATED_SECRET).toBeUndefined()
         return run(command, args, options)
       },
@@ -715,6 +724,29 @@ describe('deployStaging', () => {
     )
     expect(calls).toContain('git checkout --detach ' + SHA)
     expect(calls).toContain('pnpm build')
+  })
+
+  it('gives the staging commands of a release check round none of the machine keys (#1756)', async () => {
+    const { here, run, env } = setup()
+    const seen: (string | undefined)[] = []
+    await deployStaging(
+      'v0.24.0',
+      {
+        ...env,
+        FACTORY_RELEASE_CHECK_STAGING_KEY: 'lfk_round',
+        FACTORY_SELF_DEPLOY_STAGING_KEY: 'lfk_gate',
+      },
+      here,
+      async (command, args, options) => {
+        seen.push(
+          options.env.FACTORY_RELEASE_CHECK_STAGING_KEY,
+          options.env.FACTORY_SELF_DEPLOY_STAGING_KEY,
+        )
+        return run(command, args, options)
+      },
+    )
+    expect(seen.length).toBeGreaterThan(0)
+    expect(seen.every((value) => value === undefined)).toBe(true)
   })
 
   it('fetches the tag, checks it out, installs, builds, migrates staging and restarts only staging', async () => {

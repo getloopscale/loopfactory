@@ -1,50 +1,68 @@
+import { createSessionManagerWeb } from 'loopzero/server/auth'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { mintKey } from './machine-keys'
+import { panelSessions } from './oauth'
+import * as session from './session'
 import {
-  login,
-  loginConfigured,
   logoutHeaders,
+  namesAccount,
   ownerFromNodeRequest,
   sessionFromNodeRequest,
   subjectOfSession,
-  tokenMatches,
 } from './session'
 
-const TOKEN = 't'.repeat(40)
 const SECRET = 's'.repeat(40)
-const env = { FACTORY_PANEL_TOKEN: TOKEN, FACTORY_PANEL_SECRET: SECRET }
+const env = { FACTORY_PANEL_SECRET: SECRET }
 
 const cookieOf = (headers: Headers) => (headers.get('set-cookie') ?? '').split(';')[0]
 const nodeRequest = (cookie: string) => ({ headers: { cookie } }) as never
 
-describe('tokenMatches', () => {
-  it('accepts the token and nothing else', () => {
-    expect(tokenMatches(TOKEN, TOKEN)).toBe(true)
-    expect(tokenMatches(`${TOKEN}x`, TOKEN)).toBe(false)
-    expect(tokenMatches('', TOKEN)).toBe(false)
+/** A panel cookie sealed with the secret, holding whatever shape a sign-in once wrote. */
+async function cookieWith(session: object, secret = SECRET): Promise<string> {
+  const headers = new Headers()
+  await createSessionManagerWeb<object>({
+    secret,
+    cookieName: 'loopfactory_panel',
+    maxAge: 3600,
+  }).createSession(headers, session)
+  return (headers.get('set-cookie') ?? '').split(';')[0] as string
+}
+
+/** The headers of an owner sign-in with an account, as the OAuth callback writes them. */
+async function accountSignIn(via = 'github:6766298', secret = SECRET): Promise<Headers> {
+  const headers = new Headers()
+  await panelSessions(secret).createSessionWeb?.(headers, { kind: 'owner', via })
+  return headers
+}
+
+describe('the token login is gone (#1756)', () => {
+  it('exports no token comparison and no token sign-in', () => {
+    expect(session).not.toHaveProperty('tokenMatches')
+    expect(session).not.toHaveProperty('login')
+    expect(session).not.toHaveProperty('loginConfigured')
+    expect(session).not.toHaveProperty('NOT_CONFIGURED')
   })
 
-  it('accepts nothing when the expected token is missing or too short to be one', () => {
-    expect(tokenMatches('', undefined)).toBe(false)
-    expect(tokenMatches('short', 'short')).toBe(false)
+  it('never takes a machine key sent as the panel cookie', async () => {
+    const { key } = mintKey({ name: 'gate', scope: 'self_deploy_gate', days: 30 }, 'owner:github:1')
+    expect(await sessionFromNodeRequest(nodeRequest(`loopfactory_panel=${key}`), env)).toBeNull()
+    expect(await ownerFromNodeRequest(nodeRequest(`loopfactory_panel=${key}`), env)).toBe(false)
   })
 })
 
 describe('login', () => {
-  it('issues a session cookie for the right token, and that cookie signs the owner in', async () => {
-    const outcome = await login(TOKEN, 'client-ok', env)
-    expect(outcome.ok).toBe(true)
-    if (!outcome.ok) return
-    const cookie = cookieOf(outcome.headers)
+  it('issues an HttpOnly session cookie for an owner account, and that cookie signs the owner in', async () => {
+    const headers = await accountSignIn()
+    const cookie = cookieOf(headers)
     expect(cookie).toMatch(/^loopfactory_panel=/)
-    expect(outcome.headers.get('set-cookie')).toMatch(/HttpOnly/i)
+    expect(headers.get('set-cookie')).toMatch(/HttpOnly/i)
     expect(await ownerFromNodeRequest(nodeRequest(cookie), env)).toBe(true)
   })
 
   it('issues a cookie that lasts one week', async () => {
-    const outcome = await login(TOKEN, 'client-week', env)
-    if (!outcome.ok) throw new Error('login failed')
-    expect(outcome.headers.get('set-cookie')).toMatch(/(^|;\s*)Max-Age=604800(;|$)/i)
+    const headers = await accountSignIn()
+    expect(headers.get('set-cookie')).toMatch(/(^|;\s*)Max-Age=604800(;|$)/i)
   })
 
   describe('in production', () => {
@@ -56,90 +74,59 @@ describe('login', () => {
       vi.stubEnv('NODE_ENV', 'production')
       // In production LoopZero refuses a secret that does not look generated.
       const secret = '3f9a1c7e5b2d8046af13ce97b5d20e8c4a6f1b3d9e7c5a20'
-      const outcome = await login(TOKEN, 'client-production', {
-        ...env,
-        FACTORY_PANEL_SECRET: secret,
-      })
-      if (!outcome.ok) throw new Error('login failed')
-      expect(outcome.headers.get('set-cookie')).toMatch(/(^|;\s*)Secure(;|$)/i)
+      const headers = await accountSignIn('google:boss@example.com', secret)
+      expect(headers.get('set-cookie')).toMatch(/(^|;\s*)Secure(;|$)/i)
     })
-  })
-
-  it('refuses a wrong token, and refuses wrong ones with 429 after five', async () => {
-    const statuses: number[] = []
-    for (let i = 0; i < 7; i++) {
-      const outcome = await login('wrong', 'client-bad', env)
-      statuses.push(outcome.ok ? 200 : outcome.status)
-    }
-    expect(statuses).toEqual([401, 401, 401, 401, 401, 429, 429])
-    // Another client is not affected.
-    expect(await login('wrong', 'client-other', env)).toMatchObject({ status: 401 })
-  })
-
-  it('lets the right token sign in after five wrong ones', async () => {
-    for (let i = 0; i < 5; i++) await login('wrong', 'client-owner', env)
-    const outcome = await login(TOKEN, 'client-owner', env)
-    if (!outcome.ok) throw new Error(`login refused: ${outcome.status}`)
-    expect(await ownerFromNodeRequest(nodeRequest(cookieOf(outcome.headers)), env)).toBe(true)
-    // A sign-in clears the count, so a later slip is a plain 401.
-    expect(await login('wrong', 'client-owner', env)).toMatchObject({ status: 401 })
   })
 
   it('says it is not configured instead of letting anyone in', async () => {
-    expect(await login(TOKEN, 'c', {})).toMatchObject({ ok: false, status: 503 })
-    expect(await login(TOKEN, 'c', { FACTORY_PANEL_TOKEN: TOKEN })).toMatchObject({ status: 503 })
-    expect(await login(TOKEN, 'c', { ...env, FACTORY_PANEL_SECRET: 'short' })).toMatchObject({
-      status: 503,
+    const cookie = cookieOf(await accountSignIn())
+    expect(await sessionFromNodeRequest(nodeRequest(cookie), {})).toBeNull()
+    expect(
+      await sessionFromNodeRequest(nodeRequest(cookie), { FACTORY_PANEL_TOKEN: 't'.repeat(40) }),
+    ).toBeNull()
+    expect(
+      await sessionFromNodeRequest(nodeRequest(cookie), { ...env, FACTORY_PANEL_SECRET: 'short' }),
+    ).toBeNull()
+    expect(await sessionFromNodeRequest(nodeRequest(cookie), env)).toEqual({
+      owner: true,
+      via: 'github:6766298',
     })
-    expect(await login('short', 'c', { ...env, FACTORY_PANEL_TOKEN: 'short' })).toMatchObject({
-      status: 503,
-    })
-  })
-
-  it('names the two variables when it is not configured', async () => {
-    const outcome = await login(TOKEN, 'c', {})
-    if (outcome.ok) throw new Error('signed in with nothing configured')
-    expect(outcome.reason).toContain('FACTORY_PANEL_TOKEN')
-    expect(outcome.reason).toContain('FACTORY_PANEL_SECRET')
-  })
-})
-
-describe('loginConfigured', () => {
-  it('agrees with login on what can sign anyone in', async () => {
-    const cases: NodeJS.ProcessEnv[] = [
-      {},
-      { FACTORY_PANEL_TOKEN: TOKEN },
-      { FACTORY_PANEL_SECRET: SECRET },
-      { ...env, FACTORY_PANEL_SECRET: 'short' },
-      { ...env, FACTORY_PANEL_TOKEN: 'short' },
-      env,
-    ]
-    const answers = await Promise.all(
-      cases.map(async (e, i) => {
-        const outcome = await login('wrong', `client-configured-${i}`, e)
-        return [loginConfigured(e), outcome.ok || outcome.status !== 503]
-      }),
-    )
-    for (const [configured, usable] of answers) expect(configured).toBe(usable)
-    expect(answers.map(([configured]) => configured)).toEqual([
-      false,
-      false,
-      false,
-      false,
-      false,
-      true,
-    ])
   })
 })
 
 describe('the owner session', () => {
+  it('signs in the owner whose cookie names the account that proved it', async () => {
+    const cookie = await cookieWith({ owner: true, via: 'github:6766298' })
+    expect(await ownerFromNodeRequest(nodeRequest(cookie), env)).toBe(true)
+  })
+
+  it('is nobody for a cookie the token login wrote, or one that names no account', async () => {
+    for (const session of [
+      { owner: true, via: 'token' },
+      { owner: true },
+      { owner: true, via: '' },
+    ]) {
+      const cookie = await cookieWith(session)
+      expect(await sessionFromNodeRequest(nodeRequest(cookie), env)).toBeNull()
+      expect(await ownerFromNodeRequest(nodeRequest(cookie), env)).toBe(false)
+    }
+  })
+
+  it('reads FACTORY_PANEL_TOKEN never: setting it lets nobody in', async () => {
+    const cookie = await cookieWith({ owner: true, via: 'token' })
+    expect(
+      await ownerFromNodeRequest(nodeRequest(cookie), {
+        ...env,
+        FACTORY_PANEL_TOKEN: 't'.repeat(40),
+      }),
+    ).toBe(false)
+  })
+
   it('is not valid without a cookie, with a forged one, or with another secret', async () => {
     expect(await ownerFromNodeRequest(nodeRequest(''), env)).toBe(false)
     expect(await ownerFromNodeRequest(nodeRequest('loopfactory_panel=forged'), env)).toBe(false)
-
-    const outcome = await login(TOKEN, 'client-secret', env)
-    if (!outcome.ok) throw new Error('login failed')
-    const cookie = cookieOf(outcome.headers)
+    const cookie = await cookieWith({ owner: true, via: 'google:boss@example.com' })
     expect(
       await ownerFromNodeRequest(nodeRequest(cookie), {
         ...env,
@@ -152,21 +139,24 @@ describe('the owner session', () => {
   it('is cleared by logging out', () => {
     expect(logoutHeaders(env).get('set-cookie')).toMatch(/loopfactory_panel=;|Max-Age=0|Expires=/i)
   })
+
+  it('names an account only as <provider>:<account>', () => {
+    expect(namesAccount('github:1')).toBe(true)
+    expect(namesAccount('google:a@b.c')).toBe(true)
+    for (const via of ['token', '', undefined, 'legacy', ':x'])
+      expect(namesAccount(via)).toBe(false)
+  })
 })
 
 describe('the subject of a session (#1192)', () => {
-  it('is the owner for the token login, recorded as the token', async () => {
-    const outcome = await login(TOKEN, 'subject-client', env)
-    if (!outcome.ok) throw new Error('login failed')
-    const session = await sessionFromNodeRequest(
-      nodeRequest(cookieOf(outcome.headers) as string),
-      env,
-    )
-    expect(session).toEqual({ owner: true, via: 'token' })
+  it('is the owner recorded by the account that signed in', async () => {
+    const cookie = await cookieWith({ owner: true, via: 'github:6766298' })
+    const session = await sessionFromNodeRequest(nodeRequest(cookie), env)
+    expect(session).toEqual({ owner: true, via: 'github:6766298' })
     expect(await subjectOfSession(session, async () => null)).toEqual({
       id: 'owner',
       role: 'owner',
-      actor: 'owner:token',
+      actor: 'owner:github:6766298',
     })
   })
 

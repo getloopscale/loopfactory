@@ -2,40 +2,32 @@ import { route } from 'loopzero/server/define'
 import { z } from 'zod'
 
 import { enabledProviders } from '../../panel/oauth'
-import { login, loginConfigured } from '../../panel/session'
+
+/** What a token sign-in is told: the shared token login is gone (#1756), whatever value it sends. */
+export const TOKEN_LOGIN_REMOVED =
+  'the panel token login was removed: sign in with the owner account, or send a machine key as a bearer'
 
 /**
- * Every caller counts as one client. The handler gets no socket address, and a forwarded header is
- * whatever the caller typed, so keying on it would let a caller skip the limit by changing it (#825).
- * Wrong guesses from anyone share one budget; the right token always signs in.
- */
-const CLIENT = 'panel'
-
-/**
- * Whether the panel can sign anyone in, so the login page can say why it cannot before a token is
- * typed (#1103), and which providers it may offer as buttons. It answers booleans and names, never a
- * credential.
+ * Whether the panel can sign anyone in, so the login page can say why it cannot (#1103), and which accounts it
+ * offers as buttons. The owner signs in only with an account the environment names (#1756). It answers booleans
+ * and names, never a credential.
  */
 export const GET = route()
   .policy('public')
-  .handler(async () => ({ configured: loginConfigured(), providers: enabledProviders() }))
+  .handler(async () => {
+    const providers = enabledProviders()
+    return { configured: providers.length > 0, providers }
+  })
   .build()
 
+/**
+ * The old token sign-in. It signs nobody in and sets no cookie, whatever it is sent, so a caller still holding the
+ * shared token learns why instead of getting a 404.
+ */
 export const POST = route()
-  // Nobody is signed in yet; the token in the body is what proves the owner.
   .policy('public')
-  .body(z.object({ token: z.string().min(1).max(500) }))
-  .handler(async ({ body }) => {
-    const outcome = await login(body.token, CLIENT)
-    if (!outcome.ok) {
-      return Response.json(
-        { error: 'login_refused', message: outcome.reason },
-        { status: outcome.status },
-      )
-    }
-    return new Response(JSON.stringify({ ok: true }), {
-      status: 200,
-      headers: new Headers([...outcome.headers.entries(), ['content-type', 'application/json']]),
-    })
-  })
+  .body(z.object({ token: z.string().max(500) }).partial())
+  .handler(async () =>
+    Response.json({ error: 'login_refused', message: TOKEN_LOGIN_REMOVED }, { status: 401 }),
+  )
   .build()
