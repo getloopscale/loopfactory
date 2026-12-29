@@ -7,12 +7,14 @@ import {
   agentRun,
   finding,
   metricPoint,
+  overlayAdjustment,
   repository,
   review,
   reviewPattern,
   stageEvent,
   task,
 } from '../db/schema'
+import { loadOverlay } from '../factory/overlay'
 import { METRIC_NAMES, METRICS } from '../metrics/config'
 
 const DAYS = 14
@@ -34,7 +36,7 @@ export async function repositoryDetail(
   now = new Date(),
 ): Promise<RepositoryDetail | null> {
   const [repo] = await db
-    .select({ enabled: repository.enabled })
+    .select({ id: repository.id, enabled: repository.enabled })
     .from(repository)
     .where(eq(repository.fullName, fullName))
   if (!repo?.enabled) return null
@@ -168,6 +170,36 @@ export async function repositoryDetail(
     indicators,
     costByRole,
     reviewRounds: await reviewRounds(db, fullName, since),
+    ...(await overlayOf(db, repo.id)),
+  }
+}
+
+/** The active overlay of the repository and every adjustment of it, newest first (#1731). */
+async function overlayOf(
+  db: Database,
+  repositoryId: number,
+): Promise<Pick<RepositoryDetail, 'overlay' | 'adjustments'>> {
+  const rows = await db
+    .select()
+    .from(overlayAdjustment)
+    .where(eq(overlayAdjustment.repositoryId, repositoryId))
+    .orderBy(desc(overlayAdjustment.id))
+  return {
+    overlay: (await loadOverlay(db, repositoryId)) ?? null,
+    adjustments: rows.map((a) => ({
+      id: a.id,
+      proposedBy: a.proposedBy,
+      change: a.change,
+      reason: a.reason,
+      mode: a.mode,
+      state: a.state,
+      refusal: a.refusalDetail,
+      measure: a.measure,
+      measureReason: a.measureReason,
+      appliedAt: a.appliedAt?.toISOString() ?? null,
+      measuredAt: a.measuredAt?.toISOString() ?? null,
+      createdAt: a.createdAt.toISOString(),
+    })),
   }
 }
 
