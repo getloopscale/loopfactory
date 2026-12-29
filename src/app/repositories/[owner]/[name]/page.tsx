@@ -1,10 +1,27 @@
-import { Table } from '@getloopscale/ui'
-import type { ReactNode } from 'react'
+import { Button, Table } from '@getloopscale/ui'
+import { useState, type ReactNode } from 'react'
 import { Link, useParams } from 'react-router'
 
+import {
+  ADJUSTMENT_INDICATORS,
+  type AdjustmentState,
+  type Overlay,
+  type OverlayChange,
+} from '../../../../shared/overlay'
 import type { RepositoryDetail } from '../../../../shared/panel'
-import { PageHeader, Pane, Surface, Workbench } from '../../../components/ui/Surface'
+import { post } from '../../../lib/api'
+import {
+  PageHeader,
+  Pane,
+  Row,
+  Rows,
+  Surface,
+  TONE_DOT,
+  Workbench,
+  type Tone,
+} from '../../../components/ui/Surface'
 import { useCopy } from '../../../lib/copy'
+import type { Copy } from '../../../lib/copy/en'
 import { ago, money } from '../../../lib/format'
 import { useResource } from '../../../lib/live'
 
@@ -21,6 +38,140 @@ const Empty = ({ text }: { text: string }) => (
 )
 const percent = (share: number) => `${Math.round(share * 100)}%`
 
+type Detail = Copy['repositoryDetail']
+type Adjustment = RepositoryDetail['adjustments'][number]
+
+/** A state colours a dot, never a word. */
+const STATE_TONE: Record<AdjustmentState, Tone> = {
+  proposed: 'info',
+  applied: 'primary',
+  kept: 'success',
+  undone: 'warning',
+  refused: 'destructive',
+}
+
+/** Only an applied or kept adjustment can be undone; the server asks `transitions.ts` again. */
+const UNDOABLE: readonly AdjustmentState[] = ['applied', 'kept']
+
+/** The overlay as lines a person reads: each role's instruction, each skill turned on, the limits. */
+function overlayLines(
+  overlay: Overlay,
+  c: Detail,
+): { key: string; label: string; text?: string }[] {
+  const lines: { key: string; label: string; text?: string }[] = []
+  for (const [role, text] of Object.entries(overlay.instructions ?? {}))
+    if (text) lines.push({ key: `i:${role}`, label: c.overlayInstruction(role), text })
+  for (const [skill, roles] of Object.entries(overlay.skills ?? {}))
+    lines.push({ key: `s:${skill}`, label: c.overlaySkill(skill, roles.join(', ')) })
+  if (overlay.limits?.runLimitMinutes !== undefined)
+    lines.push({ key: 'run', label: c.overlayRunLimit(overlay.limits.runLimitMinutes) })
+  if (overlay.limits?.costLimitUsd !== undefined)
+    lines.push({ key: 'cost', label: c.overlayCostLimit(money(overlay.limits.costLimitUsd)) })
+  return lines
+}
+
+function limitsText(change: { runLimitMinutes?: number; costLimitUsd?: number }, c: Detail) {
+  return [
+    change.runLimitMinutes === undefined ? '' : c.overlayRunLimit(change.runLimitMinutes),
+    change.costLimitUsd === undefined ? '' : c.overlayCostLimit(money(change.costLimitUsd)),
+  ]
+    .filter(Boolean)
+    .join(', ')
+}
+
+/** What one adjustment changes, in a sentence. */
+function changeText(change: OverlayChange, c: Detail): string {
+  switch (change.kind) {
+    case 'add_instruction':
+      return c.changeOf.add_instruction(change.role, change.text)
+    case 'turn_on_skill':
+      return c.changeOf.turn_on_skill(change.skill, change.roles.join(', '))
+    case 'set_limits':
+      return c.changeOf.set_limits(limitsText(change, c))
+    case 'remove_check':
+    case 'replace_check':
+      return c.changeOf.other(change.kind, change.check)
+    case 'add_fix':
+    case 'replace_fix':
+    case 'remove_fix':
+      return c.changeOf.other(change.kind, change.fix)
+    case 'loosen_gate':
+      return c.changeOf.other(change.kind, change.gate)
+    case 'turn_off_review':
+      return c.changeOf.other(change.kind, change.review)
+    case 'widen_egress':
+      return c.changeOf.other(change.kind, change.domains.join(', '))
+  }
+}
+
+/** Each indicator of the measure, before and after, the ones that got worse marked. */
+function measureLines(a: Adjustment, c: Detail): { key: string; text: string; worse: boolean }[] {
+  const m = a.measure
+  if (!m) return []
+  const value = (indicator: (typeof ADJUSTMENT_INDICATORS)[number], v: number | undefined) =>
+    v === undefined ? c.noValue : indicator === 'cost_per_task' ? money(v) : percent(v)
+  return ADJUSTMENT_INDICATORS.map((indicator) => ({
+    key: indicator,
+    text: c.measureLine(
+      c.indicatorNames[indicator],
+      value(indicator, m.before.values[indicator]),
+      value(indicator, m.after.values[indicator]),
+    ),
+    worse: m.worse.includes(indicator),
+  }))
+}
+
+/** One adjustment: its state, what it changes, why, and its measure; an undo for an applied or kept one. */
+function AdjustmentRow({
+  a,
+  c,
+  busy,
+  onUndo,
+}: {
+  a: Adjustment
+  c: Detail
+  busy: boolean
+  onUndo: () => void
+}) {
+  const lines = measureLines(a, c)
+  return (
+    <Row
+      lead={
+        <span
+          aria-hidden
+          className={`size-2 shrink-0 rounded-full ${TONE_DOT[STATE_TONE[a.state]]}`}
+        />
+      }
+      title={changeText(a.change, c)}
+      meta={`${c.adjustmentStates[a.state]} · ${c.proposedBy(a.proposedBy.name, a.mode)}`}
+      detail={
+        <>
+          <span className="block">{a.reason}</span>
+          {a.refusal ? <span className="block">{a.refusal}</span> : null}
+          <span className="mt-1 block font-medium">{c.measure}</span>
+          {lines.length === 0 && !a.measureReason ? (
+            <span className="block text-muted-foreground">{c.notMeasured}</span>
+          ) : null}
+          {lines.map((l) => (
+            <span key={l.key} className="block">
+              {l.text}
+              {l.worse ? ` (${c.worse})` : ''}
+            </span>
+          ))}
+          {a.measureReason ? <span className="block">{a.measureReason}</span> : null}
+        </>
+      }
+      trail={
+        UNDOABLE.includes(a.state) ? (
+          <Button size="sm" variant="secondary" disabled={busy} onClick={onUndo}>
+            {busy ? c.undoing : c.undo}
+          </Button>
+        ) : null
+      }
+    />
+  )
+}
+
 /** One repository: its runs, findings, indicators, the cost by role and how its reviews went. */
 export default function RepositoryPage() {
   const { owner, name } = useParams()
@@ -31,6 +182,22 @@ export default function RepositoryPage() {
     stream: false,
   })
   const d = resource.data
+  const [undoing, setUndoing] = useState<number>()
+  const [undoError, setUndoError] = useState<string>()
+
+  async function undo(id: number) {
+    setUndoing(id)
+    setUndoError(undefined)
+    try {
+      await post(`/api/panel/repositories/${owner}/${name}/adjustments/${id}/undo`)
+      await resource.reload()
+    } catch (e) {
+      setUndoError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setUndoing(undefined)
+    }
+  }
+
   return (
     <Workbench
       columns="grid-cols-[minmax(0,7fr)_minmax(360px,5fr)]"
@@ -138,6 +305,44 @@ export default function RepositoryPage() {
             </Section>
           </Pane>
           <Pane label={c.indicators}>
+            <Section title={c.overlay}>
+              {d.overlay ? (
+                <ul aria-label={c.overlay} className="space-y-1 text-sm">
+                  {overlayLines(d.overlay, c).map((l) => (
+                    <li key={l.key}>
+                      <span className="font-medium">{l.label}</span>
+                      {l.text ? <span className="block whitespace-pre-wrap">{l.text}</span> : null}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <Empty text={c.noOverlay} />
+              )}
+            </Section>
+            <Surface title={c.adjustments}>
+              {undoError ? (
+                <p role="alert" className="px-4 pt-3 text-sm text-destructive">
+                  {undoError}
+                </p>
+              ) : null}
+              {d.adjustments.length === 0 ? (
+                <div className="px-4 py-3">
+                  <Empty text={c.noAdjustments} />
+                </div>
+              ) : (
+                <Rows label={c.adjustments}>
+                  {d.adjustments.map((a) => (
+                    <AdjustmentRow
+                      key={a.id}
+                      a={a}
+                      c={c}
+                      busy={undoing === a.id}
+                      onUndo={() => void undo(a.id)}
+                    />
+                  ))}
+                </Rows>
+              )}
+            </Surface>
             <Section title={c.indicators}>
               {d.indicators.length === 0 ? (
                 <Empty text={c.noIndicators} />

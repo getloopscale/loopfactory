@@ -74,6 +74,14 @@ export type PassRateComparison = {
   verdict: PairedVerdict | null
 }
 
+/** What the receipt keeps of the paired cost or latency: shown beside the pass rate, never read by the gate. */
+export type PairedMean = {
+  baselineMean: number | null
+  candidateMean: number | null
+  difference: number | null
+  interval: { lower: number; upper: number } | null
+}
+
 export type LooptraceRecord =
   | {
       status: 'reached'
@@ -88,6 +96,10 @@ export type LooptraceRecord =
       /** Results of the candidate that were not posted: the environment failed them, or no item holds the case. */
       unposted: string[]
       passRate: PassRateComparison
+      /** The cost per case in US dollars, when LoopTrace answered it. */
+      cost?: PairedMean
+      /** The time per case in milliseconds, when LoopTrace answered it. */
+      latency?: PairedMean
     }
   | { status: 'unreached'; reason: string }
 
@@ -120,7 +132,20 @@ const runsSchema = z.object({
   ),
 })
 const acceptedSchema = z.object({ accepted: z.number().int() })
-const pairedSchema = z.object({ metrics: z.object({ passRate: passRateSchema }) })
+/** The paired cost or latency of `ExperimentPairedComparisonResponse.metrics`, with `PAIRED_MEAN_FIELDS`. */
+export const pairedMeanSchema = z.object({
+  baselineMean: z.number().nullable(),
+  candidateMean: z.number().nullable(),
+  difference: z.number().nullable(),
+  ci95: z.object({ lower: z.number(), upper: z.number() }).nullable(),
+})
+const pairedSchema = z.object({
+  metrics: z.object({
+    passRate: passRateSchema,
+    costUsd: pairedMeanSchema.optional(),
+    latencyMs: pairedMeanSchema.optional(),
+  }),
+})
 
 type Client = { base: string; env: TraceEnv; send: typeof fetch }
 
@@ -438,6 +463,12 @@ async function experiment(client: Client, input: ExperimentInput): Promise<Loopt
     },
   })
   const p = metrics.passRate
+  const mean = (m: z.infer<typeof pairedMeanSchema>): PairedMean => ({
+    baselineMean: m.baselineMean,
+    candidateMean: m.candidateMean,
+    difference: m.difference,
+    interval: m.ci95,
+  })
   return {
     status: 'reached',
     datasetId: dataset.id,
@@ -466,6 +497,8 @@ async function experiment(client: Client, input: ExperimentInput): Promise<Loopt
       margin: p.margin,
       verdict: p.verdict,
     },
+    ...(metrics.costUsd ? { cost: mean(metrics.costUsd) } : {}),
+    ...(metrics.latencyMs ? { latency: mean(metrics.latencyMs) } : {}),
   }
 }
 
@@ -501,6 +534,30 @@ export function pairedRefusal(record: LooptraceRecord | undefined): string | und
     `LoopTrace's paired comparison calls the candidate inferior on the pass rate: a difference of ${points(p.difference)} points, ` +
     `95% interval ${interval}, against a margin of ${points(p.margin)} points ` +
     `(minimum detectable effect ${points(p.minimumDetectableEffect)} points, ${p.n} paired cases)`
+  )
+}
+
+const signed = (value: number, show: (n: number) => string) =>
+  `${value < 0 ? '-' : '+'}${show(Math.abs(value))}`
+const dollars = (n: number) => `$${n.toFixed(2)}`
+const seconds = (n: number) => `${(n / 1000).toFixed(1)} s`
+
+function meanNote(what: string, m: PairedMean | undefined, show: (n: number) => string): string | undefined {
+  if (!m || m.baselineMean === null || m.candidateMean === null || m.difference === null) return undefined
+  const interval = m.interval
+    ? `, 95% interval ${signed(m.interval.lower, show)} to ${signed(m.interval.upper, show)}`
+    : ''
+  return (
+    `LoopTrace's paired comparison: ${what} per case ${show(m.baselineMean)} in the baseline, ` +
+    `${show(m.candidateMean)} now (${signed(m.difference, show)}${interval})`
+  )
+}
+
+/** The paired cost and latency, printed beside the pass rate. They never refuse a candidate. */
+export function pairedNotes(record: LooptraceRecord | undefined): string[] {
+  if (record?.status !== 'reached') return []
+  return [meanNote('cost', record.cost, dollars), meanNote('time', record.latency, seconds)].filter(
+    (n): n is string => n !== undefined,
   )
 }
 

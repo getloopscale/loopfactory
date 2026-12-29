@@ -136,10 +136,38 @@ export function loopTraceStatus(
 export function trustedWith(
   factory: CalibrationStatus,
   looptrace: LoopTraceStatus | undefined,
+  options: { loopTraceAlone?: boolean } = {},
 ): boolean {
+  // A scorer LoopTrace judged and answered for on `LOOPTRACE_ALONE_DAYS` days in a row (#1746) needs only LoopTrace's.
+  if (options.loopTraceAlone) return looptrace === 'calibrated'
   if (factory !== 'calibrated') return false
   return looptrace === undefined || looptrace === 'unreached' || looptrace === 'calibrated'
 }
+
+/**
+ * How many UTC days in a row LoopTrace must have answered for a scorer it judges before the factory's own
+ * calibration stops being required (#1746). Until then both calibrations must pass.
+ */
+export const LOOPTRACE_ALONE_DAYS = 14
+
+const DAY_MS = 86_400_000
+const utcDay = (at: Date) => Math.floor(at.getTime() / DAY_MS)
+
+/**
+ * The UTC days in a row, ending on the day of `now`, on which LoopTrace answered (`answeredAt`, the times of the
+ * `answered` requests of one evaluator), at most `LOOPTRACE_ALONE_DAYS`. A day with no answer ends the run.
+ */
+export function answeredStreak(answeredAt: readonly Date[], now: Date): number {
+  const days = new Set(answeredAt.map(utcDay))
+  const today = utcDay(now)
+  let streak = 0
+  while (streak < LOOPTRACE_ALONE_DAYS && days.has(today - streak)) streak++
+  return streak
+}
+
+/** Whether LoopTrace answered on each of the last `LOOPTRACE_ALONE_DAYS` UTC days, today included. */
+export const loopTraceAlone = (answeredAt: readonly Date[], now: Date): boolean =>
+  answeredStreak(answeredAt, now) >= LOOPTRACE_ALONE_DAYS
 
 /**
  * Whether a scorer's passes are handed to its native evaluator (#1745): the newest request about that evaluator, for
@@ -153,6 +181,20 @@ export const handedToLoopTrace = (
 ): boolean =>
   newest !== undefined &&
   loopTraceStatus(newest, falsePassMax, nativeName, { native: true }) === 'calibrated'
+
+/**
+ * Whether LoopTrace judges a scorer instead of the factory (#1745, #1746): a scorer that may file and judges at
+ * all, whose native evaluator's newest request passes (`handedToLoopTrace`). The cron and the Self-improvement page
+ * both read it, so the page says where each scorer is judged as the cron does.
+ */
+export const judgedByLoopTrace = (
+  scorer: Scorer,
+  newest: LoopTraceAnswer | undefined,
+  falsePassMax: number,
+  nativeName: string,
+  rate: number,
+): boolean =>
+  scorer.calibrated !== false && rate > 0 && handedToLoopTrace(newest, falsePassMax, nativeName)
 
 /** A pass a native verdict may land on: one the hourly sample could judge, with its task. */
 export type NativeCandidate = { runId: number; taskId: number; role: ScoredRole }
