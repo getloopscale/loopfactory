@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
-import { privateHost, traceBase, traceHeaders, traceUrl, TRACE_ROUTES } from './contract'
+import {
+  privateHost,
+  traceBase,
+  traceDestination,
+  traceHeaders,
+  traceUrl,
+  TRACE_ROUTES,
+} from './contract'
 
 const BASE = 'https://app.staging.getloopscale.com/v1/lens'
 
@@ -79,6 +86,18 @@ describe('traceBase', () => {
         FACTORY_TRACE_ENDPOINT: `${BASE}/traces`,
       }),
     ).toBe('http://127.0.0.1:4320/v1/lens')
+  })
+})
+
+describe('traceDestination (#1748)', () => {
+  it('is the host of the base, with its port, and undefined with tracing off', () => {
+    expect(traceDestination({})).toBeUndefined()
+    expect(
+      traceDestination({ FACTORY_TRACE_BASE_URL: 'https://console.example.com/v1/lens' }),
+    ).toBe('console.example.com')
+    expect(traceDestination({ FACTORY_TRACE_BASE_URL: 'http://127.0.0.1:8080/v1/lens/' })).toBe(
+      '127.0.0.1:8080',
+    )
   })
 })
 

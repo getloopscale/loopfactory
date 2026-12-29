@@ -2231,3 +2231,18 @@ export const traceOutcome = pgTable(
   },
   (t) => [primaryKey({ columns: [t.runId, t.outcome] })],
 )
+
+/**
+ * One export queued to one LoopTrace (#1748): `destination` is the host of the trace base it went to, `key` the
+ * export's key (`trace-<run>`, `outcome-…`, `verdict-…`, `truth-…`). The row is what makes the owner's resend
+ * (`trace/resend.ts`) skip what a destination already got, and never skip what a new one did not.
+ */
+export const traceSent = pgTable(
+  'trace_sent',
+  {
+    destination: text('destination').notNull(),
+    key: text('key').notNull(),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.destination, t.key] })],
+)

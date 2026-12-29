@@ -18,7 +18,7 @@ type Schema = {
 }
 
 const document = JSON.parse(
-  readFileSync(join(__dirname, 'recorded/looptrace-v0.72.1-openapi.json'), 'utf8'),
+  readFileSync(join(__dirname, 'recorded/looptrace-c2702b1-openapi.json'), 'utf8'),
 ) as { components: { schemas: Record<string, Schema> } }
 
 const resolve = (schema: Schema): Schema =>

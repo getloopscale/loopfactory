@@ -4,7 +4,8 @@ import type { Database } from '../db'
 import { agentEvent, agentRun, task } from '../db/schema'
 import { jobBackend } from '../factory/job-backend'
 
-import { traceBase, type TraceEnv } from './contract'
+import { traceDestination, type TraceEnv } from './contract'
+import { claimSent } from './sent-store'
 import type { PassEvent, PassRun, PassTask } from './spans'
 
 type NewRun = typeof agentRun.$inferInsert
@@ -26,9 +27,21 @@ export const queueTrace: EnqueueTrace = (runId) =>
     idempotencyKey: traceKey(runId),
   })
 
+type Client = Parameters<ReturnType<typeof jobBackend>['enqueueInTransaction']>[0]
+
+/** Queues the export of one pass in the caller's transaction, as the owner's resend does (`trace/resend.ts`). */
+export type EnqueueTraceInTransaction = (client: Client, runId: number) => Promise<unknown>
+
+export const queueTraceInTransaction: EnqueueTraceInTransaction = (client, runId) =>
+  jobBackend().enqueueInTransaction(client, {
+    name: 'export-trace',
+    input: { runId },
+    idempotencyKey: traceKey(runId),
+  })
+
 /**
- * Stores a finished pass and, when `FACTORY_TRACE_BASE_URL` is set, queues its export. A queue that fails is
- * logged and never the run's: the pass is on record.
+ * Stores a finished pass and, when `FACTORY_TRACE_BASE_URL` is set, queues its export and records it as sent to that
+ * destination (`trace_sent`). A queue that fails is logged and never the run's: the pass is on record.
  */
 export async function recordPass(
   db: Database,
@@ -40,7 +53,11 @@ export async function recordPass(
   const id = row!.id
   if (values.taskId == null) return id
   try {
-    if (traceBase(env)) await enqueue(id)
+    const destination = traceDestination(env)
+    if (destination) {
+      await enqueue(id)
+      await claimSent(db, destination, [traceKey(id)])
+    }
   } catch (error) {
     console.warn(`trace_not_queued run=${id}: ${String(error)}`)
   }
