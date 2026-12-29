@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FakeSandbox } from '../factory/fake-sandbox'
 import type { EvalCase } from './cases'
 import type { TrialReceipt } from './check-receipt'
 import type { Baseline, Comparison } from './compare'
-import { evaluationPassed, judgeTrial } from './evaluate-change'
+import * as identity from '../factory/build-identity'
+import { evaluationPassed, judgeTrial, trustedInputs, unavailableCause } from './evaluate-change'
 import type { Judgement } from './judge-case'
 
 const c: EvalCase = JSON.parse(readFileSync('evals/cases.json', 'utf8'))[0]
@@ -252,5 +253,86 @@ describe('evaluationPassed', () => {
       const judged = await judgeTrial('o/r', delivery.sha, [c], baseline, access, signal, run, async () => verdict)
       expect(evaluationPassed({ ...receipt(), ...judged })).toBe(false)
     }
+  })
+})
+
+describe('trustedInputs (#1805)', () => {
+  afterEach(() => vi.restoreAllMocks())
+  const head = 'b'.repeat(40)
+  const release = 'c'.repeat(40)
+  const quick = { id: 'q', quick: true }
+  const pinned = { commit: 'base', results: [{ id: 'q', passed: true }] }
+  const releaseHead = 'd'.repeat(40)
+  const github = (held: boolean, onRelease = false) => ({
+    token: async () => 'host',
+    api: {
+      branchHead: vi.fn(async (_r: string, _t: string, branch: string) =>
+        branch === 'stable' ? releaseHead : head,
+      ),
+      defaultBranch: vi.fn(async () => 'stable'),
+      contains: vi.fn(async (_r: string, _t: string, of: string) => (of === head ? held : onRelease)),
+      readFile: vi.fn(async (_r: string, _t: string, path: string, _ref: string) =>
+        JSON.stringify(path === 'evals/cases.json' ? [quick, { id: 'slow' }] : pinned),
+      ),
+    },
+  })
+  const call = (g: ReturnType<typeof github>) => trustedInputs(g as never, 'o/r', 'work')
+
+  it('reads the inputs at the head when the worker runs it', async () => {
+    vi.spyOn(identity, 'buildCommit').mockReturnValue(head)
+    const g = github(false)
+    expect(await call(g)).toEqual({
+      trustedCommit: head,
+      integrationHead: head,
+      quick: [quick],
+      baseline: pinned,
+    })
+    expect(g.api.contains).not.toHaveBeenCalled()
+  })
+
+  it('reads the inputs at a worker build the integration branch holds', async () => {
+    vi.spyOn(identity, 'buildCommit').mockReturnValue(release)
+    const g = github(true)
+    expect(await call(g)).toMatchObject({ trustedCommit: release, integrationHead: head })
+    expect(g.api.contains).toHaveBeenCalledWith('o/r', 'host', head, release)
+    for (const path of ['evals/cases.json', 'evals/baseline.json'])
+      expect(g.api.readFile).toHaveBeenCalledWith('o/r', 'host', path, release)
+  })
+
+  it('reads the inputs at a release merge commit only the release branch holds', async () => {
+    vi.spyOn(identity, 'buildCommit').mockReturnValue(release)
+    const g = github(false, true)
+    expect(await call(g)).toMatchObject({ trustedCommit: release, integrationHead: head })
+    expect(g.api.defaultBranch).toHaveBeenCalledWith('o/r', 'host')
+    expect(g.api.contains).toHaveBeenCalledWith('o/r', 'host', releaseHead, release)
+    for (const path of ['evals/cases.json', 'evals/baseline.json'])
+      expect(g.api.readFile).toHaveBeenCalledWith('o/r', 'host', path, release)
+  })
+
+  it('reads the release branch the owner named instead of the default branch', async () => {
+    vi.spyOn(identity, 'buildCommit').mockReturnValue(release)
+    const g = github(false, true)
+    g.api.branchHead.mockImplementation(async (_r, _t, branch) => (branch === 'named' ? releaseHead : head))
+    await trustedInputs(g as never, 'o/r', 'work', { releaseBranch: 'named' })
+    expect(g.api.defaultBranch).not.toHaveBeenCalled()
+    expect(g.api.branchHead).toHaveBeenCalledWith('o/r', 'host', 'named')
+  })
+
+  it.each([null, 'short', release])('refuses a worker build %s neither branch holds', async (build) => {
+    vi.spyOn(identity, 'buildCommit').mockReturnValue(build)
+    const g = github(false)
+    await expect(call(g)).rejects.toThrow('Unverified integration build')
+    expect(g.api.readFile).not.toHaveBeenCalled()
+  })
+
+})
+
+describe('unavailableCause (#1805)', () => {
+  it('redacts a credential and cuts a long cause', () => {
+    const cause = unavailableCause(new Error(`Authorization: Bearer abc123secret\n${'x'.repeat(1000)}`))
+    expect(cause).not.toContain('abc123secret')
+    expect(cause).toContain('[redacted]')
+    expect(Buffer.byteLength(cause)).toBeLessThanOrEqual(300)
+    expect(unavailableCause('plain')).toBe('plain')
   })
 })
