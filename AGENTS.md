@@ -185,6 +185,11 @@ reads that file, not a convention.
   read, and its item is `unknown` with what was tried. A new diagnosis is a new item function and a new
   fact, listed in `DOCTOR_ITEMS`. The doctor asks GitHub only for what the App's permissions allow, and
   `repairRepository` does only what the App can do (create a branch, create the label).
+- **A run reads its repository's overlay with its settings.** `loadRepoConfig` carries the active `overlay` revision
+  of `configuration_revision` (`factory/overlay.ts`, typed in `shared/overlay.ts`) as `RepoConfig.overlay`. Its
+  instructions are appended after the owner's for each role, its skills are turned on besides those already on, and
+  its run limit can only lower the repository's (`resolveTimeouts`). Checks and fixes are never in it: they stay the
+  owner's. A task's run, a conversation and an evaluation case (`EvalDeps.overlay`) apply it with the same helpers.
 - **Only a proof stores a check as proven.** `proveChecks` in `factory/prove-checks.ts` runs proposed checks
   on the head of the integration branch, all in one sandbox that it always stops, and the `prove-checks` job
   saves only the ones that passed, with the commit (`repository.checks_proven_sha`, `checks_proven`). A check

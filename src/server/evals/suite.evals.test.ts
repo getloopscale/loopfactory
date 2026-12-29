@@ -27,6 +27,7 @@ import { optionsFor } from '../factory/engine-models'
 import { DEFAULT_TIMEOUTS } from '../factory/run'
 import type { SlotSource } from '../factory/sandbox-slot'
 import { resolveTimeouts } from '../factory/run-limit'
+import { overlayRunLimitMs } from '../factory/overlay'
 import { labelsWithRepoChoice, loadRepoConfig } from '../factory/repo-config'
 import { fetchIssue, fetchRepositoryPrivate } from '../github/issues'
 import { modelReadinessJudge } from '../scheduler/judge'
@@ -120,8 +121,10 @@ async function evalDeps(inputs: EvaluationInputs, repository: string, issueLabel
     ...(security !== undefined ? { security } : {}),
     author: deps.author,
     knowledge,
-    // The time a task of this repository gets: the owner's limit, else the default.
-    timeouts: resolveTimeouts(DEFAULT_TIMEOUTS, config.runLimitMs),
+    // The time a task of this repository gets: the owner's limit, else the default, lowered by its overlay.
+    timeouts: resolveTimeouts(DEFAULT_TIMEOUTS, config.runLimitMs, overlayRunLimitMs(config.overlay)),
+    // What a task of this repository adds to the factory's configuration, applied as `Run` applies it.
+    ...(config.overlay ? { overlay: config.overlay } : {}),
   }
 }
 

@@ -193,6 +193,8 @@ export const AGENT_CONFIGURATION = [
   'src/server/panel/skills.ts',
   'src/server/routes/panel/skills.ts',
   'src/server/factory/role-instructions.ts',
+  'src/server/factory/overlay.ts',
+  'src/shared/overlay.ts',
   'src/server/factory/harness.ts',
   'src/server/factory/harness-claude.ts',
   'src/server/factory/harness-codex.ts',

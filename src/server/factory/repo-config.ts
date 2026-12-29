@@ -7,6 +7,8 @@ import type { CommitAuthor } from './commit-author'
 import type { CheckSpec } from './evidence'
 import type { ReleaseMode } from './deliver'
 import type { SandboxImage } from './sandbox'
+import type { Overlay } from '../../shared/overlay'
+import { loadOverlay } from './overlay'
 
 /** What the owner set for one repository. Every field is optional: absent means the factory's default. */
 export type RepoConfig = {
@@ -41,6 +43,8 @@ export type RepoConfig = {
   runLimitMs?: number
   /** The author of every commit the factory makes here; absent means the App's bot, as committer too. */
   commitAuthor?: CommitAuthor
+  /** What a run of this repository adds to the factory's configuration (#1728); absent means nothing. */
+  overlay?: Overlay
 }
 
 export const NO_CONFIG: RepoConfig = { egress: [] }
@@ -69,6 +73,7 @@ export async function loadRepoConfig(db: Database, fullName: string): Promise<Re
     .from(repository)
     .where(sql`lower(${repository.fullName}) = lower(${fullName})`)
   if (!row) return NO_CONFIG
+  const overlay = await loadOverlay(db, row.id)
   return {
     checks: row.checks && row.checks.length > 0 ? row.checks : undefined,
     integrationChecks:
@@ -88,6 +93,7 @@ export async function loadRepoConfig(db: Database, fullName: string): Promise<Re
       row.sandboxImage === 'browser' || row.sandboxImage === 'go' ? row.sandboxImage : undefined,
     runLimitMs: row.runLimitMinutes ? row.runLimitMinutes * 60_000 : undefined,
     commitAuthor: row.commitAuthor ?? undefined,
+    ...(overlay ? { overlay } : {}),
   }
 }
 

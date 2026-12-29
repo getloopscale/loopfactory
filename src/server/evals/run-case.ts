@@ -4,6 +4,8 @@ import type { SkillConfig, SkillRole, SkillBundle } from '../../shared/skills'
 import { CODEX_PRICING } from '../factory/codex-cost'
 import type { Instructions } from '../../shared/repository-configuration'
 import { withInstructions } from '../factory/role-instructions'
+import { overlaidInstructions, overlaidSkills } from '../factory/overlay'
+import type { Overlay } from '../../shared/overlay'
 import { randomUUID } from 'node:crypto'
 
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
@@ -135,6 +137,8 @@ export type EvalDeps = {
   skillRepository?: string
   checkout?: SkillBundle[]
   instructions?: Instructions
+  /** The overlay of the case's repository (`RepoConfig.overlay`), applied as a task's run applies it (#1728). */
+  overlay?: Overlay
   sandbox: IsolatedSandboxProvider
   builder: CodingHarness
   reviewer: CodingHarness
@@ -375,10 +379,16 @@ class CaseRun {
     return this.limits.reviewMs ?? DEFAULT_REVIEW_MS
   }
 
+  /** The repository's instructions with its overlay's after them, as `Run` gives them. */
+  private get instructions() {
+    return overlaidInstructions(this.deps.instructions, this.deps.overlay)
+  }
+
   private skills(role: SkillRole) {
     const { skillConfig, skillRepository, checkout } = this.deps
+    const repository = skillRepository ?? this.c.repository
     return skillConfig
-      ? selectSkills(skillConfig, skillRepository ?? this.c.repository, role, checkout)
+      ? selectSkills(overlaidSkills(skillConfig, repository, this.deps.overlay), repository, role, checkout)
       : undefined
   }
   private agentInput(prompt: string, longest = Infinity, role?: CodingRole): HarnessInput {
@@ -386,7 +396,7 @@ class CaseRun {
       ...(role ? { role } : {}),
       skills: this.skills(role ?? 'builder'),
       cwd: this.repoDir,
-      prompt: withInstructions(this.deps.instructions, role ?? 'builder', prompt),
+      prompt: withInstructions(this.instructions, role ?? 'builder', prompt),
       timeoutMs: Math.min(agentTimeLeft(this.limits, Date.now() - this.started), longest),
     }
   }
@@ -460,7 +470,7 @@ class CaseRun {
       planner.resume!(this.backend, this.sessionId!, {
         cwd: this.repoDir,
         timeoutMs,
-        prompt: withInstructions(this.deps.instructions, 'planner', planAgainPrompt()),
+        prompt: withInstructions(this.instructions, 'planner', planAgainPrompt()),
         role: 'planner',
         skills: this.skills('planner'),
       }),
@@ -688,7 +698,7 @@ class CaseRun {
       timeoutMs: this.reviewMs,
       role: 'reviewer',
       skills: this.skills('reviewer'),
-      prompt: withInstructions(this.deps.instructions, 'reviewer', reviewPrompt({
+      prompt: withInstructions(this.instructions, 'reviewer', reviewPrompt({
         securityHistory: this.securityHistory.prompt(),
         repo: c.repository,
         issueNumber: c.issueNumber,
@@ -756,7 +766,7 @@ class CaseRun {
           cwd: this.repoDir,
           timeoutMs: this.reviewMs,
           skills: this.skills('security'),
-          prompt: withInstructions(this.deps.instructions, 'security', securityPrompt({
+          prompt: withInstructions(this.instructions, 'security', securityPrompt({
             repo: this.c.repository,
             issueNumber: this.c.issueNumber,
             title: this.c.title,
@@ -841,7 +851,7 @@ class CaseRun {
             timeoutMs: this.reviewMs,
             role: 'reviewer',
             skills: this.skills('reviewer'),
-            prompt: withInstructions(this.deps.instructions, 'lens', lens.prompt({
+            prompt: withInstructions(this.instructions, 'lens', lens.prompt({
               repo: this.c.repository,
               issueNumber: this.c.issueNumber,
               title: this.c.title,

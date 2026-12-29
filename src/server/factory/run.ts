@@ -4,6 +4,7 @@ import { checkoutSkills } from './skill-source'
 import type { SkillBundle, SkillConfig } from '../../shared/skills'
 import type { Instructions } from '../../shared/repository-configuration'
 import { withInstructions, activeConfiguration } from './role-instructions'
+import { overlaidInstructions, overlaidSkills } from './overlay'
 import { ReviewHistory } from './review-disagreement'
 import { itemRef } from './item-ref'
 import { randomUUID } from 'node:crypto'
@@ -909,7 +910,10 @@ export class Run {
         startedAt,
         restored,
       )
-      run.instructions = await activeConfiguration(deps.db, c.row.repository, 'instructions')
+      run.instructions = overlaidInstructions(
+        await activeConfiguration(deps.db, c.row.repository, 'instructions'),
+        c.repo.overlay,
+      )
       if (c.knowledge !== false) {
         run.checkoutSkills = await checkoutSkills(sandbox.backend, repoDir, c.row.repository)
       }
@@ -1060,7 +1064,12 @@ export class Run {
   private async skillConfig(who: CodingHarness): Promise<SkillConfig> {
     return who.name === 'loopcode'
       ? emptyConfig()
-      : activeSkills(this.c.deps.db, this.c.row.repository)
+      : overlaidSkills(
+          await activeSkills(this.c.deps.db, this.c.row.repository),
+          this.c.row.repository,
+          // A run built around a single pass (its unit tests) can come without the repository's settings.
+          this.c.repo?.overlay,
+        )
   }
 
   /** Runs the agent, books its cost and session, and turns a quota stop into its own error. */

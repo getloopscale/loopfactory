@@ -14,6 +14,8 @@ import { isFactoryRepository } from '../evals/cases'
 import { pluginFiles, type CodingRole } from './agent-plugin'
 import { buildCommit } from './build-identity'
 import { checkoutSkills, manifestName } from './skill-source'
+import { overlaidSkills } from './overlay'
+import type { Overlay } from '../../shared/overlay'
 
 export const SKILL_KEY = 'skills.catalog'
 export const emptyConfig = (): SkillConfig => ({ sources: [], assignments: {}, version: 0 })
@@ -160,9 +162,10 @@ export async function passSkills(
   repo: string,
   role: SkillRole | 'lens',
   trusted: boolean,
+  overlay?: Overlay,
 ) {
   return selectSkills(
-    await activeSkills(db, repo),
+    overlaidSkills(await activeSkills(db, repo), repo, overlay),
     repo,
     role,
     trusted ? await checkoutSkills(backend, cwd, repo) : [],
