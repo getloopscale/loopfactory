@@ -519,7 +519,13 @@ reads that file, not a convention.
   native evaluator's `fail` evaluations of the judging window (`TRACE_ROUTES.evaluations`), keeps each on a pass with
   no verdict as a `scorer_verdict` with LoopTrace's model and prompt hash (`nativeVerdictOf`, never sent back as a
   span), and in `auto` files the failures of the judge that calibration was for. A read LoopTrace does not answer is
-  an `unreached` row of the native evaluator with why, and the factory's judge takes the scorer back.
+  an `unreached` row of the native evaluator with why, and the factory's judge takes the scorer back. Who judges
+  each scorer is decided first in a pass (`judgedByLoopTrace`, #1746), so a handed scorer's calibration runs wait
+  unjudged too and the pass makes no call to the Decisions API for it. Its failures file while the factory's own
+  calibration passes as well, until LoopTrace answered for its native evaluator on each of the last
+  `LOOPTRACE_ALONE_DAYS` (14) UTC days (`answeredStreak`, `answeredDays`); from then `trustedWith` needs LoopTrace's
+  alone. A scorer LoopTrace does not judge keeps both. The Self-improvement page shows where each scorer is judged
+  (`judgedBy`, `loopTraceDays`).
 - **A release opens a release check round, and a round merges nothing.** The `release-check` cron (`FACTORY_RELEASE_CHECK_MODE`: `off`,
   `trial` by default, `auto`) opens one round for the newest release of the factory's own repository that has none,
   only when `FACTORY_RELEASE_CHECK_STAGING_URL` and `FACTORY_RELEASE_CHECK_STAGING_TOKEN` name a staging panel and
