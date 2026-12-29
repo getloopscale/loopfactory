@@ -720,13 +720,17 @@ reads that file, not a convention.
   without a package manager, and the `pre` and `post` scripts a package manager would run around the check run
   apart in a jail of their own that cannot see the report directory either; delivered Vitest configs, setup files, reporters and `package.json`
   are `unverified`, naming the file, and a pass needs no unhandled error and the reference's exit code. The delivery's
-  code runs in the same worker and realm as the reference tests, so the factory's config adds a tripwire setup file:
-  after each test, under that test's name, assertions that must fail are made on values fresh for that test, and one
-  that passes makes the case `unverified`. That stops a delivery that disables `expect` or `assert` on import, for
-  every test or only for the reference's by name. What it does not stop: same-realm code that tells the tripwire's
-  assertions from the test's (by the values its own functions returned, the stack, or by reading the test file),
-  that removes the hook or rewrites results through Vitest's runner state, or sends forged results over the
-  worker's IPC channel. One whose integration head moved since it started is queued again,
+  code runs in the same worker and realm as the reference tests, so the judge's config, made for each run and kept
+  beside the report where no worker can read it, appends a tripwire to Vitest's transformed copy of each withheld file
+  (never the file on disk): tests of its own, with names and values fresh for the run, whose one assertion must fail,
+  which the trusted reporter takes out before anything counts them; and after each test, under that test's name,
+  assertions that must fail. A tripwire test that is missing or passes, or a probe that passes, makes the case
+  `unverified`. That stops a delivery that disables `expect` or `assert` on import, for every test or only for the
+  reference's by name, path or state, and one that forces failing results to pass. The fs module cache is off, since
+  it lives in the checkout. What it does not stop: same-realm code that tells the tripwire from the withheld tests
+  (by reading the withheld file or the transformed module, the stack, the shape of the names, or the values its own
+  functions returned) and rewrites only the withheld tests' results, through Vitest's runner state or the worker's
+  IPC channel. That takes code written against the judge itself, and the work still goes to a person for review. One whose integration head moved since it started is queued again,
   and anything else is handed over as in trial.
   Use a spending-limited `FACTORY_EVALUATION_E2B_API_KEY`, a dedicated `FACTORY_EVALUATION_CLAUDE_TOKEN` and
   `FACTORY_EVALUATION_GITHUB_TOKEN` with read access only to the factory and case repositories.

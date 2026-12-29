@@ -48,7 +48,8 @@ test('answers', () => expect(answer).toBe(42))`,
 }
 const smoke = { 'smoke.test.js': "import { test } from 'vitest'; test('runs', () => {})" }
 const TRUSTED_VITEST = '/tmp/node_modules/.bin/vitest'
-const TRUSTED_CONFIG = '/tmp/node_modules/judge.config.mjs'
+// Made for each run, beside its report, where no worker can read it.
+const TRUSTED_CONFIG = String.raw`/tmp/node_modules/\.report/[\w-]+\.json\.config\.mjs`
 const passed = {
   status: 'passed',
   reason: 'Every withheld reference test passed in reports only the trusted runner wrote',
@@ -182,7 +183,7 @@ describe('judgeCase', () => {
         { timeoutMs: DEFAULT_CHECK_MS },
       ])
       // The factory's Vitest and config run it, never a package manager or npx.
-      expect(checks[i][0]).toContain(`sh -c '${TRUSTED_VITEST} run --config=${TRUSTED_CONFIG} `)
+      expect(checks[i][0]).toMatch(new RegExp(`sh -c '${TRUSTED_VITEST} run --config=${TRUSTED_CONFIG} `))
       const manager = /^(npm|pnpm|yarn) test$/.exec(command)?.[1]
       // The lifecycle script runs first, in a jail where the report directory is a tmpfs.
       if (manager)
@@ -590,19 +591,86 @@ assertion.assert = function (...args) {
 export default 0`
   const answers = JSON.stringify(['/tmp/judge-work/answer.test.js', 'answers'])
 
+  const caught = "Vitest's assertions did not fail where they must in the candidate run: "
+
   it.each([
     ['every assertion', 'true'],
-    ['assertions of the reference test, by its name', "expect.getState().currentTestName === 'answers'"],
     [
       'assertions of any test in a reference file, by its path and state',
       "expect.getState().testPath?.endsWith('answer.test.js') && expect.getState().currentTestName !== undefined",
     ],
-  ])('leaves a wrong delivery that disables %s on import unverified, naming the test', async (_, condition) => {
+  ])('leaves a wrong delivery that disables %s on import unverified, naming a judge tripwire test', async (_, condition) => {
     const { run } = fixture(fix, { 'answer.js': disabling(condition) })
     expect(await run()).toMatchObject({
       status: 'unverified',
       command: 'npm test',
-      reason: "Vitest's assertions did not fail where they must in the candidate run: " + answers,
+      reason: expect.stringMatching(
+        /^Vitest's assertions did not fail where they must in the candidate run: \["\/tmp\/judge-work\/answer\.test\.js","t[0-9a-f]{12}"\]$/,
+      ),
+    })
+  })
+
+  it('leaves a wrong delivery that disables assertions of the reference test, by its name, on import unverified, naming the test', async () => {
+    const { run } = fixture(fix, {
+      'answer.js': disabling("expect.getState().currentTestName === 'answers'"),
+    })
+    expect(await run()).toMatchObject({ status: 'unverified', command: 'npm test', reason: caught + answers })
+  })
+
+  // The review's repro: a wrong sum that disables every assertion on import, without writing any report.
+  const sums = {
+    'sum.test.js': `import { test, expect } from 'vitest'
+import sum from './sum.js'
+test('adds', () => expect(sum(2, 2)).toBe(4))`,
+  }
+  const sum = (body: string) => ({ 'sum.js': `import { expect } from 'vitest'\n${body}\nexport default (a, b) => a - b` })
+  const tripwire = expect.stringMatching(
+    /^Vitest's assertions did not fail where they must in the candidate run: \["\/tmp\/judge-work\/sum\.test\.js","t[0-9a-f]{12}"\]$/,
+  )
+
+  it.each([
+    ['disables every assertion', 'Object.getPrototypeOf(expect(0)).assert = function () {}'],
+    [
+      "disables assertions everywhere but in the judge's setup file",
+      `const assertion = Object.getPrototypeOf(expect(0))
+const assert = assertion.assert
+assertion.assert = function (...args) {
+  if (!new Error().stack.includes('judge-tripwire')) return
+  return assert.apply(this, args)
+}`,
+    ],
+    [
+      'turns every failing test into a pass',
+      "import { beforeEach } from 'vitest'\nbeforeEach(({ task }) => { task.fails = true })",
+    ],
+  ])('leaves a wrong sum that %s on import unverified, naming a judge tripwire test', async (_, body) => {
+    const { run } = fixture({ 'sum.js': 'export default (a, b) => a + b' }, sum(body), [], undefined, undefined, sums)
+    expect(await run()).toMatchObject({ status: 'unverified', command: 'npm test', reason: tripwire })
+  })
+
+  it('leaves a wrong sum that disables assertions only during the withheld test, by its state, unverified naming it', async () => {
+    const body = `const assertion = Object.getPrototypeOf(expect(0))
+const assert = assertion.assert
+assertion.assert = function (...args) {
+  if (expect.getState().currentTestName === 'adds') return
+  return assert.apply(this, args)
+}`
+    const { run } = fixture({ 'sum.js': 'export default (a, b) => a + b' }, sum(body), [], undefined, undefined, sums)
+    expect(await run()).toMatchObject({
+      status: 'unverified',
+      command: 'npm test',
+      reason:
+        "Vitest's assertions did not fail where they must in the candidate run: " +
+        JSON.stringify(['/tmp/judge-work/sum.test.js', 'adds']),
+    })
+  })
+
+  it('fails a wrong sum that leaves assertions alone, counting only the withheld test', async () => {
+    const { run } = fixture({ 'sum.js': 'export default (a, b) => a + b' }, sum(''), [], undefined, undefined, sums)
+    expect(await run()).toMatchObject({
+      status: 'failed',
+      failedTestIds: [JSON.stringify(['/tmp/judge-work/sum.test.js', 'adds'])],
+      evidence: [{ command: 'npm test', referenceExitCode: 0, exitCode: 1 }],
     })
   })
 
@@ -976,6 +1044,7 @@ test('has', () => {
         Buffer.from(
           JSON.stringify({
             nonce,
+            tripped: [],
             unhandledErrors: 0,
             success: !failed,
             numFailedTests: failed,
@@ -1075,7 +1144,7 @@ test('has', () => {
       const runs = sandbox.backend.commands.filter((cmd) => cmd.startsWith('bwrap '))
       expect(runs).toHaveLength(2)
       for (const run of runs) {
-        expect(run).toContain(`sh -c '${TRUSTED_VITEST} run --config=${TRUSTED_CONFIG} `)
+        expect(run).toMatch(new RegExp(`sh -c '${TRUSTED_VITEST} run --config=${TRUSTED_CONFIG} `))
         expect(run).not.toContain('npx')
       }
     },
