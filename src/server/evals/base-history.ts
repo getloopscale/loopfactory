@@ -1,6 +1,10 @@
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
 
-import { must } from '../factory/run-support'
+import { StageFailure } from '../factory/run-support'
+
+/** How long the rewrite and prune of a clone's history may take: a gc of a large repository outlasts the sandbox's
+ * default command limit. */
+export const HISTORY_MS = 10 * 60_000
 
 /**
  * Leaves a case's clone with the history of its base and nothing after it. The clone is of the repository as it is
@@ -30,5 +34,10 @@ export async function keepOnlyBaseHistory(
     `${git} reflog expire --expire=now --all`,
     `${git} gc --prune=now --quiet`,
   ].join('\n')
-  await must(backend, `set -e\n${script}`)
+  const command = `set -e\n${script}`
+  const result = await backend.execute(command, { timeoutMs: HISTORY_MS })
+  if (result.exitCode !== 0) {
+    const output = (result.stderr || result.stdout).trim().slice(-500)
+    throw new StageFailure(`\`${command}\` exited ${result.exitCode}: ${output}`)
+  }
 }

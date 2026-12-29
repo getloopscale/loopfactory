@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { LocalBackend } from '../../test/local-backend'
-import { keepOnlyBaseHistory } from './base-history'
+import { HISTORY_MS, keepOnlyBaseHistory } from './base-history'
 
 const IDENTITY = ['-c', 'user.name=test', '-c', 'user.email=test@example.com']
 
@@ -87,5 +87,20 @@ describe('keepOnlyBaseHistory', () => {
     expect(git(clone, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('factory/1')
     expect(git(clone, 'rev-parse', 'HEAD')).toBe(base)
     expect(git(clone, 'status', '--porcelain')).toBe('')
+  })
+
+  it('gives the prune the time a large repository needs, not the default command limit', async () => {
+    // A gc of the factory's own repository took more than the sandbox's default 30 seconds (#1735's evals:check).
+    const limits: (number | undefined)[] = []
+    class Timed extends LocalBackend {
+      async execute(command: string, options?: { timeoutMs?: number }) {
+        limits.push(options?.timeoutMs)
+        return super.execute(command)
+      }
+    }
+    await keepOnlyBaseHistory(new Timed(), clone, base, 'factory/1')
+
+    expect(limits).toEqual([HISTORY_MS])
+    expect(HISTORY_MS).toBeGreaterThanOrEqual(10 * 60_000)
   })
 })
