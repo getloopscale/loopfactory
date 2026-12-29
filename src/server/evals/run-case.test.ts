@@ -2486,6 +2486,45 @@ it('applies candidate instructions to quick fixtures by role even for a shared p
   expect(reviewer.prompts[0]).toMatch(/Review addition$/)
 })
 
+it("gives the builder the overlay's instruction after the factory's prompt, as a task gets it", async () => {
+  const builder = agent('builder', planned(built()))
+  await runCase(
+    {
+      ...deps(sandbox(), builder, agent('reviewer', [{ ok: true, summary: APPROVE }])),
+      instructions: { builder: 'Build addition' },
+      overlay: { instructions: { builder: 'Overlay addition' } },
+    },
+    evalCase,
+  )
+  // The factory's own prompt first, then the owner's instruction, then the overlay's.
+  expect(builder.prompts[1]).toMatch(/^Implement the plan/)
+  expect(builder.prompts[1]).toMatch(/Build addition\n\nOverlay addition$/)
+
+  const plain = agent('builder', planned(built()))
+  await runCase(deps(sandbox(), plain, agent('reviewer', [{ ok: true, summary: APPROVE }])), evalCase)
+  expect(plain.prompts.join('\n')).not.toContain('Overlay addition')
+})
+
+it("turns on the overlay's skills for the case's repository", async () => {
+  const builder = agent('builder', planned(built()))
+  const seen: HarnessInput[] = []
+  const resume = builder.resume!
+  builder.resume = (backend, id, input) => {
+    seen.push(input)
+    return resume(backend, id, input)
+  }
+  await runCase(
+    {
+      ...deps(sandbox(), builder, agent('reviewer', [built(APPROVE)])),
+      checkout: [],
+      skillConfig: { sources: [], version: 1, assignments: {} },
+      overlay: { skills: { 'factory/planner': ['builder'] } },
+    },
+    evalCase,
+  )
+  expect(seen[0].skills?.map((s) => s.name)).toEqual(['builder', 'planner'])
+})
+
 it('runs the candidate role selection in the evaluation harness', async () => {
   const builder = agent('builder', planned(built()))
   const seen: HarnessInput[] = []

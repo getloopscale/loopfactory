@@ -175,6 +175,15 @@ async function addInstructions(value: Record<string, string>) {
   )
 }
 
+/** An active overlay (#1728) for `fullName`, creating its repository row when missing. */
+async function addOverlay(fullName: string, value: object) {
+  await getDb().insert(repository).values({ fullName, enabled: true }).onConflictDoNothing()
+  await getPool().query(
+    "insert into configuration_revision(repository_id,section,state,value) select id,'overlay','active',$2 from repository where full_name=$1",
+    [fullName, value],
+  )
+}
+
 async function seedTask(issueNumber = 7): Promise<number> {
   const db = getDb()
   const [i] = await db
@@ -10531,6 +10540,60 @@ describe("a project's recipe", () => {
     expect(sandbox.specs).toEqual([])
     const [row] = await getDb().select().from(task).where(eq(task.id, id))
     expect(row.stage).toBe('failed')
+  })
+})
+
+describe('runTask repository overlay', () => {
+  const MIN = 60_000
+
+  /** The okHarness, remembering the prompt of each pass. */
+  function promptedBuilder() {
+    const prompts: string[] = []
+    const builder: CodingHarness = {
+      ...okHarness,
+      run: async (_backend, input) => {
+        prompts.push(input.prompt)
+        return { ok: true, summary: 'added truncate', costUsd: 0.12 }
+      },
+    }
+    return { builder, prompts }
+  }
+
+  it("puts the overlay's builder instruction after the factory's own and the owner's, in its repository", async () => {
+    await addInstructions({ builder: 'Builder addition' })
+    await addOverlay('paulo/app', { instructions: { builder: 'Overlay addition' } })
+    const id = await seedTask()
+    const { builder, prompts } = promptedBuilder()
+
+    await runTask(deps(new FakeSandbox(changed()), { harness: builder }), id)
+
+    expect(prompts[0]).toContain('Add truncate')
+    expect(prompts[0]).toMatch(/Builder addition\n\nOverlay addition$/)
+    expect(prompts[0].indexOf('Add truncate')).toBeLessThan(prompts[0].indexOf('Overlay addition'))
+  })
+
+  it("gives a run nothing of another repository's overlay", async () => {
+    await addOverlay('paulo/other', { instructions: { builder: 'Overlay addition' } })
+    const id = await seedTask()
+    const { builder, prompts } = promptedBuilder()
+
+    await runTask(deps(new FakeSandbox(changed()), { harness: builder }), id)
+
+    expect(prompts.length).toBeGreaterThan(0)
+    expect(prompts.join('\n')).not.toContain('Overlay addition')
+  })
+
+  it("uses the overlay's run limit when it is lower than the repository's", async () => {
+    await getDb()
+      .insert(repository)
+      .values({ fullName: 'paulo/app', enabled: true, runLimitMinutes: 150 })
+    await addOverlay('paulo/app', { limits: { runLimitMinutes: 100 } })
+    const id = await seedTask()
+    const sandbox = new FakeSandbox(changed())
+
+    await runTask(deps(sandbox, { timeouts: { sandboxMs: 60 * MIN, agentMs: 200 * MIN } }), id)
+
+    expect(sandbox.specs[0]!.timeoutMs).toBe(100 * MIN)
   })
 })
 
