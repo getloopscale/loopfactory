@@ -49,6 +49,7 @@ const github = {
       live.draft = true
     }),
     branchHead: vi.fn(async () => trusted),
+    contains: vi.fn(async (_repo: string, _token: string, _head: string, _build: string) => false),
     readFile: vi.fn(async (_repo: string, _token: string, path: string, _ref: string) =>
       JSON.stringify(path === 'evals/cases.json' ? [quick, { id: 'slow' }] : baseline),
     ),
@@ -204,13 +205,37 @@ it('takes only quick cases and the baseline from the verified integration revisi
 it.each([null, 'c'.repeat(40)])(
   'refuses an unknown or different worker revision %s before spending',
   async (commit) => {
+    // A build with no commit, or one the integration branch does not hold: "Unverified integration build".
     vi.spyOn(identity, 'buildCommit').mockReturnValue(commit)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const run = vi.fn(async () => ({ error: 'wrong revision' }))
     const notice = await evaluateChange(getDb(), await queue(), signal, false, github, run)
     expect(run).not.toHaveBeenCalled()
-    expect(notice?.comment).toContain('unavailable')
+    expect(github.api.readFile).not.toHaveBeenCalled()
+    expect(notice?.comment).toContain('Evaluation unavailable: Unverified integration build')
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Unverified integration build'))
+    warn.mockRestore()
   },
 )
+
+it('runs the trial with the inputs read at a worker build the integration branch holds', async () => {
+  const release = 'c'.repeat(40)
+  vi.spyOn(identity, 'buildCommit').mockReturnValue(release)
+  github.api.contains.mockResolvedValueOnce(true)
+  const input = await queue()
+  const run = vi.fn(async () => ({ error: 'test' }))
+  await evaluateChange(getDb(), input, signal, false, github, run)
+  expect(github.api.contains).toHaveBeenCalledWith('o/r', 'host', trusted, release)
+  for (const path of ['evals/cases.json', 'evals/baseline.json'])
+    expect(github.api.readFile).toHaveBeenCalledWith('o/r', 'host', path, release)
+  expect(run).toHaveBeenCalledWith(
+    'o/r',
+    input,
+    signal,
+    { trustedCommit: release, quick: [quick], baseline },
+    expect.any(Function),
+  )
+})
 
 it.each(['queued', 'running'])(
   'discards a comparison for a pull that moved while %s',
@@ -338,6 +363,17 @@ describe('in auto (#1482)', () => {
     expect(event.detail).toMatchObject({ ...merge, sha, evaluation: receipt })
     expect(await db.select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))).toEqual([])
     expect(await jobs('merge-task')).toEqual([{ input: { taskId: row.id, sha } }])
+  })
+
+  it('integrates a passing evaluation of a worker build behind the integration head, not queuing it again', async () => {
+    const release = 'c'.repeat(40)
+    vi.spyOn(identity, 'buildCommit').mockReturnValue(release)
+    github.api.contains.mockResolvedValueOnce(true)
+    const input = await queue(1, { ...draft, merge })
+    const receipt = { ...comparisonReceipt('pass'), trustedCommit: release }
+    await evaluateChange(getDb(), input, signal, false, github, async () => receipt)
+    expect((await getDb().select().from(task))[0].stage).toBe('merge')
+    expect(await jobs('evaluate-change')).toHaveLength(1)
   })
 
   it('hands over a passing evaluation in trial with the comparison', async () => {
