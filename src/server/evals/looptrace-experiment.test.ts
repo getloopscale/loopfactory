@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -8,11 +9,14 @@ import type { Pass } from './check-receipt'
 import type { Baseline, CaseResult } from './compare'
 import {
   EVALS_DATASET,
+  heldOutChoice,
+  looptraceDraw,
   pairedExperiment,
   pairedUnmeasured,
   passRateSchema,
   underpowered,
   type DatasetCase,
+  type HeldOutDraw,
   type LooptraceRecord,
   type PassRateComparison,
 } from './looptrace-experiment'
@@ -106,6 +110,7 @@ function stubLooptrace(verdict: Verdict = 'non_inferior', minimumDetectableEffec
   const runs = new Map<string, StubRun>()
   const posted = new Map<string, Record<string, unknown>[]>()
   const comparisons: string[] = []
+  const created: Record<string, unknown>[] = []
   let next = 0
   const answer = (body: unknown, schema: string) => {
     const wrong = violations(body, component(schema))
@@ -167,6 +172,17 @@ function stubLooptrace(verdict: Verdict = 'non_inferior', minimumDetectableEffec
       const d = datasets.get(String(body!.datasetId))
       if (!d) return refuse(404, 'DATASET_NOT_FOUND')
       if (body!.datasetVersion !== d.version) return refuse(409, 'DATASET_VERSION_CONFLICT')
+      created.push(body!)
+      // loop-trace #72: `count` items of split `held_out`, ranked by the seed, and only those are run.
+      let heldOut: { seed: string; count: number; itemTraceIds: string[] } | undefined
+      if (body!.heldOut) {
+        const { count, seed } = body!.heldOut as { count: number; seed: string | number }
+        const rank = (traceId: string) => createHash('sha256').update(`${seed}:${traceId}`).digest('hex')
+        const pool = d.items.filter((i) => i.split === 'held_out').map((i) => i.traceId)
+        if (pool.length < count) return refuse(409, 'NOT_ENOUGH_HELD_OUT')
+        const drawn = pool.sort((a, b) => (rank(a) < rank(b) ? -1 : 1)).slice(0, count)
+        heldOut = { seed: String(seed), count, itemTraceIds: drawn }
+      }
       const run: StubRun = {
         id: `run-${next++}`,
         datasetId: d.id,
@@ -174,6 +190,7 @@ function stubLooptrace(verdict: Verdict = 'non_inferior', minimumDetectableEffec
         mode: 'external',
         variant: body!.variant as Record<string, unknown>,
         datasetVersion: d.version,
+        ...(heldOut ? { heldOut } : {}),
         status: 'running',
         truncated: false,
         itemCount: 0,
@@ -194,6 +211,9 @@ function stubLooptrace(verdict: Verdict = 'non_inferior', minimumDetectableEffec
       const known = new Set(datasets.get(run.datasetId)!.items.map((i) => i.traceId))
       const items = body!.items as Record<string, unknown>[]
       if (items.some((i) => !known.has(String(i.datasetItemTraceId)))) return refuse(400, 'UNKNOWN_ITEMS')
+      const drawn = (run.heldOut as { itemTraceIds: string[] } | undefined)?.itemTraceIds
+      if (drawn && items.some((i) => !drawn.includes(String(i.datasetItemTraceId))))
+        return refuse(400, 'ITEMS_NOT_DRAWN')
       posted.get(run.id)!.push(...items)
       run.itemCount = posted.get(run.id)!.length
       run.passCount = posted.get(run.id)!.filter((i) => i.passed).length
@@ -271,7 +291,7 @@ function stubLooptrace(verdict: Verdict = 'non_inferior', minimumDetectableEffec
     }
     return refuse(404, 'NOT_FOUND')
   }
-  return { send, datasets, runs, posted, comparisons }
+  return { send, datasets, runs, posted, comparisons, created }
 }
 
 const caseOf = (n: number): DatasetCase => ({
@@ -308,15 +328,25 @@ const quickRun = (over: Partial<QuickRun> = {}): QuickRun => ({
   ...over,
 })
 
-/** One `evals:check` through the gate, the receipt it records and what LoopTrace was sent. */
+/**
+ * One `evals:check` through the gate, the receipt it records and what LoopTrace was sent. With LoopTrace, the
+ * held-out cases are those its draw names (`looptraceDraw`), or the factory's own first `count` of the pool when it
+ * was not reached, as `suite.evals.test.ts` runs them; each passes unless `heldOutPassed` is false.
+ */
 async function check(options: {
   send?: typeof fetch
   env?: Record<string, string>
   run?: QuickRun
   paired?: boolean
   requirePairedPower?: boolean
+  pool?: DatasetCase[]
+  count?: number
+  heldOutPassed?: boolean
 }) {
   const records: Pass[] = []
+  const pool = options.pool ?? heldOut
+  const count = options.count ?? 2
+  let drawn: HeldOutDraw | undefined
   const checked = await checkWithRecord(Date.now(), {
     baseline,
     changedPaths: ['src/server/agents/chat.ts'],
@@ -324,7 +354,22 @@ async function check(options: {
     quickCases: 4,
     judgeCases: 2,
     readSetup: async () => baseline.setup,
-    runQuick: async () => options.run ?? quickRun(),
+    runQuick: async () => {
+      const ran = options.run ?? quickRun()
+      if (options.paired === false) return ran
+      drawn = await looptraceDraw({
+        env: options.env ?? env,
+        send: options.send,
+        fixed,
+        pool,
+        count,
+        seed: 'feed',
+        candidate: 'c'.repeat(40),
+      })
+      const choice = heldOutChoice(drawn, pool, count, 'feed')
+      const results = choice.cases.map((c) => result(c.issueNumber, options.heldOutPassed ?? true))
+      return { ...ran, heldOut: { seed: choice.seed, ids: choice.ids, results } }
+    },
     runJudge: async () => [],
     fingerprint: () => 'print',
     find: () => undefined,
@@ -339,7 +384,7 @@ async function check(options: {
               env: options.env ?? env,
               send: options.send,
               fixed,
-              heldOut,
+              draw: drawn,
               baseline,
               candidate: 'c'.repeat(40),
               run: ran,
@@ -350,7 +395,7 @@ async function check(options: {
 }
 
 describe('an evals:check against LoopTrace (#1668)', () => {
-  it('keeps one dataset item per case and one experiment run per check, with every result posted', async () => {
+  it('keeps one dataset item per case, one candidate run per check over the fixed cases and one held-out run', async () => {
     const looptrace = stubLooptrace()
     const first = await check({ send: looptrace.send as typeof fetch })
 
@@ -373,13 +418,14 @@ describe('an evals:check against LoopTrace (#1668)', () => {
     })
     const runs = [...looptrace.runs.values()]
     expect(runs.map((r) => [r.name, r.status, r.mode])).toEqual([
+      [`held-out ${'c'.repeat(40)}`, 'completed', 'external'],
       [`baseline ${baseline.commit} ${baseline.ranAt}`, 'completed', 'external'],
       [`candidate ${'c'.repeat(40)}`, 'completed', 'external'],
     ])
-    const [baselineRun, candidateRun] = runs
+    const [heldOutRun, baselineRun, candidateRun] = runs
     const traceOf = (id: string) => dataset!.items.find((i) => i.metadata?.caseId === id)!.traceId
     expect(looptrace.posted.get(candidateRun!.id)).toEqual(
-      [1, 2, 3, 4, 7, 8].map((n) => ({
+      [1, 2, 3, 4].map((n) => ({
         datasetItemTraceId: traceOf(`o/app#${n}`),
         passed: true,
         score: 1,
@@ -389,6 +435,9 @@ describe('an evals:check against LoopTrace (#1668)', () => {
     )
     expect(looptrace.posted.get(baselineRun!.id)!.map((i) => i.datasetItemTraceId)).toEqual(
       [1, 2, 3, 4].map((n) => traceOf(`o/app#${n}`)),
+    )
+    expect(looptrace.posted.get(heldOutRun!.id)!.map((i) => i.datasetItemTraceId).sort()).toEqual(
+      [7, 8].map((n) => traceOf(`o/app#${n}`)).sort(),
     )
     expect(looptrace.comparisons).toEqual([
       `?baseline=${baselineRun!.id}&candidate=${candidateRun!.id}&passRateMargin=0.2`,
@@ -400,6 +449,12 @@ describe('an evals:check against LoopTrace (#1668)', () => {
       datasetVersion: 7,
       baselineRunId: baselineRun!.id,
       candidateRunId: candidateRun!.id,
+      heldOut: {
+        runId: heldOutRun!.id,
+        seed: 'feed',
+        count: 2,
+        traceIds: (heldOutRun!.heldOut as { itemTraceIds: string[] }).itemTraceIds,
+      },
       unposted: [],
       passRate: {
         method: 'agresti_min_wald',
@@ -420,12 +475,14 @@ describe('an evals:check against LoopTrace (#1668)', () => {
       },
     } satisfies LooptraceRecord)
 
-    // The next check of the same cases adds no item and reuses the baseline's run: one new run, the candidate's.
+    // The next check of the same cases adds no item and reuses the baseline's run: new runs are its draw and its own.
     const second = await check({ send: looptrace.send as typeof fetch })
     expect(dataset!.items).toHaveLength(6)
     expect([...looptrace.runs.values()].map((r) => r.name)).toEqual([
+      `held-out ${'c'.repeat(40)}`,
       `baseline ${baseline.commit} ${baseline.ranAt}`,
       `candidate ${'c'.repeat(40)}`,
+      `held-out ${'c'.repeat(40)}`,
       `candidate ${'c'.repeat(40)}`,
     ])
     expect(second.records[0]!.looptrace).toMatchObject({ status: 'reached', baselineRunId: baselineRun!.id })
@@ -503,7 +560,7 @@ describe('an evals:check against LoopTrace (#1668)', () => {
     const failed = { ...result(3, false), cause: 'environment' as const, reason: 'sandbox died' }
     await check({ send: looptrace.send as typeof fetch, run: quickRun({ results: [result(1), result(2), failed, result(4)] }) })
     const candidate = [...looptrace.runs.values()].find((r) => String(r.name).startsWith('candidate'))!
-    expect(looptrace.posted.get(candidate.id)).toHaveLength(5)
+    expect(looptrace.posted.get(candidate.id)).toHaveLength(3)
   })
 
   it('keeps the paired cost and latency beside the pass rate, and prints them without deciding the check', async () => {
@@ -531,6 +588,119 @@ describe('an evals:check against LoopTrace (#1668)', () => {
 
   it('reads the pass rate with exactly the fields the contract declares', () => {
     expect(Object.keys(passRateSchema.shape).sort()).toEqual([...TRACE_ROUTES.pairedComparison.reads.fields].sort())
+  })
+})
+
+describe("the held-out draw of an evals:check is LoopTrace's (#1769)", () => {
+  const pool = [7, 8, 9, 10, 11].map(caseOf)
+
+  it('draws the held-out cases in LoopTrace by seed and posts results only for the items it drew', async () => {
+    const looptrace = stubLooptrace()
+    const { checked } = await check({ send: looptrace.send as typeof fetch, pool, count: 2 })
+
+    const withDraw = looptrace.created.filter((body) => body.heldOut !== undefined)
+    expect(withDraw).toHaveLength(1)
+    expect(withDraw[0]!.heldOut).toEqual({ count: 2, seed: 'feed' })
+    const [dataset] = [...looptrace.datasets.values()]
+    expect(dataset!.items.filter((i) => i.split === 'held_out')).toHaveLength(5)
+
+    const runs = [...looptrace.runs.values()]
+    const heldOutRun = runs.find((r) => r.heldOut !== undefined)!
+    const candidateRun = runs.find((r) => String(r.name).startsWith('candidate'))!
+    expect(runs.filter((r) => r.heldOut !== undefined)).toHaveLength(1)
+    expect(candidateRun.heldOut).toBeUndefined()
+    const drawn = (heldOutRun.heldOut as { itemTraceIds: string[] }).itemTraceIds
+    expect(drawn).toHaveLength(2)
+    expect(looptrace.posted.get(heldOutRun.id)!.map((i) => i.datasetItemTraceId).sort()).toEqual([...drawn].sort())
+
+    // The candidate's run holds the fixed cases only: no held-out item of the dataset.
+    const heldOutItems = new Set(dataset!.items.filter((i) => i.split === 'held_out').map((i) => i.traceId))
+    const candidateItems = looptrace.posted.get(candidateRun.id)!.map((i) => String(i.datasetItemTraceId))
+    expect(candidateItems).toHaveLength(4)
+    expect(candidateItems.filter((id) => heldOutItems.has(id))).toEqual([])
+
+    // The cases the check ran are exactly those the drawn items hold.
+    const caseOfTrace = (id: string) => dataset!.items.find((i) => i.traceId === id)!.metadata!.caseId
+    expect([...checked.heldOut!.ids].sort()).toEqual(drawn.map(caseOfTrace).sort())
+    expect(checked).toMatchObject({ ok: true, recorded: true })
+  })
+
+  it('keeps the paired comparison of the fixed cases when LoopTrace refuses the held-out draw, and records why', async () => {
+    const looptrace = stubLooptrace()
+    const { checked, records } = await check({ send: looptrace.send as typeof fetch, count: 3 })
+    // A draw LoopTrace refused leaves the fixed cases' comparison, and the refusal of an inferior candidate, as it is.
+    expect(records[0]!.looptrace).toMatchObject({
+      status: 'reached',
+      heldOutUnreached: 'LoopTrace answered 409 NOT_ENOUGH_HELD_OUT to POST /experiment-runs',
+      passRate: { verdict: 'non_inferior' },
+    })
+    expect(records[0]!.looptrace).not.toHaveProperty('heldOut')
+    expect(looptrace.comparisons).toHaveLength(1)
+    // The factory drew by its own seed, as when LoopTrace cannot be reached, and its own held-out rule still reads them.
+    expect(records[0]!.heldOut).toEqual({ seed: 'feed', ids: ['o/app#7', 'o/app#8'] })
+    expect(checked.ok).toBe(true)
+  })
+
+  it('still refuses an inferior candidate when LoopTrace refused the held-out draw', async () => {
+    const looptrace = stubLooptrace('inferior')
+    const { checked } = await check({ send: looptrace.send as typeof fetch, count: 3 })
+    expect(checked.ok).toBe(false)
+    expect(checked.reasons.join('\n')).toContain('calls the candidate inferior')
+  })
+
+  it("names the held-out run and LoopTrace's seed on the receipt, beside the paired runs", async () => {
+    const looptrace = stubLooptrace()
+    const { records } = await check({ send: looptrace.send as typeof fetch, pool, count: 3 })
+    const runs = [...looptrace.runs.values()]
+    const heldOutRun = runs.find((r) => r.heldOut !== undefined)!
+    const recorded = heldOutRun.heldOut as { seed: string; count: number; itemTraceIds: string[] }
+    expect(records[0]!.looptrace).toMatchObject({
+      status: 'reached',
+      baselineRunId: runs.find((r) => String(r.name).startsWith('baseline'))!.id,
+      candidateRunId: runs.find((r) => String(r.name).startsWith('candidate'))!.id,
+      heldOut: { runId: heldOutRun.id, seed: recorded.seed, count: 3, traceIds: recorded.itemTraceIds },
+    })
+    expect(records[0]!.heldOut!.seed).toBe(recorded.seed)
+    expect(records[0]!.heldOut!.ids).toHaveLength(3)
+  })
+
+  it('still refuses on the held-out drop when LoopTrace drew the cases, with the reason of today', async () => {
+    const drawnCheck = await check({ send: stubLooptrace().send as typeof fetch, pool, count: 2, heldOutPassed: false })
+    expect(drawnCheck.checked.ok).toBe(false)
+    const ids = drawnCheck.checked.heldOut!.ids
+    const today = await check({
+      paired: false,
+      run: quickRun({ heldOut: { seed: 'feed', ids, results: ids.map((id) => result(Number(id.split('#')[1]), false)) } }),
+    })
+    expect(today.checked.ok).toBe(false)
+    expect(drawnCheck.checked.reasons).toEqual(today.checked.reasons)
+    expect(drawnCheck.checked.reasons.some((r) => r.startsWith('the held-out cases (seed feed:'))).toBe(true)
+    expect(drawnCheck.records).toEqual([])
+  })
+
+  it('leaves a drawn item no case of the pool holds unmeasured, and runs only the cases LoopTrace drew', () => {
+    const drawn: HeldOutDraw = {
+      status: 'reached',
+      datasetId: 'ds',
+      datasetVersion: 3,
+      runId: 'run-h',
+      seed: '42',
+      count: 2,
+      drawn: [
+        { traceId: 't-9', caseId: 'o/app#9', baseCommit: 'base9' },
+        { traceId: 't-old', caseId: 'o/app#7', baseCommit: 'older' },
+      ],
+    }
+    expect(heldOutChoice(drawn, pool, 2, 'feed')).toEqual({
+      seed: '42',
+      ids: ['o/app#9', 'o/app#7'],
+      cases: [pool[2]],
+    })
+    expect(heldOutChoice({ status: 'unreached', reason: 'down' }, pool, 2, 'feed')).toEqual({
+      seed: 'feed',
+      ids: ['o/app#7', 'o/app#8'],
+      cases: [pool[0], pool[1]],
+    })
   })
 })
 
