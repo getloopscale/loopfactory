@@ -185,7 +185,10 @@ export function Surface({
   className = '',
   children,
 }: {
-  /** Takes the height its parent leaves, so what is inside scrolls and the block does not grow. */
+  /**
+   * Takes the height its parent leaves, so what is inside scrolls and the block does not grow. A block that
+   * does not fill keeps the height of what it holds: squeezed in a column, it would cut its own content (#1793).
+   */
   fill?: boolean
   title?: ReactNode
   icon?: LucideIcon
@@ -201,7 +204,7 @@ export function Surface({
   return (
     <section
       aria-label={label ?? (typeof title === 'string' ? title : undefined)}
-      className={`w-full overflow-hidden rounded-xl border border-border bg-card ${fill ? 'flex min-h-0 flex-1 flex-col' : ''} ${className}`}
+      className={`w-full overflow-hidden rounded-xl border border-border bg-card ${fill ? 'flex min-h-0 flex-1 flex-col' : 'shrink-0'} ${className}`}
     >
       {title ? (
         <SurfaceHeading
