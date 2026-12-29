@@ -27,6 +27,7 @@ import { loadRepoConfig } from './repo-config'
 import { untilSlotFree } from './sandbox-slot'
 import { DEFAULT_TIMEOUTS, Run, type RunState } from './run'
 import { resolveTimeouts } from './run-limit'
+import { overlayRunLimitMs } from './overlay'
 import {
   parkedOf,
   type HandoffCause,
@@ -144,7 +145,11 @@ async function execute(
       }
     })
     const { token, issue, saved } = read
-    const timeouts = resolveTimeouts(deps.timeouts ?? DEFAULT_TIMEOUTS, saved.runLimitMs)
+    const timeouts = resolveTimeouts(
+      deps.timeouts ?? DEFAULT_TIMEOUTS,
+      saved.runLimitMs,
+      overlayRunLimitMs(saved.overlay),
+    )
     const run = await Run.open({
       deps: { ...deps, timeouts },
       taskId,

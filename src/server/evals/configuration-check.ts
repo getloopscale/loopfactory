@@ -87,6 +87,7 @@ export async function candidate(db: Database, id: number) {
           c.harness,
           c.reviewer,
           c.runLimitMs,
+          c.overlay,
         ]),
       }),
     )

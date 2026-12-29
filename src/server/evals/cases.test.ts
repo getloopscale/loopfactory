@@ -230,6 +230,12 @@ describe('the change the factory holds for an evaluation', () => {
     ).toEqual(['src/server/factory/change-plan.ts', 'src/server/factory/plan.ts'])
   })
 
+  it("holds the repository overlay, whose instructions and skills every run of a repository is given", () => {
+    expect(
+      heldForEvaluation(FACTORY_REPOSITORY, ['src/server/factory/overlay.ts', 'src/shared/overlay.ts']),
+    ).toEqual(['src/server/factory/overlay.ts', 'src/shared/overlay.ts'])
+  })
+
   it('is nothing in another repository, whose files of the same name are its own code', () => {
     expect(heldForEvaluation('getloopscale/loopzero-examples', ['src/server/agents/chat.ts'])).toEqual([])
   })

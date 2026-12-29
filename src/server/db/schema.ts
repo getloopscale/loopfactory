@@ -2150,11 +2150,12 @@ export const configurationRevision = pgTable(
     repositoryId: integer('repository_id')
       .notNull()
       .references(() => repository.id, { onDelete: 'cascade' }),
-    section: text('section').$type<'instructions' | 'triggers' | 'skills'>().notNull(),
+    section: text('section').$type<'instructions' | 'triggers' | 'skills' | 'overlay'>().notNull(),
     value: jsonb('value')
       .$type<
         | import('../../shared/repository-configuration').Revision['value']
         | import('../../shared/skills').SkillConfig
+        | import('../../shared/overlay').Overlay
       >()
       .notNull(),
     state: text('state')

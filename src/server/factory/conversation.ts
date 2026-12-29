@@ -1,6 +1,7 @@
 import { passSkills, origins } from './skill-catalog'
 import type { SkillBundle, SkillOrigin } from '../../shared/skills'
 import { withInstructions, activeConfiguration } from './role-instructions'
+import { overlaidInstructions, overlayRunLimitMs } from './overlay'
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
 import { and, asc, eq, isNotNull, isNull, or, sql } from 'drizzle-orm'
 
@@ -366,7 +367,11 @@ export async function sandboxSpecFor(
 ): Promise<SandboxSpec> {
   const { repo, token } = ready
   // The same limits as a run: the message widens neither the egress nor the time.
-  const timeouts = resolveTimeouts(deps.timeouts ?? DEFAULT_TIMEOUTS, repo.runLimitMs)
+  const timeouts = resolveTimeouts(
+    deps.timeouts ?? DEFAULT_TIMEOUTS,
+    repo.runLimitMs,
+    overlayRunLimitMs(repo.overlay),
+  )
   return {
     timeoutMs: timeouts.sandboxMs,
     cacheKey: ready.row.repository,
@@ -452,15 +457,30 @@ async function attempt(
       skills:
         harness.name === 'loopcode'
           ? []
-          : await passSkills(db, backend, repoDir, row.repository, 'builder', ready.knowledge),
+          : await passSkills(
+              db,
+              backend,
+              repoDir,
+              row.repository,
+              'builder',
+              ready.knowledge,
+              repo.overlay,
+            ),
       repoDir,
       sessionId,
       prompt: withInstructions(
-        await activeConfiguration(db, row.repository, 'instructions'),
+        overlaidInstructions(
+          await activeConfiguration(db, row.repository, 'instructions'),
+          repo.overlay,
+        ),
         'builder',
         prompt,
       ),
-      timeoutMs: resolveTimeouts(deps.timeouts ?? DEFAULT_TIMEOUTS, repo.runLimitMs).agentMs,
+      timeoutMs: resolveTimeouts(
+        deps.timeouts ?? DEFAULT_TIMEOUTS,
+        repo.runLimitMs,
+        overlayRunLimitMs(repo.overlay),
+      ).agentMs,
     })
     return await settleTurn(db, backend, ready, turn, Date.now() - started)
   } finally {
