@@ -301,6 +301,16 @@ describe('one agent pass', () => {
     })
   })
 
+  it('starts no sandbox when staging refuses the sign-in', async () => {
+    const { deps, specs } = world({}, () => new Response('no', { status: 503 }))
+
+    expect(await agentWith(deps, ACCESS)('p', 'explorer')).toEqual({
+      ok: false,
+      reason: 'the staging panel answered 503 to FACTORY_RELEASE_CHECK_STAGING_KEY',
+    })
+    expect(specs).toEqual([])
+  })
+
   it.each([401, 403])(
     'starts no sandbox when staging refuses the key (%i: revoked, expired or of another scope)',
     async (status) => {

@@ -51,8 +51,8 @@ describe('the token login is gone (#1756)', () => {
   })
 })
 
-describe('an account sign-in', () => {
-  it('issues an HttpOnly session cookie, and that cookie signs the owner in', async () => {
+describe('login', () => {
+  it('issues an HttpOnly session cookie for an owner account, and that cookie signs the owner in', async () => {
     const headers = await accountSignIn()
     const cookie = cookieOf(headers)
     expect(cookie).toMatch(/^loopfactory_panel=/)
@@ -60,21 +60,9 @@ describe('an account sign-in', () => {
     expect(await ownerFromNodeRequest(nodeRequest(cookie), env)).toBe(true)
   })
 
-  it('issues an account cookie that lasts one week', async () => {
+  it('issues a cookie that lasts one week', async () => {
     const headers = await accountSignIn()
     expect(headers.get('set-cookie')).toMatch(/(^|;\s*)Max-Age=604800(;|$)/i)
-  })
-
-  it('signs nobody in while the secret is missing or too short, instead of letting anyone in', async () => {
-    const cookie = cookieOf(await accountSignIn())
-    expect(await sessionFromNodeRequest(nodeRequest(cookie), {})).toBeNull()
-    expect(
-      await sessionFromNodeRequest(nodeRequest(cookie), { FACTORY_PANEL_SECRET: 'short' }),
-    ).toBeNull()
-    expect(await sessionFromNodeRequest(nodeRequest(cookie), env)).toEqual({
-      owner: true,
-      via: 'github:6766298',
-    })
   })
 
   describe('in production', () => {
@@ -82,12 +70,27 @@ describe('an account sign-in', () => {
       vi.unstubAllEnvs()
     })
 
-    it('issues the account cookie with Secure', async () => {
+    it('issues the cookie with Secure', async () => {
       vi.stubEnv('NODE_ENV', 'production')
       // In production LoopZero refuses a secret that does not look generated.
       const secret = '3f9a1c7e5b2d8046af13ce97b5d20e8c4a6f1b3d9e7c5a20'
       const headers = await accountSignIn('google:boss@example.com', secret)
       expect(headers.get('set-cookie')).toMatch(/(^|;\s*)Secure(;|$)/i)
+    })
+  })
+
+  it('says it is not configured instead of letting anyone in', async () => {
+    const cookie = cookieOf(await accountSignIn())
+    expect(await sessionFromNodeRequest(nodeRequest(cookie), {})).toBeNull()
+    expect(
+      await sessionFromNodeRequest(nodeRequest(cookie), { FACTORY_PANEL_TOKEN: 't'.repeat(40) }),
+    ).toBeNull()
+    expect(
+      await sessionFromNodeRequest(nodeRequest(cookie), { ...env, FACTORY_PANEL_SECRET: 'short' }),
+    ).toBeNull()
+    expect(await sessionFromNodeRequest(nodeRequest(cookie), env)).toEqual({
+      owner: true,
+      via: 'github:6766298',
     })
   })
 })
