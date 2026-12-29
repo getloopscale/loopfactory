@@ -14,7 +14,13 @@ import {
   type CaseResult,
   type MeasuredCase,
 } from './compare'
-import { pairedRefusal, pairedUnmeasured, underpowered, type LooptraceRecord } from './looptrace-experiment'
+import {
+  pairedNotes,
+  pairedRefusal,
+  pairedUnmeasured,
+  underpowered,
+  type LooptraceRecord,
+} from './looptrace-experiment'
 
 /**
  * What a second of an E2B sandbox of the factory's size costs: 4 vCPUs at US$ 0.000014 and 8 GiB at
@@ -462,7 +468,7 @@ export async function checkBeforeDeploy(input: {
     ok: reasons.length === 0,
     reasons,
     changed,
-    costNotes: compared.costNotes,
+    costNotes: [...compared.costNotes, ...pairedNotes(looptrace)],
     ...(compared.heldOut ? { heldOut: compared.heldOut } : {}),
     ...(looptrace ? { looptrace } : {}),
     ...(power ? { underpowered: power } : {}),

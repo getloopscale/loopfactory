@@ -304,4 +304,59 @@ describe('calibrationsOf (#1235)', () => {
     expect(efficiencyRow!.looptraceNative).toMatchObject({ status: 'calibrated', kappa: 0.6 })
     expect(compliance!.looptraceNative).toBeNull()
   })
+
+  it('says where each scorer is judged, and for how many days LoopTrace answered (#1746)', () => {
+    const native: LoopTraceRow = {
+      id: 2,
+      scorer: 'efficiency',
+      judgeModel: 'judge/model',
+      fingerprint: 'abc',
+      outcome: 'answered',
+      reason: '',
+      fromAt: NOW,
+      toAt: NOW,
+      evaluatorId: 'ev',
+      evaluatorName: nativeEvaluatorName('efficiency', current()),
+      looptraceId: 'cal',
+      judgeModelSeen: 'gpt-6-luna',
+      promptHashSeen: 'sha256:abc',
+      n: 40,
+      abstained: 1,
+      agreement: 0.9,
+      kappa: 0.6,
+      kappaStandardError: null,
+      falsePassRate: 0.1,
+      abstentionRate: 0.02,
+      truncated: false,
+      createdAt: NOW,
+    }
+    const days = (n: number) =>
+      Array.from({ length: n }, (_, i) => new Date(NOW.getTime() - i * 86_400_000))
+    const of = (over: { rate?: number; falsePassRate?: number; answered?: number }) =>
+      calibrationsOf({
+        latest: new Map(),
+        labelled: new Map(),
+        running: new Set(),
+        current,
+        falsePassMax: 0.2,
+        native: new Map([
+          [
+            'efficiency',
+            {
+              deciding: native,
+              newest: { ...native, falsePassRate: over.falsePassRate ?? 0.1 },
+            },
+          ],
+        ]),
+        answered: new Map([['efficiency', days(over.answered ?? 3)]]),
+        rate: () => over.rate ?? 10,
+        now: NOW,
+      })
+    const [efficiencyRow, compliance] = of({})
+    expect(efficiencyRow).toMatchObject({ judgedBy: 'looptrace', loopTraceDays: 3 })
+    expect(compliance).toMatchObject({ judgedBy: 'factory', loopTraceDays: 0 })
+    expect(of({ answered: 20 })[0]).toMatchObject({ judgedBy: 'looptrace', loopTraceDays: 14 })
+    expect(of({ rate: 0 })[0]).toMatchObject({ judgedBy: 'factory', loopTraceDays: 0 })
+    expect(of({ falsePassRate: 0.5 })[0]).toMatchObject({ judgedBy: 'factory' })
+  })
 })

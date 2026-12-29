@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, notLike, or, type SQL } from 'drizzle-orm'
+import { and, desc, eq, gte, isNull, notLike, or, type SQL } from 'drizzle-orm'
 
 import type { Database } from '../db'
 import { scorerLooptraceCalibration } from '../db/schema'
@@ -16,6 +16,7 @@ import type { CurrentJudge } from './calibration-store'
 import { nativeEvaluatorOf } from './decisions'
 import {
   ASK_EVERY_MS,
+  LOOPTRACE_ALONE_DAYS,
   calibrationAsk,
   calibrationPeriod,
   type LoopTraceAnswer,
@@ -280,6 +281,39 @@ export const nativeStandings = (db: Database, current: CurrentJudge) =>
   standings(db, current, (scorer, judge) =>
     eq(scorerLooptraceCalibration.evaluatorName, nativeEvaluatorName(scorer, judge)),
   )
+
+/**
+ * For each scorer, when LoopTrace answered for the native evaluator of its judge as it is now over the last
+ * `LOOPTRACE_ALONE_DAYS` days (#1746): `answeredStreak` reads them to tell whether its factory calibration still counts.
+ */
+export async function answeredDays(
+  db: Database,
+  current: CurrentJudge,
+  now: Date,
+): Promise<Map<ScorerKey, Date[]>> {
+  const since = new Date(now.getTime() - LOOPTRACE_ALONE_DAYS * 86_400_000)
+  const out = new Map<ScorerKey, Date[]>()
+  for (const scorer of SCORERS) {
+    const judge = current(scorer.key)
+    const rows = await db
+      .select({ createdAt: scorerLooptraceCalibration.createdAt })
+      .from(scorerLooptraceCalibration)
+      .where(
+        and(
+          forJudge(scorer.key, judge),
+          eq(scorerLooptraceCalibration.evaluatorName, nativeEvaluatorName(scorer.key, judge)),
+          eq(scorerLooptraceCalibration.outcome, 'answered'),
+          gte(scorerLooptraceCalibration.createdAt, since),
+        ),
+      )
+    if (rows.length > 0)
+      out.set(
+        scorer.key,
+        rows.map((row) => row.createdAt),
+      )
+  }
+  return out
+}
 
 /** A stored request as the pure decision reads it. */
 export const answerOf = (row: LoopTraceRow): LoopTraceAnswer => ({
