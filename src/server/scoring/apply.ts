@@ -25,7 +25,12 @@ import { loadPass } from '../trace/record'
 import { recordVerdict, type EnqueueVerdict } from '../trace/verdict-store'
 
 import { parseVerdict, type DecidedAnswer } from './answer'
-import { CALIBRATION_PER_PASS, DEFAULT_FALSE_PASS_MAX, calibrationStatus } from './calibration'
+import {
+  CALIBRATION_PER_PASS,
+  DEFAULT_FALSE_PASS_MAX,
+  calibrationStatus,
+  type CalibrationStatus,
+} from './calibration'
 import {
   latestCalibrations,
   pendingCalibrations,
@@ -33,14 +38,16 @@ import {
   type CurrentJudge,
 } from './calibration-store'
 import {
-  handedToLoopTrace,
   judgeLabelsOf,
+  judgedByLoopTrace,
+  loopTraceAlone,
   loopTraceStatus,
   nativeVerdictOf,
   trustedWith,
 } from './looptrace-calibration'
 import {
   answerOf,
+  answeredDays,
   askLoopTrace,
   loopTraceStandings,
   nativeStandings,
@@ -415,9 +422,15 @@ const currentJudge =
  * Judges the entries of the calibration runs that wait (#1235), oldest first, `CALIBRATION_PER_PASS` at most, apart
  * from the verdicts of the sample. A run for a judge that changed since it was queued is closed as it is, which
  * leaves it stale. The outcome labels are then brought up to date, and a run for the judge as it is now is queued
- * for every scorer whose labelled set calls for one (`queueStale`).
+ * for every scorer whose labelled set calls for one (`queueStale`). A run of a scorer LoopTrace judges (#1746) waits,
+ * unjudged and open: the factory asks no judge of its own about that scorer, the Decisions API included.
  */
-async function judgeCalibrations(base: ScoringDeps, now: Date, result: ScoringResult) {
+async function judgeCalibrations(
+  base: ScoringDeps,
+  now: Date,
+  result: ScoringResult,
+  handed: Handed,
+) {
   const deps = { ...base, readIssue: onceRefused(base.readIssue) }
   const current = currentJudge(deps)
   const spent: Spent = { recorded: 0, thrown: 0 }
@@ -427,6 +440,7 @@ async function judgeCalibrations(base: ScoringDeps, now: Date, result: ScoringRe
       .set({ doneAt: now })
       .where(and(eq(scorerCalibration.id, id), isNull(scorerCalibration.doneAt)))
   for (const run of await pendingCalibrations(deps.db)) {
+    if (handed.has(run.scorer.key)) continue
     const judge = current(run.scorer.key)
     if (run.judgeModel !== judge.judgeModel || run.fingerprint !== judge.fingerprint) {
       await close(run.id)
@@ -500,34 +514,42 @@ async function judgePasses(base: ScoringDeps, now: Date, result: ScoringResult, 
  */
 type Handed = Map<
   ScorerKey,
-  { evaluatorName: string; evaluatorId: string; judgeModel: string; promptHash: string | null }
+  {
+    evaluatorName: string
+    evaluatorId: string
+    judgeModel: string
+    promptHash: string | null
+    /** LoopTrace answered for it on `LOOPTRACE_ALONE_DAYS` days in a row: its factory calibration no longer counts (#1746). */
+    alone: boolean
+  }
 >
 
 /**
  * The scorers whose native evaluator, for the judge as it is now and still configured, has a newest calibration
  * that passes every limit (`handedToLoopTrace`). A scorer that is turned off, or a native evaluator LoopTrace
- * did not answer for last, stays with the factory.
+ * did not answer for last, stays with the factory (`judgedByLoopTrace`).
  */
-async function handedScorers(deps: ScoringDeps): Promise<Handed> {
+async function handedScorers(deps: ScoringDeps, now: Date): Promise<Handed> {
   const out: Handed = new Map()
   if (!deps.looptrace) return out
   const current = currentJudge(deps)
   const max = deps.falsePassMax ?? DEFAULT_FALSE_PASS_MAX
   const standings = await nativeStandings(deps.db, current)
+  const answered = await answeredDays(deps.db, current, now)
   for (const scorer of SCORERS) {
-    if (scorer.calibrated === false || deps.rate(scorer.key) <= 0) continue
     const judge = current(scorer.key)
-    if (!nativeEvaluatorOf(scorer, judge, deps.rate(scorer.key), deps.looptrace.judgeKeyEnv)) {
-      continue
-    }
+    const rate = deps.rate(scorer.key)
+    if (!nativeEvaluatorOf(scorer, judge, rate, deps.looptrace.judgeKeyEnv)) continue
     const newest = standings.get(scorer.key)?.newest
     const name = nativeEvaluatorName(scorer.key, judge)
-    if (!newest?.evaluatorId || !handedToLoopTrace(answerOf(newest), max, name)) continue
+    if (!newest?.evaluatorId) continue
+    if (!judgedByLoopTrace(scorer, answerOf(newest), max, name, rate)) continue
     out.set(scorer.key, {
       evaluatorName: name,
       evaluatorId: newest.evaluatorId,
       judgeModel: newest.judgeModelSeen ?? name,
       promptHash: newest.promptHashSeen,
+      alone: loopTraceAlone(answered.get(scorer.key) ?? [], now),
     })
   }
   return out
@@ -660,14 +682,21 @@ async function proposeDue(
   const failures = await openFailures(deps.db, now)
   if (failures.length === 0) return
   const facts = await groupFacts(deps.db, deps.repository, deps.issueState)
-  const trustedScorers = mode === 'auto' ? await calibrated(deps) : new Set<ScorerKey>()
+  const { trusted: trustedScorers, own } =
+    mode === 'auto'
+      ? await calibrated(deps)
+      : { trusted: new Set<ScorerKey>(), own: new Map<ScorerKey, CalibrationStatus>() }
   const current = currentJudge(deps)
   // In `auto` only a failure of a calibrated scorer, recorded by the judge its calibration ran for (the same model
   // and instructions), files an issue. Any other failure is proposed as in `trial`: recorded, and no issue filed.
-  // A scorer LoopTrace judges (#1745) files the failures of the judge its passing native calibration was for.
+  // A scorer LoopTrace judges (#1745) files the failures of the judge its passing native calibration was for, and
+  // only while the factory's own calibration passes too, until LoopTrace answered for it 14 days in a row (#1746).
   const native = (f: (typeof failures)[number]) => {
     const h = handed.get(f.scorer)
-    return h !== undefined && f.judgeModel === h.judgeModel && f.fingerprint === h.promptHash
+    if (h === undefined || f.judgeModel !== h.judgeModel || f.fingerprint !== h.promptHash) {
+      return false
+    }
+    return trustedWith(own.get(f.scorer) ?? 'never', 'calibrated', { loopTraceAlone: h.alone })
   }
   const trustedFailure = (f: (typeof failures)[number]) =>
     mode === 'auto' &&
@@ -707,25 +736,31 @@ async function proposeDue(
 
 /**
  * The scorers whose last calibration is current and within the owner's threshold, and, when LoopTrace answered for
- * the judge as it is now, whose calibration there is within every limit too (#1670).
+ * the judge as it is now, whose calibration there is within every limit too (#1670); with each scorer's own
+ * calibration status, which a scorer LoopTrace judges still needs until `LOOPTRACE_ALONE_DAYS` (#1746).
  */
-async function calibrated(deps: ScoringDeps): Promise<Set<ScorerKey>> {
+async function calibrated(
+  deps: ScoringDeps,
+): Promise<{ trusted: Set<ScorerKey>; own: Map<ScorerKey, CalibrationStatus> }> {
   const latest = await latestCalibrations(deps.db)
   const current = currentJudge(deps)
   const max = deps.falsePassMax ?? DEFAULT_FALSE_PASS_MAX
   const standings = deps.looptrace ? await loopTraceStandings(deps.db, current) : new Map()
-  return new Set(
-    SCORERS.filter((scorer) => {
-      if (scorer.calibrated === false) return false
-      const own = calibrationStatus(latest.get(scorer.key), current(scorer.key), max)
-      const standing = standings.get(scorer.key)
-      const evaluator = judgeEvaluatorName(scorer.key, current(scorer.key))
-      return trustedWith(
-        own,
-        standing && loopTraceStatus(answerOf(standing.deciding), max, evaluator),
-      )
-    }).map((scorer) => scorer.key),
-  )
+  const own = new Map<ScorerKey, CalibrationStatus>()
+  const trusted = new Set<ScorerKey>()
+  for (const scorer of SCORERS) {
+    if (scorer.calibrated === false) continue
+    const status = calibrationStatus(latest.get(scorer.key), current(scorer.key), max)
+    own.set(scorer.key, status)
+    const standing = standings.get(scorer.key)
+    const evaluator = judgeEvaluatorName(scorer.key, current(scorer.key))
+    if (
+      trustedWith(status, standing && loopTraceStatus(answerOf(standing.deciding), max, evaluator))
+    ) {
+      trusted.add(scorer.key)
+    }
+  }
+  return { trusted, own }
 }
 
 /**
@@ -746,8 +781,10 @@ export async function scorePasses(
   }
   if (mode === 'off') return result
   const now = (deps.now ?? (() => new Date()))()
-  await judgeCalibrations(deps, now, result)
-  const handed = await handedScorers(deps)
+  // Who judges each scorer is known first (#1746): the factory asks no judge of its own about a scorer LoopTrace
+  // judges, in a calibration run as in the sample.
+  const handed = await handedScorers(deps, now)
+  await judgeCalibrations(deps, now, result, handed)
   await readNative(deps, now, handed, result)
   await judgePasses(deps, now, result, handed)
   if (deps.looptrace) {
