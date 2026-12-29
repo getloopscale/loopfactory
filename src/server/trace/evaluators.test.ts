@@ -10,10 +10,7 @@ import { SCORERS } from '../scoring/scorers'
 import { EVALUATOR_NAME, judgeEvaluatorName } from './evaluators'
 
 const recorded = JSON.parse(
-  readFileSync(
-    join(__dirname, '../../test/recorded/looptrace-v0.72.1-openapi.json'),
-    'utf8',
-  ),
+  readFileSync(join(__dirname, '../../test/recorded/looptrace-v0.72.1-openapi.json'), 'utf8'),
 ) as {
   components: {
     schemas: Record<string, { oneOf?: { properties: { name: { pattern?: string } } }[] }>
