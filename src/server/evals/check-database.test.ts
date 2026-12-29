@@ -1,4 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -661,6 +670,80 @@ it('removes a dead copy whose server went away while pg_ctl reported a failure',
     const db = await checkDatabase(env, io)
     await db.dispose()
     expect(existsSync(stale)).toBe(false)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+// /tmp is world-writable: an evals-* entry there may have been planted by another user to make the reaper stop or
+// delete what it points at. Only a real directory of this user that nobody else can write to is a copy of a run.
+it.each([
+  {
+    scenario: 'a symlinked entry',
+    plant: (root: string, target: string) => {
+      const link = join(root, 'evals-link')
+      symlinkSync(target, link)
+      return link
+    },
+  },
+  {
+    scenario: 'a directory others can write to',
+    plant: (root: string) => {
+      const planted = copy(root, DEAD, DEAD)
+      chmodSync(planted, 0o777)
+      return planted
+    },
+  },
+  {
+    scenario: 'a symlinked owner file',
+    plant: (root: string, target: string) => {
+      const planted = copy(root, undefined, DEAD)
+      symlinkSync(join(target, OWNER_FILE), join(planted, OWNER_FILE))
+      return planted
+    },
+  },
+  {
+    scenario: 'a symlinked data directory',
+    plant: (root: string, target: string) => {
+      const planted = copy(root, DEAD)
+      rmSync(join(planted, 'data'), { recursive: true })
+      symlinkSync(join(target, 'data'), join(planted, 'data'))
+      return planted
+    },
+  },
+])('never stops or removes through $scenario', async ({ plant }) => {
+  const root = scratchTmpdir()
+  const elsewhere = mkdtempSync(join(tmpdir(), 'victim-'))
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  try {
+    const target = copy(elsewhere, DEAD, DEAD)
+    const planted = plant(root, target)
+    const io = local('/test/bin')
+    const db = await checkDatabase(env, io)
+    await db.dispose()
+    expect(stops(target)).toEqual([])
+    expect(stops(planted)).toEqual([])
+    expect(existsSync(join(target, 'data', 'postmaster.pid'))).toBe(true)
+    expect(existsSync(join(planted, 'data', 'postmaster.pid'))).toBe(true)
+  } finally {
+    warn.mockRestore()
+    rmSync(root, { recursive: true, force: true })
+    rmSync(elsewhere, { recursive: true, force: true })
+  }
+})
+
+it("never touches another user's copy", async () => {
+  const root = scratchTmpdir()
+  const uid = process.getuid!()
+  try {
+    const foreign = copy(root, DEAD, DEAD)
+    // The copies made by this test then look like another user's.
+    const getuid = vi.spyOn(process, 'getuid').mockReturnValue(uid + 1)
+    const db = await checkDatabase(env, local('/test/bin'))
+    getuid.mockRestore()
+    await db.dispose()
+    expect(stops(foreign)).toEqual([])
+    expect(existsSync(join(foreign, 'data', 'postmaster.pid'))).toBe(true)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

@@ -6,6 +6,7 @@ import {
   closeSync,
   constants,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -269,19 +270,30 @@ function reapStaleCopies(root: string, pgCtl: string | undefined) {
     console.warn(`evals: could not list ${root} for stale copies: ${String(error)}`)
     return
   }
+  // The tmpdir is world-writable. Only a real directory of this user that nobody else can write to is a copy of
+  // a run, with contents only this user put there; anything else could point the reaper at what it must not touch.
+  const uid = process.getuid?.()
+  if (uid === undefined) return
   for (const entry of entries) {
     const dir = join(root, entry)
     try {
-      let owner: string
-      try {
-        owner = readFileSync(join(dir, OWNER_FILE), 'utf8').trim()
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code
-        if (code === 'ENOTDIR') continue
-        if (code !== 'ENOENT') throw error
+      const stat = lstatSync(dir)
+      if (stat.uid !== uid) continue
+      if (!stat.isDirectory() || (stat.mode & 0o022) !== 0) {
+        console.warn(`evals: leaving ${dir} in place, it is not a private directory`)
+        continue
+      }
+      const ownerFile = join(dir, OWNER_FILE)
+      const ownerStat = lstatSync(ownerFile, { throwIfNoEntry: false })
+      if (!ownerStat) {
         console.warn(`evals: leaving ${dir} in place, it names no owner process`)
         continue
       }
+      if (!ownerStat.isFile()) {
+        console.warn(`evals: leaving ${dir} in place, its owner file is not a regular file`)
+        continue
+      }
+      const owner = readFileSync(ownerFile, 'utf8').trim()
       const pid = Number(owner)
       if (!Number.isInteger(pid) || pid <= 0) {
         console.warn(`evals: leaving ${dir} in place, its owner file is unreadable`)
@@ -289,8 +301,13 @@ function reapStaleCopies(root: string, pgCtl: string | undefined) {
       }
       if (alive(pid)) continue
       const data = join(dir, 'data')
+      const dataStat = lstatSync(data, { throwIfNoEntry: false })
+      if (dataStat && !dataStat.isDirectory()) {
+        console.warn(`evals: leaving ${dir} in place, its data is not a directory`)
+        continue
+      }
       const pidFile = join(data, 'postmaster.pid')
-      if (existsSync(pidFile)) {
+      if (dataStat && existsSync(pidFile)) {
         let failure = 'no local pg_ctl can stop it'
         let stopped = false
         if (pgCtl) {
