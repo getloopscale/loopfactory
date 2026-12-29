@@ -7,6 +7,7 @@ import { getPool, type Database } from '../db'
 import * as schema from '../db/schema'
 import { stageEvent, task } from '../db/schema'
 import { buildCommit } from '../factory/build-identity'
+import { cutToBytes, redactSecrets } from '../factory/transcript'
 import { jobBackend } from '../factory/job-backend'
 import { holdPullRequest, pullRequestNumber, type HoldApi } from '../factory/pull-request-hold'
 import { fetchIssue, issueLabels } from '../github/issues'
@@ -278,10 +279,14 @@ export async function evaluateChange(
         signal.throwIfAborted()
         evaluation = await run(repository, input, signal, trusted, stillPending)
       }
-    } catch {
+    } catch (error) {
+      // Say why: the integration build, the draft and the credentials fail in different places.
+      const why = cutToBytes(redactSecrets(error instanceof Error ? error.message : String(error)), 300)
+      console.error(
+        JSON.stringify({ event: 'evaluation_unavailable', taskId: held.row.id, error: why }),
+      )
       evaluation = {
-        error:
-          'Evaluation unavailable. Check the integration build, draft and evaluation credentials.',
+        error: `Evaluation unavailable (${why}). Check the integration build, draft and evaluation credentials.`,
       }
     }
   }

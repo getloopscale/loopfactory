@@ -14,11 +14,13 @@ import {
   publication,
   releaseWait,
   repository,
+  stageEvent,
   task,
   type TaskStage,
   watch,
 } from '../db/schema'
-import { adoptMergedHandoffs } from '../factory/await-ci'
+import { adoptMergedHandoffs, heldByBaseDone, pollAwaitingIntegrations } from '../factory/await-ci'
+import type { EvidenceApi } from '../factory/check-evidence'
 import { pollAwaitingReleases } from '../factory/await-release'
 import { CI_SILENCE_MS } from '../factory/ci-wait'
 import { jobBackend } from '../factory/job-backend'
@@ -251,6 +253,53 @@ describe('the release train in a repository in auto', () => {
     expect(await stageOf(id)).toBe('released')
     expect(await stageOf(running.id)).toBe('build')
     expect(promotions()).toHaveLength(1)
+    expect(tags()).toContain('v1.2.4')
+    expect(api.callsTo('commentOnIssue')).toContainEqual([
+      issueNumber,
+      expect.stringContaining('v1.2.4'),
+    ])
+    expect(api.callsTo('closeIssue')).toEqual([[issueNumber]])
+  })
+
+  it('releases work the integration branch already held and closes its issue with the version (#1804)', async () => {
+    await enable(null)
+    const { id, issueNumber, head } = await seedTask(['factory'], 'done')
+    // What a run records when the base it brings in already holds the work: integrated by the base head, pushed nothing.
+    await getDb()
+      .update(task)
+      .set({ mergedSha: DEVELOP, awaitingCiSha: null })
+      .where(eq(task.id, id))
+    await getDb()
+      .insert(stageEvent)
+      .values({
+        taskId: id,
+        stage: 'done',
+        detail: heldByBaseDone({
+          sha: head,
+          mergedSha: DEVELOP,
+          pullRequestUrl: `https://github.com/${REPO}/pull/${100 + issueNumber}`,
+          attempts: 1,
+          agentSummary: 'the work',
+          pullRequestOnly: false,
+        }),
+      })
+    const auto = deps('auto')
+
+    const pass = await pollAwaitingIntegrations({
+      ...auto,
+      checks: {} as EvidenceApi,
+      sendBack: async () => undefined,
+      mergeBase: async () => undefined,
+      sendBackConflict: async () => undefined,
+    })
+
+    expect(pass).toMatchObject({ resumed: [id], errors: [] })
+    expect(await stageOf(id)).toBe('done')
+    expect(api.callsTo('closeIssue')).toEqual([])
+
+    await coordinate(auto, 'auto')
+
+    expect(await stageOf(id)).toBe('released')
     expect(tags()).toContain('v1.2.4')
     expect(api.callsTo('commentOnIssue')).toContainEqual([
       issueNumber,

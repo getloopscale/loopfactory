@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   deliveredAsPullRequest,
   handoffMergeFinding,
+  heldByBaseDone,
   mergedByPerson,
   pendingCompletionOf,
   workBranchToDelete,
@@ -101,5 +102,37 @@ describe('the work branch deleted after a person merges its pull request (#1573)
   it('is never a branch the repository keeps, its integration or release branch', () => {
     expect(workBranchToDelete(7, ['factory/7', 'main'])).toBeUndefined()
     expect(workBranchToDelete(7, ['develop', 'Factory/7'])).toBeUndefined()
+  })
+})
+
+describe('the done event of work the integration branch already held (#1804)', () => {
+  const input = {
+    sha: 'w'.repeat(40),
+    mergedSha: 'b'.repeat(40),
+    pullRequestUrl: 'https://github.com/paulo/app/pull/12',
+    attempts: 2,
+    agentSummary: 'the work',
+  }
+
+  it("is a person's merge whose completion is pending, which integrate-after-ci finishes", () => {
+    const detail = heldByBaseDone({ ...input, pullRequestOnly: false })
+    expect(detail).toMatchObject({
+      heldByBase: true,
+      integratedBy: 'person',
+      mergedSha: input.mergedSha,
+    })
+    expect(pendingCompletionOf(detail)).toEqual({
+      integratedBy: 'person',
+      attempts: 2,
+      agentSummary: 'the work',
+    })
+    expect(deliveredAsPullRequest(detail)).toBe(false)
+  })
+
+  it('is a merge of its pull request, with nothing pending, in a repository that keeps the merge', () => {
+    const detail = heldByBaseDone({ ...input, pullRequestOnly: true })
+    expect(detail).toMatchObject({ heldByBase: true, integratedBy: 'pull_request' })
+    expect(pendingCompletionOf(detail)).toBeNull()
+    expect(deliveredAsPullRequest(detail)).toBe(true)
   })
 })

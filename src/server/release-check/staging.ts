@@ -6,6 +6,7 @@ import { parseEnv } from 'node:util'
 import { z } from 'zod'
 
 import type { SetupReport } from '../../shared/panel'
+import { RETIRED_STAGING } from '../panel/retired-credentials'
 
 import type { PreflightFailure } from './decide'
 import { stagingHeaders, type StagingAccess } from './session'
@@ -331,8 +332,11 @@ export async function deployStaging(
   delete inherited.FACTORY_WORKER_ONLY
   delete inherited.FACTORY_JOBS
   // The machine keys reach staging only as a bearer, never through a command's environment (#1756).
-  delete inherited.FACTORY_RELEASE_CHECK_STAGING_KEY
-  delete inherited.FACTORY_SELF_DEPLOY_STAGING_KEY
+  // Nor the retired tokens: without their keys beside them, staging's own startup refuses them.
+  for (const { old, key } of RETIRED_STAGING) {
+    delete inherited[key]
+    delete inherited[old]
+  }
   const stagingEnv = { ...inherited, ...own }
   const step = async (args: [string, ...string[]], failure: string) => {
     try {
