@@ -200,7 +200,10 @@ reads that file, not a convention.
   is measured by the `measure` cron (#1730, `overlay-adjustment-measure.ts` decides, `measureAdjustments` writes): once
   its window ends, the repository's tasks after it against those before it on released without a person, sent back,
   checks red and cost per task. It ends `kept`, or `undone` with the overlay put back to the one before it, and the
-  reason on the row (`measure_reason`); with too few tasks it stays `applied` and the row says why.
+  reason on the row (`measure_reason`); with too few tasks it stays `applied` and the row says why. The repository
+  page shows the overlay and every adjustment with its state, reason and measure (#1731); the owner undoes an
+  applied or kept one there (`panel/overlay-adjustments.ts`), which asks `adjustmentOutcome` in `transitions.ts`
+  and puts the overlay back as the measure does (`undoAdjustment`).
 - **Only a proof stores a check as proven.** `proveChecks` in `factory/prove-checks.ts` runs proposed checks
   on the head of the integration branch, all in one sandbox that it always stops, and the `prove-checks` job
   saves only the ones that passed, with the commit (`repository.checks_proven_sha`, `checks_proven`). A check

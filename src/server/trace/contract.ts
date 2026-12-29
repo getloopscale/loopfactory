@@ -31,6 +31,8 @@ export type TraceRoute = {
     fields: readonly string[]
     /** Fields the factory reads that LoopTrace's document does not describe. */
     undocumented?: readonly string[]
+    /** Other objects of the same component the factory reads, each at its own path. */
+    also?: readonly { at: readonly string[]; fields: readonly string[] }[]
   }
   /** What the factory sends as the JSON body: the fields of the OpenAPI component LoopTrace takes it as. */
   sends?: {
@@ -38,6 +40,9 @@ export type TraceRoute = {
     fields: readonly string[]
   }
 }
+
+/** What the factory reads of the paired cost and latency of a comparison: printed beside the pass rate, never a gate. */
+export const PAIRED_MEAN_FIELDS = ['baselineMean', 'candidateMean', 'difference', 'ci95'] as const
 
 export const TRACE_ROUTES = {
   /** OTLP JSON in; the factory reads only the status. */
@@ -133,6 +138,10 @@ export const TRACE_ROUTES = {
         'minimumDetectableEffect',
         'margin',
         'verdict',
+      ],
+      also: [
+        { at: ['metrics', 'costUsd'], fields: PAIRED_MEAN_FIELDS },
+        { at: ['metrics', 'latencyMs'], fields: PAIRED_MEAN_FIELDS },
       ],
     },
   },
