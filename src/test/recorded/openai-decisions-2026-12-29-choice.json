@@ -1,0 +1,20 @@
+{
+  "answers": [
+    {
+      "type": "choice",
+      "name": "label",
+      "choice": "efficient",
+      "probabilities": [
+        { "value": "efficient", "probability": 0.81 },
+        { "value": "minor_waste", "probability": 0.15 },
+        { "value": "significant_waste", "probability": 0.03 },
+        { "value": "severely_wasteful", "probability": 0.01 }
+      ],
+      "confidence": 0.8
+    }
+  ],
+  "usage": {
+    "input_tokens": 4555,
+    "input_tokens_details": { "cached_tokens": 0, "cache_write_tokens": 0 }
+  }
+}

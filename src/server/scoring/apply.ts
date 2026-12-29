@@ -18,7 +18,7 @@ import { judgeEvaluatorName, type LoopTraceJudges } from '../trace/evaluators'
 import { loadPass } from '../trace/record'
 import { recordVerdict, type EnqueueVerdict } from '../trace/verdict-store'
 
-import { parseVerdict, type JudgeAnswer } from './answer'
+import { parseVerdict, type DecidedAnswer } from './answer'
 import { CALIBRATION_PER_PASS, DEFAULT_FALSE_PASS_MAX, calibrationStatus } from './calibration'
 import {
   latestCalibrations,
@@ -51,7 +51,7 @@ import {
   taskHistory,
   type IssueState,
 } from './facts'
-import { instructionsFingerprint, type ScorerJudge } from './judge'
+import { instructionsFingerprint, type JudgeReply, type ScorerJudge } from './judge'
 import { SELF_IMPROVEMENT_LABELS, proposalIssue } from './proposal'
 import {
   SCORERS,
@@ -128,6 +128,14 @@ const unjudged = (
   reason,
 })
 
+/** A judge's reply as a verdict: the text judge's answer is parsed, the Decisions judge's is already decided. */
+const decidedOf = (scorer: Scorer, reply: JudgeReply): DecidedAnswer =>
+  'decided' in reply
+    ? reply.decided
+    : { answer: parseVerdict(scorer, reply.response), passProbability: null, confidence: null }
+
+type Asked = { taskId: number; cost: number | null } & DecidedAnswer
+
 /**
  * What a scorer's judge answers about a pass or finished task, read the way every verdict is: the same evidence, the same
  * instructions and the same model. Undefined when the pass kept no steps; it throws when the judge or the issue
@@ -137,22 +145,26 @@ async function askJudge(
   deps: ScoringDeps,
   scorer: Scorer,
   runId: number,
-): Promise<{ taskId: number; answer: JudgeAnswer | undefined; cost: number | null } | undefined> {
+): Promise<Asked | undefined> {
   if (judgesTask(scorer)) return judgeTask(deps, scorer, runId)
   const pass = await loadPass(deps.db, runId)
   if (!pass) return undefined
   const issue = scorer.needsIssue
     ? await deps.readIssue(pass.task.repository, pass.task.issueNumber)
     : undefined
-  const { response, cost } = await deps.judge(scorer.key)(judgeMessage({ scorer, ...pass, issue }))
-  return { taskId: pass.task.id, answer: parseVerdict(scorer, response), cost }
+  const reply = await deps.judge(scorer.key)(judgeMessage({ scorer, ...pass, issue }))
+  return { taskId: pass.task.id, ...decidedOf(scorer, reply), cost: reply.cost }
 }
 
 /** The label a scorer of a task records, with no judge, for a task approved in its first round with no rework. */
 const NO_REWORK = 'no_avoidable_rework'
 
 /** Judge the whole task on its first builder pass (#1236), skipping the judge when there was no rework. */
-async function judgeTask(deps: ScoringDeps, scorer: Scorer, runId: number) {
+async function judgeTask(
+  deps: ScoringDeps,
+  scorer: Scorer,
+  runId: number,
+): Promise<Asked | undefined> {
   const [owner] = await deps.db
     .select({
       id: task.id,
@@ -179,16 +191,18 @@ async function judgeTask(deps: ScoringDeps, scorer: Scorer, runId: number) {
         reason: 'approved in its first review round with no rework: no judge was asked',
         cause: null,
       },
+      passProbability: null,
+      confidence: null,
       cost: 0,
     }
   }
   const issue = scorer.needsIssue
     ? await deps.readIssue(owner.repository, owner.issueNumber)
     : undefined
-  const { response, cost } = await deps.judge(scorer.key)(
+  const reply = await deps.judge(scorer.key)(
     taskJudgeMessage({ scorer, task: owner, history, issue }),
   )
-  return { taskId: owner.id, answer: parseVerdict(scorer, response), cost }
+  return { taskId: owner.id, ...decidedOf(scorer, reply), cost: reply.cost }
 }
 
 /** One verdict, or undefined when the pass should be asked about again on a later pass. */
@@ -197,13 +211,16 @@ async function judgeOne(deps: ScoringDeps, pair: Pair): Promise<VerdictRow | und
   const asked = await askJudge(deps, scorer, pair.runId)
   if (!asked) return undefined
   const { answer, cost } = asked
+  const judgeModel = deps.modelOf(scorer.key)
   const base = {
     runId: pair.runId,
     taskId: asked.taskId,
     scorer: scorer.key,
     role: pair.role,
-    judgeModel: deps.modelOf(scorer.key),
-    fingerprint: instructionsFingerprint(scorer.key),
+    judgeModel,
+    fingerprint: instructionsFingerprint(scorer.key, judgeModel),
+    passProbability: asked.passProbability,
+    confidence: asked.confidence,
   }
   if (!answer) {
     return { ...base, ...unjudged('the judge gave no verdict that reads'), costUsd: cost }
@@ -309,7 +326,7 @@ async function judgePairs(
         scorer: pair.scorer,
         role: pair.role,
         judgeModel: deps.modelOf(pair.scorer),
-        fingerprint: instructionsFingerprint(pair.scorer),
+        fingerprint: instructionsFingerprint(pair.scorer, deps.modelOf(pair.scorer)),
         ...unjudged('the pass kept no steps to read'),
       }
     }
@@ -364,7 +381,10 @@ async function judgeBackfills(
 /** The model and the instructions each scorer's judge has now. */
 const currentJudge =
   (deps: ScoringDeps): CurrentJudge =>
-  (scorer) => ({ judgeModel: deps.modelOf(scorer), fingerprint: instructionsFingerprint(scorer) })
+  (scorer) => {
+    const judgeModel = deps.modelOf(scorer)
+    return { judgeModel, fingerprint: instructionsFingerprint(scorer, judgeModel) }
+  }
 
 /**
  * Judges the entries of the calibration runs that wait (#1235), oldest first, `CALIBRATION_PER_PASS` at most, apart

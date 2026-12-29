@@ -6,10 +6,14 @@ import {
   closeSync,
   constants,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
+  readdirSync,
+  readFileSync,
   rmSync,
+  writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
@@ -223,6 +227,110 @@ function localPostgres(tools: Tools, dir: string, socket: string) {
   }
 }
 
+/** The file in an evaluation copy that names the process owning it. */
+export const OWNER_FILE = 'owner.pid'
+
+function alive(pid: number) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    // EPERM: the process exists but belongs to someone else.
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH'
+  }
+}
+
+/**
+ * Whether the server of a data directory is gone although its pid file may remain: a reboot or an OOM kill takes the
+ * server down too and leaves postmaster.pid behind, and pg_ctl cannot stop it. The file's first line is the
+ * postmaster's pid. A file that has vanished meanwhile means the server shut down; one that names no pid proves nothing.
+ */
+function serverGone(pidFile: string) {
+  let first: string
+  try {
+    first = readFileSync(pidFile, 'utf8').split('\n', 1)[0].trim()
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT'
+  }
+  const pid = Number(first)
+  return Number.isInteger(pid) && pid > 0 && !alive(pid)
+}
+
+/**
+ * A killed evals:check never runs its dispose(), and pg_ctl has already daemonized its server (#1740). Stop and remove
+ * every evals-* copy under `root` whose owner process is gone. A copy whose owner is alive belongs to a parallel run and
+ * is never touched; a copy without an owner file predates the owner file and is only named in the log. Clean-up never
+ * fails the check.
+ */
+function reapStaleCopies(root: string, pgCtl: string | undefined) {
+  let entries: string[]
+  try {
+    entries = readdirSync(root).filter((entry) => entry.startsWith('evals-'))
+  } catch (error) {
+    console.warn(`evals: could not list ${root} for stale copies: ${String(error)}`)
+    return
+  }
+  // The tmpdir is world-writable. Only a real directory of this user that nobody else can write to is a copy of
+  // a run, with contents only this user put there; anything else could point the reaper at what it must not touch.
+  const uid = process.getuid?.()
+  if (uid === undefined) return
+  for (const entry of entries) {
+    const dir = join(root, entry)
+    try {
+      const stat = lstatSync(dir)
+      if (stat.uid !== uid) continue
+      if (!stat.isDirectory() || (stat.mode & 0o022) !== 0) {
+        console.warn(`evals: leaving ${dir} in place, it is not a private directory`)
+        continue
+      }
+      const ownerFile = join(dir, OWNER_FILE)
+      const ownerStat = lstatSync(ownerFile, { throwIfNoEntry: false })
+      if (!ownerStat) {
+        console.warn(`evals: leaving ${dir} in place, it names no owner process`)
+        continue
+      }
+      if (!ownerStat.isFile()) {
+        console.warn(`evals: leaving ${dir} in place, its owner file is not a regular file`)
+        continue
+      }
+      const owner = readFileSync(ownerFile, 'utf8').trim()
+      const pid = Number(owner)
+      if (!Number.isInteger(pid) || pid <= 0) {
+        console.warn(`evals: leaving ${dir} in place, its owner file is unreadable`)
+        continue
+      }
+      if (alive(pid)) continue
+      const data = join(dir, 'data')
+      const dataStat = lstatSync(data, { throwIfNoEntry: false })
+      if (dataStat && !dataStat.isDirectory()) {
+        console.warn(`evals: leaving ${dir} in place, its data is not a directory`)
+        continue
+      }
+      const pidFile = join(data, 'postmaster.pid')
+      if (dataStat && existsSync(pidFile)) {
+        let failure = 'no local pg_ctl can stop it'
+        let stopped = false
+        if (pgCtl) {
+          try {
+            localCommand(pgCtl, ['-D', data, '-m', 'fast', '-w', 'stop'])
+            stopped = true
+          } catch (error) {
+            failure = error instanceof Error ? error.message : String(error)
+          }
+        }
+        if (!stopped && !serverGone(pidFile)) {
+          console.warn(`evals: leaving ${dir} in place, its server may still run: ${failure}`)
+          continue
+        }
+      }
+      rmSync(dir, { recursive: true, force: true })
+      console.warn(`evals: removed the copy ${dir} of dead process ${pid}`)
+    } catch (error) {
+      console.warn(`evals: could not remove the stale copy ${dir}: ${String(error)}`)
+    }
+  }
+}
+
 /**
  * How long pg_dump or pg_restore may take over a source of this size: five minutes, or the time at 2 MB/s when that
  * is longer. A fixed five minutes timed out on every evals:check once production's database reached 2.2 GB.
@@ -374,7 +482,8 @@ export async function checkDatabase(
     port: config.servers!.primary.port ?? 5432,
     database: config.databases!.main.database,
   }
-  const dir = mkdtempSync(resolve(tmpdir(), 'evals-'))
+  const root = tmpdir()
+  const dir = mkdtempSync(resolve(root, 'evals-'))
   const host = join(dir, 'socket')
   const admin = { host, port: 5432, user: 'postgres', password: randomUUID(), database: 'postgres' }
   const server = { host, port: 5432, user: 'candidate', password: randomUUID() }
@@ -394,6 +503,7 @@ export async function checkDatabase(
     }
   }
   try {
+    writeFileSync(join(dir, OWNER_FILE), String(process.pid))
     mkdirSync(host)
     const candidates = io.localTools()
     let tools: Tools | undefined
@@ -401,10 +511,12 @@ export async function checkDatabase(
       const major = await io.sourceMajor(origin)
       signal.throwIfAborted()
       tools = compatibleTools(candidates, major)
+      reapStaleCopies(root, tools.pg_ctl)
       stop = localPostgres(tools, dir, host)
     } else {
       // The parent is mode 0700. Allow the container's postgres uid to create its socket.
       chmodSync(host, 0o777)
+      reapStaleCopies(root, undefined)
       stop = io.start(host)
     }
     await io.sql(admin, 'create role candidate login')

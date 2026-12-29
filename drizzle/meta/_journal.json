@@ -722,6 +722,13 @@
       "when": 1798503642809,
       "tag": "0105_looptrace_evaluator_per_judge",
       "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1798530532587,
+      "tag": "0106_scorer_verdict_probability",
+      "breakpoints": true
     }
   ]
 }

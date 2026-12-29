@@ -59,7 +59,10 @@ const HOUR = 60 * 60_000
 const FACTORY = 'getloopscale/loopfactory'
 /** The evaluator of a scorer's judge as the tests run it: the model `judge-model` with the scorer's instructions. */
 const evaluatorOf = (scorer: ScorerKey, judgeModel = 'judge-model') =>
-  judgeEvaluatorName(scorer, { judgeModel, fingerprint: instructionsFingerprint(scorer) })
+  judgeEvaluatorName(scorer, {
+    judgeModel,
+    fingerprint: instructionsFingerprint(scorer, judgeModel),
+  })
 const EFFICIENCY = evaluatorOf('efficiency')
 
 /** A calibration record as LoopTrace answers it, with every field of `CalibrationRecord`. */
@@ -246,7 +249,7 @@ async function failures(n = FAILURES_DUE) {
         reason: `looped ${i}`,
         cause: 'no stop rule',
         judgeModel: 'judge-model',
-        fingerprint: instructionsFingerprint('efficiency'),
+        fingerprint: instructionsFingerprint('efficiency', 'judge-model'),
         createdAt: new Date(NOW.getTime() - HOUR),
       })
   }
@@ -259,7 +262,7 @@ async function calibrated() {
     .values({
       scorer: 'efficiency',
       judgeModel: 'judge-model',
-      fingerprint: instructionsFingerprint('efficiency'),
+      fingerprint: instructionsFingerprint('efficiency', 'judge-model'),
       requestedBy: 'owner',
       doneAt: NOW,
     })
@@ -361,7 +364,7 @@ describe('verdicts reach LoopTrace (#1670)', () => {
       const span = payload!.resourceSpans[0]!.scopeSpans[0]!.spans[0]!
       return span.attributes.map((a) => a.key).filter((key) => key.endsWith('.label'))
     }
-    const fingerprint = instructionsFingerprint('efficiency')
+    const fingerprint = instructionsFingerprint('efficiency', 'judge-model')
     expect(await labelsOf(await verdictOf('judge-model', fingerprint))).toEqual([
       `eval.${EFFICIENCY}.label`,
     ])
@@ -547,7 +550,7 @@ describe('only a judge LoopTrace calibrates against its own truth files in auto 
     expect(row).toMatchObject({
       outcome: 'answered',
       judgeModel: 'judge-model',
-      fingerprint: instructionsFingerprint('efficiency'),
+      fingerprint: instructionsFingerprint('efficiency', 'judge-model'),
       looptraceId: 'cal-1',
       evaluatorId: `ev-${EFFICIENCY}`,
       evaluatorName: EFFICIENCY,
@@ -639,7 +642,7 @@ describe('only a judge LoopTrace calibrates against its own truth files in auto 
         failed: false,
         reason: 'fine',
         judgeModel: 'another-model',
-        fingerprint: instructionsFingerprint('efficiency'),
+        fingerprint: instructionsFingerprint('efficiency', 'judge-model'),
       })
     await scorePasses(new Fake().deps(), 'trial')
     const asked = seen.find((s) => s.path === `/v1/lens/evaluators/ev-${EFFICIENCY}/calibrations`)
@@ -656,7 +659,7 @@ describe('only a judge LoopTrace calibrates against its own truth files in auto 
       .values({
         scorer: 'efficiency',
         judgeModel: 'judge-model',
-        fingerprint: instructionsFingerprint('efficiency'),
+        fingerprint: instructionsFingerprint('efficiency', 'judge-model'),
         outcome: 'answered',
         reason: '',
         fromAt: new Date(NOW.getTime() - 30 * 24 * HOUR),

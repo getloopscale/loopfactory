@@ -76,6 +76,24 @@ describe('prune', () => {
     ])
   })
 
+  it('keeps only the newest dump of a day once it is past the newest ones kept', () => {
+    // Five deploys on one day, each with its own dump: the day keeps the last of them.
+    const day = ['0300', '0900', '1200', '1500', '2100'].map((t) => `factory-20261118-${t}.dump`)
+    expect(prune(day, now, 14, 1)).toEqual(day.slice(0, 4))
+  })
+
+  it('keeps the newest dumps whatever their day', () => {
+    const today = ['0100', '0200', '0300'].map((t) => `factory-20261120-${t}.dump`)
+    expect(prune(today, now, 14, 3)).toEqual([])
+    expect(prune(today, now, 14, 2)).toEqual(['factory-20261120-0100.dump'])
+  })
+
+  it('removes a dump older than the days kept even when it is among the newest', () => {
+    expect(prune(['factory-20261101-1200.dump'], now, 14, 10)).toEqual([
+      'factory-20261101-1200.dump',
+    ])
+  })
+
   it('leaves alone anything that is not a dump', () => {
     expect(
       prune(['notes.txt', 'factory-20200101-0000.dump.counts.json', 'x.dump'], now, 14),
@@ -114,7 +132,14 @@ exit 0
   let dir: string
   let path: string
   const saved = process.env.PATH
-  const c: BackupConfig = { container: 'pg', user: 'factory', db: 'factory', dir: '', keepDays: 14 }
+  const c: BackupConfig = {
+    container: 'pg',
+    user: 'factory',
+    db: 'factory',
+    dir: '',
+    keepDays: 14,
+    keepLatest: 10,
+  }
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'backup-check-'))
@@ -223,7 +248,7 @@ esac
   it('removes a dump that fails its verification, so it is never the latest', () => {
     process.env.RESTORE_EXIT = '1'
     const dir = join(root, 'backups')
-    const c = { container: 'pg', user: 'factory', db: 'factory', dir, keepDays: 14 }
+    const c = { container: 'pg', user: 'factory', db: 'factory', dir, keepDays: 14, keepLatest: 10 }
 
     expect(() => backup(c, new Date('2026-11-29T10:00:00Z'))).toThrow(/cannot be restored/)
     expect(readdirSync(dir)).toEqual([])

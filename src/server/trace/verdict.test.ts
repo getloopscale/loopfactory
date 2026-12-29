@@ -70,6 +70,45 @@ describe('verdict span', () => {
     expect(attrs(span!)).not.toHaveProperty(`eval.${efficiency}.score`)
   })
 
+  it('carries the passing probability as the score, as a double, when the judge gives one', () => {
+    const [span] = spanOf(
+      verdictToOtlp(7, 42, {
+        scorer: 'efficiency',
+        label: 'minor_waste',
+        score: 0.75,
+        passProbability: 0.96,
+        judged: true,
+        reason: 'Decisions chose "minor_waste"',
+        judge,
+        at,
+      }),
+    )
+    expect(span!.attributes.find((a) => a.key === `eval.${efficiency}.score`)?.value).toEqual({
+      doubleValue: 0.96,
+    })
+    // The label is still the one LoopTrace calibrates from.
+    expect(attrs(span!)[`eval.${efficiency}.label`]).toBe('minor_waste')
+  })
+
+  it('keeps the passing probability of a judge that could not tell, so a threshold can be calibrated on it', () => {
+    const [span] = spanOf(
+      verdictToOtlp(7, 42, {
+        scorer: 'efficiency',
+        label: 'insufficient_evidence',
+        score: 0,
+        passProbability: 0.93,
+        judged: false,
+        reason: 'inside the abstention band',
+        judge,
+        at,
+      }),
+    )
+    expect(attrs(span!)[`eval.${efficiency}.label`]).toBe(ABSTAIN_LABEL)
+    expect(span!.attributes.find((a) => a.key === `eval.${efficiency}.score`)?.value).toEqual({
+      doubleValue: 0.93,
+    })
+  })
+
   it('keeps a secret the judge quoted out of the explanation', () => {
     const [span] = spanOf(
       verdictToOtlp(7, 42, {

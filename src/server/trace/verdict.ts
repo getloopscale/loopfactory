@@ -21,6 +21,11 @@ export type SentVerdict = {
   /** The label the judge answered. */
   label: string
   score: number | null
+  /**
+   * The probability of the scorer's passing labels, from a judge that gives one (the Decisions API, #1706). Sent as
+   * the score in place of the label's, an abstention's included, so LoopTrace sees where the judge's thresholds fall.
+   */
+  passProbability?: number | null
   /** False for the label that says the judge could not tell. */
   judged: boolean
   reason: string
@@ -41,11 +46,19 @@ export const verdictSpanIdOf = (runId: number, evaluator: string) =>
     .slice(0, 16)
 
 /**
- * What LoopTrace is told the judge answered: its own label, or `abstain` when it could not tell. An abstention has
- * no score, so it counts in no average of the scorer's scores.
+ * What LoopTrace is told the judge answered: its own label, or `abstain` when it could not tell. An abstention of a
+ * judge that gives no probability has no score, so it counts in no average of the scorer's scores. LoopTrace
+ * calibrates from the label alone (`judgeLabels`), so a score never changes a calibration.
  */
 export const sentLabelOf = (verdict: Pick<SentVerdict, 'label' | 'judged'>) =>
   verdict.judged ? verdict.label : ABSTAIN_LABEL
+
+const scoreOf = (verdict: SentVerdict) =>
+  typeof verdict.passProbability === 'number'
+    ? double(verdict.passProbability)
+    : verdict.judged
+      ? double(verdict.score)
+      : null
 
 const nano = (at: Date) => String(BigInt(at.getTime()) * 1_000_000n)
 
@@ -66,7 +79,7 @@ export function verdictToOtlp(runId: number, taskId: number, verdict: SentVerdic
       'gen_ai.conversation.id': session,
       'factory.task_id': taskId,
       [`${key}.label`]: sentLabelOf(verdict),
-      [`${key}.score`]: verdict.judged ? double(verdict.score) : null,
+      [`${key}.score`]: scoreOf(verdict),
       [`${key}.explanation`]: redactSecrets(verdict.reason).slice(0, 2000),
     }),
     status: { code: 1 as const },

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { DECISIONS_JUDGE_MODEL } from '../scoring/decisions'
 import { SCORERS } from '../scoring/scorers'
 
 /** The scorers written by hand first: a scorer added later, on the panel included (#1102), changes none of these. */
@@ -131,8 +132,9 @@ describe('rulesOf', () => {
     expect(rules[0]).toMatchObject({
       enabled: true,
       sample: 10,
-      model: 'vendor/judge',
+      model: DECISIONS_JUDGE_MODEL,
       modelChosen: false,
+      defaultModel: DECISIONS_JUDGE_MODEL,
     })
     expect('scorer' in (rules[0] ?? {}) && rules[0]?.scorer).toBe('efficiency')
     expect(compliance?.labels.map((l) => [l.label, l.judged, l.passes])).toEqual([

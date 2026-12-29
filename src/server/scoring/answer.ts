@@ -7,6 +7,16 @@ const CAUSE_MAX = 300
 
 export type JudgeAnswer = { label: ScorerLabel; reason: string; cause: string | null }
 
+/**
+ * What a judge that answers with probabilities gave (`decisions.ts`): its verdict, undefined when the answer did not
+ * read, the probability of the scorer's passing labels, and its own confidence; null where it gave none.
+ */
+export type DecidedAnswer = {
+  answer: JudgeAnswer | undefined
+  passProbability: number | null
+  confidence: number | null
+}
+
 const text = (value: unknown, max: number) =>
   typeof value === 'string' ? value.trim().slice(0, max) : ''
 

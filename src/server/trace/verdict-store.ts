@@ -75,6 +75,7 @@ export async function verdictPayloadOf(db: Database, verdictId: number) {
     scorer: row.scorer,
     label: row.label,
     score: row.score,
+    passProbability: row.passProbability,
     judged: row.judged,
     reason: row.reason,
     judge: { judgeModel: row.judgeModel, fingerprint: row.fingerprint },
