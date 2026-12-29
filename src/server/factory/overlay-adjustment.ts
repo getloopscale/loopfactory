@@ -126,8 +126,23 @@ export function refusalOf(change: OverlayChange, facts: AdjustmentFacts): Refusa
       return undefined
     }
     case 'add_instruction':
+      return reviewing(change.role)
     case 'turn_on_skill':
-      return undefined
+      return change.roles.map(reviewing).find(Boolean)
+  }
+}
+
+/**
+ * The roles that review or gate the work. What they are told, or a skill turned on for them, can loosen the review
+ * they give, so only a person changes it, by hand.
+ */
+export const REVIEWING_ROLES: readonly string[] = ['reviewer', 'merger', 'security', 'lens']
+
+function reviewing(role: string): Refusal | undefined {
+  if (!REVIEWING_ROLES.includes(role)) return undefined
+  return {
+    reason: 'review',
+    detail: `An adjustment may never change how the ${role} reviews; a person changes it in the repository settings.`,
   }
 }
 

@@ -193,7 +193,8 @@ reads that file, not a convention.
   Every change to it is an `overlay_adjustment` row (#1729: proposer, change, reason, evidence, mode, state):
   `factory/overlay-adjustment.ts` decides and `overlay-adjustment-store.ts` writes the row and the overlay revision in
   one transaction. Removing or replacing a check, any change to a fix, loosening a gate (raising a limit), turning off
-  a review and widening egress beyond the approved recipe are refused whoever proposed them, with the reason; a person
+  a review (any instruction or skill for the reviewer, merger, security or lens role) and widening egress beyond the
+  approved recipe are refused whoever proposed them, with the reason; a person
   still changes those by hand in the repository settings. Only `auto` applies by itself, never on the factory's own
   repository, where an adjustment stays `proposed` until the owner applies it after `pnpm evals:check`.
 - **Only a proof stores a check as proven.** `proveChecks` in `factory/prove-checks.ts` runs proposed checks
