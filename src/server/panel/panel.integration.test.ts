@@ -1660,6 +1660,37 @@ describe('actions', () => {
     expect(last).toMatchObject({ stage: 'done', detail: { integrationError: 'conflict' } })
   })
 
+  it('retries a run that only merged the base as a run that only merges the base, with no agent given the note', async () => {
+    const id = await seed('failed', { headSha: 'abc' })
+    await getDb()
+      .insert(stageEvent)
+      .values([
+        {
+          taskId: id,
+          stage: 'intake',
+          detail: {
+            decision: 'request_changes',
+            note: 'Merge workspace',
+            automatic: true,
+            mergeBase: true,
+          },
+        },
+        { taskId: id, stage: 'review', detail: {} },
+        { taskId: id, stage: 'failed', detail: { error: 'the worker that ran this job stopped' } },
+      ])
+
+    await retryAutomatically(deps(), id)
+
+    expect(queued.at(-1)?.input).toEqual({ taskId: id, mergeBase: true })
+    const [intake] = await getDb()
+      .select()
+      .from(stageEvent)
+      .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'intake')))
+      .orderBy(desc(stageEvent.id))
+      .limit(1)
+    expect(intake!.detail).toMatchObject({ mergeBase: true })
+  })
+
   it('retries on its own with the older legacy send-back after a newer one was withdrawn', async () => {
     const id = await seed('done', { headSha: 'abc' })
     const [older] = await getDb()
