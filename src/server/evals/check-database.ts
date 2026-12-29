@@ -9,7 +9,10 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readdirSync,
+  readFileSync,
   rmSync,
+  writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
@@ -223,6 +226,68 @@ function localPostgres(tools: Tools, dir: string, socket: string) {
   }
 }
 
+/** The file in an evaluation copy that names the process owning it. */
+export const OWNER_FILE = 'owner.pid'
+
+function alive(pid: number) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    // EPERM: the process exists but belongs to someone else.
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH'
+  }
+}
+
+/**
+ * A killed evals:check never runs its dispose(), and pg_ctl has already daemonized its server (#1740). Stop and remove
+ * every evals-* copy under `root` whose owner process is gone. A copy whose owner is alive belongs to a parallel run and
+ * is never touched; a copy without an owner file predates the owner file and is only named in the log. Clean-up never
+ * fails the check.
+ */
+function reapStaleCopies(root: string, pgCtl: string | undefined) {
+  let entries: string[]
+  try {
+    entries = readdirSync(root).filter((entry) => entry.startsWith('evals-'))
+  } catch (error) {
+    console.warn(`evals: could not list ${root} for stale copies: ${String(error)}`)
+    return
+  }
+  for (const entry of entries) {
+    const dir = join(root, entry)
+    try {
+      let owner: string
+      try {
+        owner = readFileSync(join(dir, OWNER_FILE), 'utf8').trim()
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code === 'ENOTDIR') continue
+        if (code !== 'ENOENT') throw error
+        console.warn(`evals: leaving ${dir} in place, it names no owner process`)
+        continue
+      }
+      const pid = Number(owner)
+      if (!Number.isInteger(pid) || pid <= 0) {
+        console.warn(`evals: leaving ${dir} in place, its owner file is unreadable`)
+        continue
+      }
+      if (alive(pid)) continue
+      const data = join(dir, 'data')
+      if (existsSync(join(data, 'postmaster.pid'))) {
+        if (!pgCtl) {
+          console.warn(`evals: leaving ${dir} in place, its server runs and no local pg_ctl can stop it`)
+          continue
+        }
+        localCommand(pgCtl, ['-D', data, '-m', 'fast', '-w', 'stop'])
+      }
+      rmSync(dir, { recursive: true, force: true })
+      console.warn(`evals: removed the copy ${dir} of dead process ${pid}`)
+    } catch (error) {
+      console.warn(`evals: could not remove the stale copy ${dir}: ${String(error)}`)
+    }
+  }
+}
+
 /**
  * How long pg_dump or pg_restore may take over a source of this size: five minutes, or the time at 2 MB/s when that
  * is longer. A fixed five minutes timed out on every evals:check once production's database reached 2.2 GB.
@@ -374,7 +439,8 @@ export async function checkDatabase(
     port: config.servers!.primary.port ?? 5432,
     database: config.databases!.main.database,
   }
-  const dir = mkdtempSync(resolve(tmpdir(), 'evals-'))
+  const root = tmpdir()
+  const dir = mkdtempSync(resolve(root, 'evals-'))
   const host = join(dir, 'socket')
   const admin = { host, port: 5432, user: 'postgres', password: randomUUID(), database: 'postgres' }
   const server = { host, port: 5432, user: 'candidate', password: randomUUID() }
@@ -394,6 +460,7 @@ export async function checkDatabase(
     }
   }
   try {
+    writeFileSync(join(dir, OWNER_FILE), String(process.pid))
     mkdirSync(host)
     const candidates = io.localTools()
     let tools: Tools | undefined
@@ -401,10 +468,12 @@ export async function checkDatabase(
       const major = await io.sourceMajor(origin)
       signal.throwIfAborted()
       tools = compatibleTools(candidates, major)
+      reapStaleCopies(root, tools.pg_ctl)
       stop = localPostgres(tools, dir, host)
     } else {
       // The parent is mode 0700. Allow the container's postgres uid to create its socket.
       chmodSync(host, 0o777)
+      reapStaleCopies(root, undefined)
       stop = io.start(host)
     }
     await io.sql(admin, 'create role candidate login')
