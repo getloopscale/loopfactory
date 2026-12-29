@@ -528,8 +528,8 @@ describe('a pass cut at its time limit', () => {
       model: 'claude-sonnet-5-5',
       costEstimated: true,
     })
-    // Sonnet 5.5: input 2, cache write 2.5, cache read 0.2 and output 10 dollars per million tokens.
-    expect(result.costUsd).toBeCloseTo(0.014 + 0.01402, 10)
+    // Sonnet 5.5: input 2, cache write 2.5, cache read 0.1 and output 10 dollars per million tokens.
+    expect(result.costUsd).toBeCloseTo(0.013 + 0.01202, 10)
   })
 
   it('records tokens but no cost for a model with no rate', () => {
