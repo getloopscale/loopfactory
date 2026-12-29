@@ -77,6 +77,13 @@ describe("the routes the factory calls are in LoopTrace's OpenAPI document", () 
     const documented = propertiesAt(r.reads!.component, r.reads!.at)
     const missing = r.reads!.fields.filter((f) => !documented.includes(f))
     expect(missing).toEqual([...(r.reads!.undocumented ?? [])])
+    for (const also of r.reads!.also ?? []) {
+      const there = propertiesAt(r.reads!.component, also.at)
+      expect(
+        also.fields.filter((f) => !there.includes(f)),
+        also.at.join('.'),
+      ).toEqual([])
+    }
   })
 
   it.each(routes.filter(([, r]) => r.sends))('%s sends only fields LoopTrace takes', (_, r) => {

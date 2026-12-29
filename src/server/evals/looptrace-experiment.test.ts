@@ -246,8 +246,20 @@ function stubLooptrace(verdict: Verdict = 'non_inferior', minimumDetectableEffec
           metrics: {
             passRate: metric('higher_is_better', 'agresti_min_wald'),
             score: empty('higher_is_better'),
-            costUsd: empty('lower_is_better'),
-            latencyMs: empty('lower_is_better'),
+            costUsd: {
+              ...empty('lower_is_better'),
+              baselineMean: 1.5,
+              candidateMean: 1.8,
+              difference: 0.3,
+              ci95: { lower: 0.1, upper: 0.5 },
+            },
+            latencyMs: {
+              ...empty('lower_is_better'),
+              baselineMean: 60_000,
+              candidateMean: 54_000,
+              difference: -6_000,
+              ci95: { lower: -9_000, upper: -3_000 },
+            },
           },
           baselineRunId: baseline.id,
           candidateRunId: candidate.id,
@@ -399,6 +411,13 @@ describe('an evals:check against LoopTrace (#1668)', () => {
         margin: 0.2,
         verdict: 'non_inferior',
       },
+      cost: { baselineMean: 1.5, candidateMean: 1.8, difference: 0.3, interval: { lower: 0.1, upper: 0.5 } },
+      latency: {
+        baselineMean: 60_000,
+        candidateMean: 54_000,
+        difference: -6_000,
+        interval: { lower: -9_000, upper: -3_000 },
+      },
     } satisfies LooptraceRecord)
 
     // The next check of the same cases adds no item and reuses the baseline's run: one new run, the candidate's.
@@ -485,6 +504,29 @@ describe('an evals:check against LoopTrace (#1668)', () => {
     await check({ send: looptrace.send as typeof fetch, run: quickRun({ results: [result(1), result(2), failed, result(4)] }) })
     const candidate = [...looptrace.runs.values()].find((r) => String(r.name).startsWith('candidate'))!
     expect(looptrace.posted.get(candidate.id)).toHaveLength(5)
+  })
+
+  it('keeps the paired cost and latency beside the pass rate, and prints them without deciding the check', async () => {
+    const looptrace = stubLooptrace()
+
+    const { checked, records } = await check({ send: looptrace.send as typeof fetch })
+
+    expect(records[0]!.looptrace).toMatchObject({
+      cost: { baselineMean: 1.5, candidateMean: 1.8, difference: 0.3, interval: { lower: 0.1, upper: 0.5 } },
+      latency: {
+        baselineMean: 60_000,
+        candidateMean: 54_000,
+        difference: -6_000,
+        interval: { lower: -9_000, upper: -3_000 },
+      },
+    })
+    expect(checked.ok).toBe(true)
+    expect(checked.costNotes).toContain(
+      "LoopTrace's paired comparison: cost per case $1.50 in the baseline, $1.80 now (+$0.30, 95% interval +$0.10 to +$0.50)",
+    )
+    expect(checked.costNotes).toContain(
+      "LoopTrace's paired comparison: time per case 60.0 s in the baseline, 54.0 s now (-6.0 s, 95% interval -9.0 s to -3.0 s)",
+    )
   })
 
   it('reads the pass rate with exactly the fields the contract declares', () => {
