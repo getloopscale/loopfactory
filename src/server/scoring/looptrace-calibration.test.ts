@@ -3,13 +3,17 @@ import { describe, expect, it } from 'vitest'
 import {
   ABSTENTION_MAX,
   KAPPA_MIN,
+  LOOPTRACE_ALONE_DAYS,
   MIN_PAIRS,
   TRUTH_RESOLUTION,
+  answeredStreak,
   calibrationAsk,
   calibrationPeriod,
   handedToLoopTrace,
   judgeLabelsOf,
+  judgedByLoopTrace,
   nativeVerdictOf,
+  loopTraceAlone,
   loopTraceStatus,
   trustedWith,
   type LoopTraceAnswer,
@@ -239,5 +243,81 @@ describe('a native evaluator that passes takes over its scorer (#1745)', () => {
     expect(
       nativeVerdictOf(efficiency, evaluation, { ...pass, role: 'reviewer' }, native),
     ).toBeUndefined()
+  })
+})
+
+describe("the factory's calibration gate goes once LoopTrace answered 14 days in a row (#1746)", () => {
+  const now = new Date('2026-12-29T09:00:00Z')
+  /** One answer a day on the `days` UTC days ending today, at varied hours. */
+  const daily = (days: number, skip: number[] = []) =>
+    Array.from({ length: days }, (_, i) => i)
+      .filter((i) => !skip.includes(i))
+      .map((i) => new Date(Date.UTC(2026, 11, 29 - i, i % 2 === 0 ? 1 : 23)))
+
+  it('counts the UTC days in a row that end today', () => {
+    expect(LOOPTRACE_ALONE_DAYS).toBe(14)
+    expect(answeredStreak([], now)).toBe(0)
+    expect(answeredStreak(daily(13), now)).toBe(13)
+    expect(answeredStreak(daily(30), now)).toBe(14)
+    // Several answers on one day count once.
+    expect(answeredStreak([...daily(3), ...daily(3)], now)).toBe(3)
+  })
+
+  it('is not alone on day 13, and is from day 14', () => {
+    expect(loopTraceAlone(daily(13), now)).toBe(false)
+    expect(loopTraceAlone(daily(14), now)).toBe(true)
+  })
+
+  it('starts again after a day with no answer, and needs one today', () => {
+    expect(answeredStreak(daily(20, [5]), now)).toBe(5)
+    expect(loopTraceAlone(daily(20, [5]), now)).toBe(false)
+    expect(loopTraceAlone(daily(20, [0]), now)).toBe(false)
+  })
+
+  it("still requires the factory's calibration on day 13", () => {
+    const alone = loopTraceAlone(daily(13), now)
+    expect(trustedWith('never', 'calibrated', { loopTraceAlone: alone })).toBe(false)
+    expect(trustedWith('calibrated', 'calibrated', { loopTraceAlone: alone })).toBe(true)
+  })
+
+  it("requires only LoopTrace's from day 14", () => {
+    const alone = loopTraceAlone(daily(14), now)
+    expect(trustedWith('never', 'calibrated', { loopTraceAlone: alone })).toBe(true)
+    expect(trustedWith('stale', 'calibrated', { loopTraceAlone: alone })).toBe(true)
+    // It never loosens past LoopTrace's own limits.
+    expect(trustedWith('calibrated', 'above_threshold', { loopTraceAlone: alone })).toBe(false)
+    expect(trustedWith('calibrated', 'unreached', { loopTraceAlone: alone })).toBe(false)
+    expect(trustedWith('calibrated', undefined, { loopTraceAlone: alone })).toBe(false)
+  })
+
+  it('a scorer LoopTrace does not judge keeps requiring both, as before', () => {
+    expect(trustedWith('never', 'calibrated')).toBe(false)
+    expect(trustedWith('calibrated', 'calibrated')).toBe(true)
+    expect(trustedWith('calibrated', 'unreached')).toBe(true)
+  })
+})
+
+describe('judgedByLoopTrace (#1746)', () => {
+  const native = 'efficiency_native_0a1b2c3d'
+  const answer: LoopTraceAnswer = {
+    ...good,
+    evaluatorName: native,
+    judgeModelSeen: 'gpt-6-luna',
+    promptHashSeen: 'sha256:native',
+  }
+  const efficiency = scorerOf('efficiency')!
+  const verbosity = scorerOf('verbosity')!
+
+  it('is LoopTrace for a scorer that judges and whose native evaluator passes', () => {
+    expect(judgedByLoopTrace(efficiency, answer, 0.2, native, 10)).toBe(true)
+  })
+
+  it('is the factory for a scorer turned off, one that never files, or a native evaluator that does not pass', () => {
+    expect(judgedByLoopTrace(efficiency, answer, 0.2, native, 0)).toBe(false)
+    expect(judgedByLoopTrace(verbosity, answer, 0.2, native, 10)).toBe(false)
+    expect(judgedByLoopTrace(efficiency, { ...answer, falsePassRate: 0.5 }, 0.2, native, 10)).toBe(
+      false,
+    )
+    expect(judgedByLoopTrace(efficiency, undefined, 0.2, native, 10)).toBe(false)
   })
 })

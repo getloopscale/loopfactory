@@ -389,7 +389,14 @@ async function workToKeep(
       // An intake written before it named its decision: the person's latest request is the one.
       decisionId = await latestSendBackDecision(deps.db, row.id)
     }
-    return { note: detail.note, decisionId, preAgent }
+    // A run that only merged the base runs again as one: given to the builder, its note would start an agent the
+    // run never had, whose rules forbid the merge it is asked for.
+    return {
+      note: detail.note,
+      decisionId,
+      preAgent,
+      ...(detail.mergeBase === true ? { mergeBase: true } : {}),
+    }
   }
   const head = await deps.api.branchHead(row.repository, token, `factory/${row.issueNumber}`)
   return head ? { note: '', plain: true, preAgent } : undefined

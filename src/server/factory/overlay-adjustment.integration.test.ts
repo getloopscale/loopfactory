@@ -19,8 +19,10 @@ import {
   applyAdjustment,
   measureAdjustments,
   proposeAdjustment,
+  UNDONE_BY_OWNER,
   type Proposal,
 } from './overlay-adjustment-store'
+import { undoAdjustmentByOwner } from '../panel/overlay-adjustments'
 
 const owner: AdjustmentProposer = { kind: 'person', name: 'owner' }
 const specialist: AdjustmentProposer = { kind: 'specialist', name: 'tester' }
@@ -245,6 +247,43 @@ describe('measuring an applied adjustment', () => {
     expect(row.state).toBe('applied')
     expect(row.measureReason).toContain('too few tasks')
     expect(row.measuredAt).toBeInstanceOf(Date)
+    expect(await loadOverlay(getDb(), id)).toEqual({
+      instructions: { builder: 'Name the test you added.' },
+    })
+  })
+})
+
+describe('the owner undoing an adjustment from the repository page', () => {
+  it('a kept adjustment ends undone and the overlay is the one before it', async () => {
+    const id = await seed('paulo/app', { instructions: { builder: 'Run pnpm lint.' } })
+    const result = await proposeAdjustment(getDb(), proposal({}))
+    const { appliedAt } = await adjustmentRow(result.id)
+    await tasksAround(appliedAt!, 6, 2, 1)
+    await measureAdjustments(getDb(), new Date(appliedAt!.getTime() + 8 * DAY_MS))
+    expect((await adjustmentRow(result.id)).state).toBe('kept')
+
+    expect(await undoAdjustmentByOwner(getDb(), 'paulo/app', result.id)).toEqual({
+      id: result.id,
+      state: 'undone',
+    })
+    const row = await adjustmentRow(result.id)
+    expect(row.state).toBe('undone')
+    expect(row.measureReason).toBe(UNDONE_BY_OWNER)
+    expect(row.measure).not.toBeNull()
+    expect(await loadOverlay(getDb(), id)).toEqual({ instructions: { builder: 'Run pnpm lint.' } })
+  })
+
+  it('refuses a proposed adjustment and one of another repository, and changes nothing', async () => {
+    const id = await seed('paulo/app')
+    await seed('paulo/other')
+    const proposed = await proposeAdjustment(getDb(), proposal({ mode: 'trial' }))
+    expect(proposed.state).toBe('proposed')
+    await expect(undoAdjustmentByOwner(getDb(), 'paulo/app', proposed.id)).rejects.toThrow(
+      'never applied',
+    )
+    const applied = await proposeAdjustment(getDb(), proposal({}))
+    expect(await undoAdjustmentByOwner(getDb(), 'paulo/other', applied.id)).toBeNull()
+    expect((await adjustmentRow(applied.id)).state).toBe('applied')
     expect(await loadOverlay(getDb(), id)).toEqual({
       instructions: { builder: 'Name the test you added.' },
     })

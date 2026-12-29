@@ -1,8 +1,12 @@
 /**
  * Every `evals:check` as a paired experiment in LoopTrace (#1668). The cases are one dataset of the workspace the
- * factory's key belongs to: the fixed cases in split `fixed`, the held-out cases a check drew in split `held_out`,
- * each a synthetic item with its issue, base commit and checks as metadata. A check records the baseline's results
- * and its own as two external runs over the same dataset version, and reads LoopTrace's paired comparison of them.
+ * factory's key belongs to: the fixed cases in split `fixed`, the held-out pool in split `held_out`, each a synthetic
+ * item with its issue, base commit and checks as metadata. A check records the baseline's results and its own over the
+ * fixed cases as two external runs over the same dataset version, and reads LoopTrace's paired comparison of them.
+ *
+ * The held-out draw is LoopTrace's (#1769): `looptraceDraw` creates a run with `heldOut: {count, seed}`, LoopTrace
+ * draws that many items of split `held_out` with that seed and records the seed, the count and the drawn items on the
+ * run, and the check runs exactly those cases and posts their results to that run, never to the candidate's.
  *
  * Only an `inferior` verdict on the pass rate refuses a candidate (`pairedRefusal`); the factory's own thresholds
  * stay as they are until the verdict was compared with them over ten runs. A comparison whose minimum detectable
@@ -70,6 +74,14 @@ export type PassRateComparison = {
   verdict: PairedVerdict | null
 }
 
+/** What the receipt keeps of the paired cost or latency: shown beside the pass rate, never read by the gate. */
+export type PairedMean = {
+  baselineMean: number | null
+  candidateMean: number | null
+  difference: number | null
+  interval: { lower: number; upper: number } | null
+}
+
 export type LooptraceRecord =
   | {
       status: 'reached'
@@ -77,9 +89,17 @@ export type LooptraceRecord =
       datasetVersion: number
       baselineRunId: string
       candidateRunId: string
+      /** The run of the held-out cases LoopTrace drew, with the seed and the items it recorded on it (#1769). */
+      heldOut?: { runId: string; seed: string; count: number; traceIds: string[] }
+      /** Why LoopTrace made no held-out draw for a check that ran held-out cases: the factory drew them itself. */
+      heldOutUnreached?: string
       /** Results of the candidate that were not posted: the environment failed them, or no item holds the case. */
       unposted: string[]
       passRate: PassRateComparison
+      /** The cost per case in US dollars, when LoopTrace answered it. */
+      cost?: PairedMean
+      /** The time per case in milliseconds, when LoopTrace answered it. */
+      latency?: PairedMean
     }
   | { status: 'unreached'; reason: string }
 
@@ -97,6 +117,9 @@ const datasetSchema = z.object({ id: z.string(), version: z.number().int() })
 const detailSchema = datasetSchema.extend({ items: z.array(itemSchema) })
 const itemsSchema = z.object({ items: z.array(itemSchema) })
 const runSchema = z.object({ id: z.string(), status: z.string(), datasetVersion: z.number().int().optional() })
+const heldOutRunSchema = runSchema.extend({
+  heldOut: z.object({ seed: z.string(), count: z.number().int(), itemTraceIds: z.array(z.string()) }),
+})
 const runsSchema = z.object({
   runs: z.array(
     z.object({
@@ -109,7 +132,20 @@ const runsSchema = z.object({
   ),
 })
 const acceptedSchema = z.object({ accepted: z.number().int() })
-const pairedSchema = z.object({ metrics: z.object({ passRate: passRateSchema }) })
+/** The paired cost or latency of `ExperimentPairedComparisonResponse.metrics`, with `PAIRED_MEAN_FIELDS`. */
+export const pairedMeanSchema = z.object({
+  baselineMean: z.number().nullable(),
+  candidateMean: z.number().nullable(),
+  difference: z.number().nullable(),
+  ci95: z.object({ lower: z.number(), upper: z.number() }).nullable(),
+})
+const pairedSchema = z.object({
+  metrics: z.object({
+    passRate: passRateSchema,
+    costUsd: pairedMeanSchema.optional(),
+    latencyMs: pairedMeanSchema.optional(),
+  }),
+})
 
 type Client = { base: string; env: TraceEnv; send: typeof fetch }
 
@@ -162,13 +198,24 @@ const keyOf = (split: string, caseId: unknown, baseCommit: unknown) =>
 async function syncDataset(
   client: Client,
   cases: { split: Split; case: DatasetCase }[],
-): Promise<{ id: string; version: number; items: Map<string, string> }> {
+): Promise<{
+  id: string
+  version: number
+  items: Map<string, string>
+  /** What each item holds, by its trace id. */
+  held: Map<string, { caseId?: string; baseCommit?: string }>
+}> {
   const { id } = await call(client, TRACE_ROUTES.datasetEnsure, datasetSchema, { body: { name: EVALS_DATASET } })
   const detail = await call(client, TRACE_ROUTES.datasetDetail, detailSchema, { params: { datasetId: id } })
   let version = detail.version
   const items = new Map<string, string>()
+  const held = new Map<string, { caseId?: string; baseCommit?: string }>()
+  const text = (value: unknown) => (typeof value === 'string' ? value : undefined)
   const index = (list: z.infer<typeof itemSchema>[]) => {
-    for (const item of list) items.set(keyOf(item.split, item.metadata?.caseId, item.metadata?.baseCommit), item.traceId)
+    for (const item of list) {
+      items.set(keyOf(item.split, item.metadata?.caseId, item.metadata?.baseCommit), item.traceId)
+      held.set(item.traceId, { caseId: text(item.metadata?.caseId), baseCommit: text(item.metadata?.baseCommit) })
+    }
   }
   index(detail.items)
   for (const { split, case: c } of cases) {
@@ -192,7 +239,7 @@ async function syncDataset(
     version = added.version
     if (!items.has(key)) throw new LooptraceFailure(`LoopTrace did not keep the item of ${c.id}`)
   }
-  return { id, version, items }
+  return { id, version, items, held }
 }
 
 /** A case's result as LoopTrace takes it. A case has no graded score, so its score is its pass, as a number. */
@@ -207,6 +254,26 @@ function resultItem(traceId: string, r: CaseResult) {
   }
 }
 
+/** The body that creates an external run over that version of the dataset. */
+const runBody = (dataset: { id: string; version: number }, name: string) => ({
+  datasetId: dataset.id,
+  name,
+  mode: 'external',
+  variant: { name },
+  datasetVersion: dataset.version,
+})
+
+/** Posts `results` to a run in batches and finishes it. */
+async function postAndFinish(client: Client, runId: string, results: ReturnType<typeof resultItem>[]): Promise<void> {
+  for (let at = 0; at < results.length; at += BATCH) {
+    await call(client, TRACE_ROUTES.experimentRunItems, acceptedSchema, {
+      params: { runId },
+      body: { items: results.slice(at, at + BATCH) },
+    })
+  }
+  await call(client, TRACE_ROUTES.experimentRunFinish, runSchema, { params: { runId } })
+}
+
 /** An external run of `results` over that version of the dataset, posted in batches and finished. */
 async function recordRun(
   client: Client,
@@ -214,22 +281,8 @@ async function recordRun(
   name: string,
   results: ReturnType<typeof resultItem>[],
 ): Promise<string> {
-  const run = await call(client, TRACE_ROUTES.experimentRunCreate, runSchema, {
-    body: {
-      datasetId: dataset.id,
-      name,
-      mode: 'external',
-      variant: { name },
-      datasetVersion: dataset.version,
-    },
-  })
-  for (let at = 0; at < results.length; at += BATCH) {
-    await call(client, TRACE_ROUTES.experimentRunItems, acceptedSchema, {
-      params: { runId: run.id },
-      body: { items: results.slice(at, at + BATCH) },
-    })
-  }
-  await call(client, TRACE_ROUTES.experimentRunFinish, runSchema, { params: { runId: run.id } })
+  const run = await call(client, TRACE_ROUTES.experimentRunCreate, runSchema, { body: runBody(dataset, name) })
+  await postAndFinish(client, run.id, results)
   return run.id
 }
 
@@ -262,13 +315,110 @@ async function baselineRun(
   return recordRun(client, dataset, name, results)
 }
 
+/** The held-out draw LoopTrace made for a check, or why it was not reached (#1769). */
+export type HeldOutDraw =
+  | {
+      status: 'reached'
+      datasetId: string
+      datasetVersion: number
+      /** The run LoopTrace drew into; the check posts the held-out results here. */
+      runId: string
+      /** The seed and the count LoopTrace recorded on the run. */
+      seed: string
+      count: number
+      /** Each item LoopTrace drew, with the case and base commit it holds. */
+      drawn: { traceId: string; caseId?: string; baseCommit?: string }[]
+    }
+  | { status: 'unreached'; reason: string }
+
+export type DrawInput = {
+  env: TraceEnv
+  send?: typeof fetch
+  /** Every fixed case of the suite, synced as split `fixed` so the version does not move after the draw. */
+  fixed: DatasetCase[]
+  /** The held-out cases LoopTrace may draw from, synced as split `held_out`. */
+  pool: DatasetCase[]
+  count: number
+  seed: string
+  /** What the candidate is, as `pairedExperiment` names it. */
+  candidate: string
+}
+
+async function draw(client: Client, input: DrawInput): Promise<HeldOutDraw> {
+  const dataset = await syncDataset(client, [
+    ...input.fixed.map((c) => ({ split: 'fixed' as const, case: c })),
+    ...input.pool.map((c) => ({ split: 'held_out' as const, case: c })),
+  ])
+  const run = await call(client, TRACE_ROUTES.experimentRunCreate, heldOutRunSchema, {
+    body: {
+      ...runBody(dataset, `held-out ${input.candidate}`),
+      heldOut: { count: input.count, seed: input.seed },
+    },
+  })
+  return {
+    status: 'reached',
+    datasetId: dataset.id,
+    datasetVersion: run.datasetVersion ?? dataset.version,
+    runId: run.id,
+    seed: run.heldOut.seed,
+    count: run.heldOut.count,
+    drawn: run.heldOut.itemTraceIds.map((traceId) => ({ traceId, ...dataset.held.get(traceId) })),
+  }
+}
+
+/**
+ * Has LoopTrace draw a check's held-out cases (#1769): the pool is synced into the dataset as split `held_out`, and a
+ * run is created with `heldOut: {count, seed}`. It never throws: a refusal (`NOT_ENOUGH_HELD_OUT`), tracing off or
+ * any other failure is `unreached` with the reason, and the check draws by its own seed as it did before.
+ */
+export async function looptraceDraw(input: DrawInput): Promise<HeldOutDraw> {
+  let drawn: HeldOutDraw
+  try {
+    const base = traceBase(input.env)
+    drawn = base
+      ? await draw({ base, env: input.env, send: input.send ?? fetch }, input)
+      : { status: 'unreached', reason: `tracing is off: ${BASE_VARIABLE} is not set` }
+  } catch (error) {
+    drawn = { status: 'unreached', reason: error instanceof Error ? error.message : String(error) }
+  }
+  if (drawn.status === 'unreached') {
+    console.warn(JSON.stringify({ event: 'eval_looptrace_draw_unreached', reason: drawn.reason }))
+  }
+  return drawn
+}
+
+/**
+ * The held-out cases a check runs. With a draw LoopTrace made, the cases of the pool its items hold (same case, same
+ * base commit) under LoopTrace's seed; an item no case of the pool holds stays in `ids`, so it is unmeasured. With
+ * none, the first `count` of the pool, which the caller ranked by `seed`, as the factory drew before.
+ */
+export function heldOutChoice<C extends DatasetCase>(
+  drawn: HeldOutDraw | undefined,
+  pool: C[],
+  count: number,
+  seed: string,
+): { seed: string; ids: string[]; cases: C[] } {
+  if (drawn?.status !== 'reached') {
+    const cases = pool.slice(0, Math.max(0, count))
+    return { seed, ids: cases.map((c) => c.id), cases }
+  }
+  const cases: C[] = []
+  const ids: string[] = []
+  for (const item of drawn.drawn) {
+    const found = pool.find((c) => c.id === item.caseId && c.baseSha === item.baseCommit)
+    if (found && !cases.includes(found)) cases.push(found)
+    ids.push(item.caseId ?? item.traceId)
+  }
+  return { seed: drawn.seed, ids, cases }
+}
+
 export type ExperimentInput = {
   env: TraceEnv
   send?: typeof fetch
   /** Every fixed case of the suite, run or not. */
   fixed: DatasetCase[]
-  /** The held-out cases this check drew. */
-  heldOut: DatasetCase[]
+  /** The held-out draw of this check (`looptraceDraw`); one LoopTrace did not make leaves the record unreached. */
+  draw?: HeldOutDraw
   baseline: Baseline
   /** What the candidate is: its commit, or the revision an evaluation measures. */
   candidate: string
@@ -278,29 +428,33 @@ export type ExperimentInput = {
 }
 
 async function experiment(client: Client, input: ExperimentInput): Promise<LooptraceRecord> {
-  const cases = [
-    ...input.fixed.map((c) => ({ split: 'fixed' as const, case: c })),
-    ...input.heldOut.map((c) => ({ split: 'held_out' as const, case: c })),
-  ]
-  const dataset = await syncDataset(client, cases)
-  const bases = new Map(cases.map(({ split, case: c }) => [`${split} ${c.id}`, c.baseSha]))
-  const traceOf = (split: Split, id: string) => {
-    const base = bases.get(`${split} ${id}`)
-    return base === undefined ? undefined : dataset.items.get(keyOf(split, id, base))
+  // The held-out cases are LoopTrace's draw. A draw it did not make leaves the comparison of the fixed cases, and so
+  // the refusal of an inferior candidate, as it is: only the held-out results go unposted, and the record says why.
+  const drawn = input.draw?.status === 'reached' ? input.draw : undefined
+  const heldOutUnreached = input.draw?.status === 'unreached' ? input.draw.reason : undefined
+  const dataset = await syncDataset(
+    client,
+    input.fixed.map((c) => ({ split: 'fixed' as const, case: c })),
+  )
+  const bases = new Map(input.fixed.map((c) => [c.id, c.baseSha]))
+  const traceOf = (id: string) => {
+    const base = bases.get(id)
+    return base === undefined ? undefined : dataset.items.get(keyOf('fixed', id, base))
   }
   const unposted: string[] = []
-  const posted: ReturnType<typeof resultItem>[] = []
-  const take = (split: Split, results: CaseResult[]) => {
-    for (const r of results) {
-      const traceId = traceOf(split, r.id)
-      if (traceId && !failedForEnvironment(r)) posted.push(resultItem(traceId, r))
-      else unposted.push(r.id)
-    }
-  }
-  take('fixed', input.run.results)
-  take('held_out', input.run.heldOut?.results ?? [])
-  const baselineRunId = await baselineRun(client, dataset, input.baseline, (id) => traceOf('fixed', id))
+  const take = (results: CaseResult[], trace: (id: string) => string | undefined) =>
+    results.flatMap((r) => {
+      const traceId = trace(r.id)
+      if (traceId && !failedForEnvironment(r)) return [resultItem(traceId, r)]
+      unposted.push(r.id)
+      return []
+    })
+  const posted = take(input.run.results, traceOf)
+  // A held-out result goes only to the run LoopTrace drew it in, and only for an item it drew.
+  const heldOut = take(input.run.heldOut?.results ?? [], (id) => drawn?.drawn.find((d) => d.caseId === id)?.traceId)
+  const baselineRunId = await baselineRun(client, dataset, input.baseline, traceOf)
   const candidateRunId = await recordRun(client, dataset, `candidate ${input.candidate}`, posted)
+  if (drawn) await postAndFinish(client, drawn.runId, heldOut)
   const { metrics } = await call(client, TRACE_ROUTES.pairedComparison, pairedSchema, {
     query: {
       baseline: baselineRunId,
@@ -309,12 +463,29 @@ async function experiment(client: Client, input: ExperimentInput): Promise<Loopt
     },
   })
   const p = metrics.passRate
+  const mean = (m: z.infer<typeof pairedMeanSchema>): PairedMean => ({
+    baselineMean: m.baselineMean,
+    candidateMean: m.candidateMean,
+    difference: m.difference,
+    interval: m.ci95,
+  })
   return {
     status: 'reached',
     datasetId: dataset.id,
     datasetVersion: dataset.version,
     baselineRunId,
     candidateRunId,
+    ...(drawn
+      ? {
+          heldOut: {
+            runId: drawn.runId,
+            seed: drawn.seed,
+            count: drawn.count,
+            traceIds: drawn.drawn.map((d) => d.traceId),
+          },
+        }
+      : {}),
+    ...(heldOutUnreached ? { heldOutUnreached } : {}),
     unposted,
     passRate: {
       method: p.method,
@@ -326,6 +497,8 @@ async function experiment(client: Client, input: ExperimentInput): Promise<Loopt
       margin: p.margin,
       verdict: p.verdict,
     },
+    ...(metrics.costUsd ? { cost: mean(metrics.costUsd) } : {}),
+    ...(metrics.latencyMs ? { latency: mean(metrics.latencyMs) } : {}),
   }
 }
 
@@ -361,6 +534,30 @@ export function pairedRefusal(record: LooptraceRecord | undefined): string | und
     `LoopTrace's paired comparison calls the candidate inferior on the pass rate: a difference of ${points(p.difference)} points, ` +
     `95% interval ${interval}, against a margin of ${points(p.margin)} points ` +
     `(minimum detectable effect ${points(p.minimumDetectableEffect)} points, ${p.n} paired cases)`
+  )
+}
+
+const signed = (value: number, show: (n: number) => string) =>
+  `${value < 0 ? '-' : '+'}${show(Math.abs(value))}`
+const dollars = (n: number) => `$${n.toFixed(2)}`
+const seconds = (n: number) => `${(n / 1000).toFixed(1)} s`
+
+function meanNote(what: string, m: PairedMean | undefined, show: (n: number) => string): string | undefined {
+  if (!m || m.baselineMean === null || m.candidateMean === null || m.difference === null) return undefined
+  const interval = m.interval
+    ? `, 95% interval ${signed(m.interval.lower, show)} to ${signed(m.interval.upper, show)}`
+    : ''
+  return (
+    `LoopTrace's paired comparison: ${what} per case ${show(m.baselineMean)} in the baseline, ` +
+    `${show(m.candidateMean)} now (${signed(m.difference, show)}${interval})`
+  )
+}
+
+/** The paired cost and latency, printed beside the pass rate. They never refuse a candidate. */
+export function pairedNotes(record: LooptraceRecord | undefined): string[] {
+  if (record?.status !== 'reached') return []
+  return [meanNote('cost', record.cost, dollars), meanNote('time', record.latency, seconds)].filter(
+    (n): n is string => n !== undefined,
   )
 }
 

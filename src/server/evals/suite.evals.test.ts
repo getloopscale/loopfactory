@@ -43,6 +43,7 @@ import {
 } from './check-receipt'
 import {
   FACTORY_REPOSITORY,
+  candidateId,
   drawHeldOut,
   markQuick,
   newSeed,
@@ -54,7 +55,7 @@ import { compareWithBaseline, failedForEnvironment, summarize, type Baseline } f
 import { deliveredCandidates, publicRepositories, toCase } from './extract'
 import { candidate, measured, evaluationInputs, type EvaluationInputs } from './configuration-check'
 import { judgeCase } from './judge-case'
-import { pairedExperiment } from './looptrace-experiment'
+import { heldOutChoice, looptraceDraw, pairedExperiment, type HeldOutDraw } from './looptrace-experiment'
 import { runCase } from './run-case'
 import {
   E2B_USD_PER_MS,
@@ -319,34 +320,54 @@ async function publicOf(pool: Candidate[], app: ReturnType<typeof githubAppFromE
   return found
 }
 
+/** How many held-out cases a check builds for each one it draws: the pool LoopTrace draws from (#1769). */
+const HELD_OUT_POOL_FACTOR = 3
+
 /**
- * The held-out cases of a check (#1658): delivered tasks of the quick set's repositories that `evals/cases.json`
- * does not hold, drawn by `seed`. Only those repositories, since the check's agents and inputs are read for them. A
- * task that cannot be turned into a case is passed over for the next one the seed ranks.
+ * The held-out pool of a check (#1658, #1769): delivered tasks of the quick set's repositories that
+ * `evals/cases.json` does not hold, ranked by `seed`, up to `HELD_OUT_POOL_FACTOR` times `count` of them. Only those
+ * repositories, since the check's agents and inputs are read for them. A task that cannot be turned into a case is
+ * passed over for the next one the seed ranks. `build` makes the case of another of those tasks by its id, for an
+ * item LoopTrace drew that an earlier check synced.
  */
-async function heldOutCases(quick: EvalCase[], seed: string, count: number): Promise<EvalCase[]> {
-  if (count <= 0) return []
+async function heldOutPool(
+  quick: EvalCase[],
+  seed: string,
+  count: number,
+): Promise<{ pool: EvalCase[]; build: (id: string) => Promise<EvalCase | undefined> }> {
+  if (count <= 0) return { pool: [], build: async () => undefined }
   const repositories = new Set(quick.map((c) => c.repository))
-  const pool = (await deliveredCandidates(getDb())).filter((c) => repositories.has(c.repository))
+  const delivered = (await deliveredCandidates(getDb())).filter((c) => repositories.has(c.repository))
   const fixedIds = [...readJson<EvalCase[]>(CASES).map((c) => c.id), ...quick.map((c) => c.id)]
   const app = githubAppFromEnv(env)
-  const ranked = drawHeldOut(pool, {
+  const ranked = drawHeldOut(delivered, {
     fixedIds,
-    count: pool.length,
+    count: delivered.length,
     seed,
     maxDurationMs: MAX_CASE_DURATION_MS,
-    publicRepositories: await publicOf(pool, app),
+    publicRepositories: await publicOf(delivered, app),
   })
-  const drawn: EvalCase[] = []
-  for (const candidate of ranked) {
-    if (drawn.length >= count) break
+  const tried = new Set<number>()
+  const make = async (candidate: Candidate): Promise<EvalCase | undefined> => {
+    tried.add(candidate.taskId)
     try {
-      drawn.push(await caseOf(candidate, app))
+      return await caseOf(candidate, app)
     } catch (error) {
       console.warn(`evals: held-out task ${candidate.taskId} could not become a case (${String(error)})`)
+      return undefined
     }
   }
-  return drawn
+  const pool: EvalCase[] = []
+  for (const candidate of ranked) {
+    if (pool.length >= count * HELD_OUT_POOL_FACTOR) break
+    const made = await make(candidate)
+    if (made) pool.push(made)
+  }
+  const build = async (id: string) => {
+    const candidate = ranked.find((c) => candidateId(c) === id && !tried.has(c.taskId))
+    return candidate ? make(candidate) : undefined
+  }
+  return { pool, build }
 }
 
 describe.runIf(mode === 'cases')('the cases', () => {
@@ -412,7 +433,9 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
       let pinned = proposal?.inputs
       let deploy: Parameters<typeof runCases>[3]
       let initial = true
-      let drawnCases: EvalCase[] = []
+      let draw: HeldOutDraw | undefined
+      const candidateName = () =>
+        proposal ? `revision ${revision} ${proposal.digest.slice(0, 12)}` : git('rev-parse', 'HEAD')
       return checkWithRecord(testStartedAt, {
         candidate: !!proposal,
         baseline,
@@ -442,8 +465,29 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
         },
         runQuick: async (startedAt) => {
           const seed = env.EVALS_SEED || newSeed()
-          const drawn = await heldOutCases(quick, seed, Number(env.EVALS_HELD_OUT ?? 3))
-          drawnCases = drawn
+          const count = Number(env.EVALS_HELD_OUT ?? 3)
+          const { pool, build } = await heldOutPool(quick, seed, count)
+          // The draw is LoopTrace's (#1769); when it is not reached, the factory draws by its own seed as before.
+          draw = pool.length
+            ? await looptraceDraw({
+                env,
+                fixed: proposal?.quick ?? readJson<EvalCase[]>(CASES),
+                pool,
+                count,
+                seed,
+                candidate: candidateName(),
+              })
+            : undefined
+          if (draw?.status === 'reached') {
+            // An item an earlier check synced is not in this pool: its case is built when its task can be.
+            for (const item of draw.drawn) {
+              if (!item.caseId || pool.some((c) => c.id === item.caseId && c.baseSha === item.baseCommit)) continue
+              const made = await build(item.caseId)
+              if (made) pool.push(made)
+            }
+          }
+          const choice = heldOutChoice(draw, pool, count, seed)
+          const drawn = choice.cases
           const { results, skipped } = await runCases(
             [...quick, ...drawn],
             startedAt,
@@ -452,10 +496,17 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
           )
           const drawnIds = new Set(drawn.map((c) => c.id))
           // The held-out cases are reported apart; one the run left is unmeasured there, never in the quick set.
-          const heldOut: HeldOutRun | undefined = drawn.length
-            ? { seed, ids: [...drawnIds], results: results.filter((r) => drawnIds.has(r.id)) }
+          const heldOut: HeldOutRun | undefined = choice.ids.length
+            ? { seed: choice.seed, ids: choice.ids, results: results.filter((r) => drawnIds.has(r.id)) }
             : undefined
-          console.log(JSON.stringify({ event: 'eval_held_out', seed, ids: [...drawnIds] }))
+          console.log(
+            JSON.stringify({
+              event: 'eval_held_out',
+              seed: choice.seed,
+              ids: choice.ids,
+              drawnBy: draw?.status === 'reached' ? 'looptrace' : 'factory',
+            }),
+          )
           return {
             results: results.filter((r) => !drawnIds.has(r.id)),
             skipped: skipped.filter((id) => !drawnIds.has(id)),
@@ -467,11 +518,9 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
           pairedExperiment({
             env,
             fixed: proposal?.quick ?? readJson<EvalCase[]>(CASES),
-            heldOut: drawnCases,
+            draw,
             baseline,
-            candidate: proposal
-              ? `revision ${revision} ${proposal.digest.slice(0, 12)}`
-              : git('rev-parse', 'HEAD'),
+            candidate: candidateName(),
             run: ran,
           }),
         runJudge: async () => {

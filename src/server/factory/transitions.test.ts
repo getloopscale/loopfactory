@@ -3,7 +3,11 @@ import { describe, expect, it } from 'vitest'
 import { TASK_STAGES, type TaskStage } from '../db/schema'
 import type { RoutedCode } from '../ingest/decide'
 
+import { ADJUSTMENT_STATES } from '../../shared/overlay'
+
 import {
+  ADJUSTMENT_TRANSITIONS,
+  adjustmentOutcome,
   AUTOMATIC_RETRIES,
   automaticRunsLeft,
   EVENTS,
@@ -827,6 +831,23 @@ describe('the owner writing to a task agent', () => {
     )
     expect(outcome({ stage: 'handoff', branchGone: true, ...guide }, 'conversation')).toEqual(
       refused('the task has no branch on GitHub to continue: ask instead, or retry the task'),
+    )
+  })
+})
+
+describe('an overlay adjustment the owner undoes', () => {
+  it('has an outcome for every state of every event', () => {
+    for (const states of Object.values(ADJUSTMENT_TRANSITIONS))
+      expect(Object.keys(states).sort()).toEqual([...ADJUSTMENT_STATES].sort())
+  })
+
+  it('undoes only an applied or kept adjustment, and says why for the others', () => {
+    expect(adjustmentOutcome('applied', 'undo_adjustment')).toEqual(act('undo_adjustment'))
+    expect(adjustmentOutcome('kept', 'undo_adjustment')).toEqual(act('undo_adjustment'))
+    for (const state of ['proposed', 'undone', 'refused'] as const)
+      expect(adjustmentOutcome(state, 'undo_adjustment').kind).toBe('refused')
+    expect(adjustmentOutcome('undone', 'undo_adjustment')).toEqual(
+      refused('this adjustment is already undone'),
     )
   })
 })

@@ -4,6 +4,14 @@ import type { Persona } from './personas'
 import type { SetupSay, SETUP_ACTIONS_EN } from './setup-say'
 import type { DoctorSay } from './doctor-say'
 import type { LeadTime } from './lead-time'
+import type {
+  AdjustmentMeasure,
+  AdjustmentMode,
+  AdjustmentProposer,
+  AdjustmentState,
+  Overlay,
+  OverlayChange,
+} from './overlay'
 
 export type { LeadTime, LeadTimeStatus } from './lead-time'
 
@@ -1449,6 +1457,25 @@ export type RepositoryDetail = {
     plateauShare: number
     changesPerTask: number
   }[]
+  /** The repository's active overlay (#1731), or null when it has none. */
+  overlay: Overlay | null
+  /** Every adjustment of the overlay, newest first, with its measure once one was read. */
+  adjustments: {
+    id: number
+    proposedBy: AdjustmentProposer
+    change: OverlayChange
+    reason: string
+    mode: AdjustmentMode
+    state: AdjustmentState
+    /** Why it was refused, when it was. */
+    refusal: string | null
+    measure: AdjustmentMeasure | null
+    /** Why it was kept or undone, or why the last measure did not decide. */
+    measureReason: string | null
+    appliedAt: string | null
+    measuredAt: string | null
+    createdAt: string
+  }[]
 }
 
 /** The roles a pass of the history can be filtered by. */
@@ -1727,6 +1754,16 @@ export type ScorerCalibrationView = {
    * the exported one; it files nothing. Null when the judge has none or it was never asked.
    */
   looptraceNative: LoopTraceCalibrationView | null
+  /**
+   * Where the scorer is judged (#1746): `looptrace` when its native evaluator passes and LoopTrace judges it instead
+   * of the factory, `factory` otherwise.
+   */
+  judgedBy: 'looptrace' | 'factory'
+  /**
+   * For a scorer LoopTrace judges, the UTC days in a row, ending today, on which LoopTrace answered for it, at most
+   * `aloneDays`: under that the factory's own calibration must pass too. 0 for a scorer the factory judges.
+   */
+  loopTraceDays: number
 }
 
 /**
@@ -1835,8 +1872,11 @@ export type SelfImprovementBoard = {
   /** Each scorer's calibration against a person's labels (#1235), and the threshold it is held to. */
   calibration: {
     falsePassMax: number
-    /** The limits a judge's calibration in LoopTrace is held to besides `falsePassMax` (#1670). */
-    looptrace: { kappaMin: number; abstentionMax: number; minPairs: number }
+    /**
+     * The limits a judge's calibration in LoopTrace is held to besides `falsePassMax` (#1670), and the days in a row
+     * LoopTrace must answer for a scorer it judges before the factory's own calibration stops counting (#1746).
+     */
+    looptrace: { kappaMin: number; abstentionMax: number; minPairs: number; aloneDays: number }
     scorers: ScorerCalibrationView[]
   }
 }
