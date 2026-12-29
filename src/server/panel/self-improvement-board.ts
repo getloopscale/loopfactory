@@ -40,8 +40,13 @@ import {
   MIN_PAIRS,
   loopTraceStatus,
 } from '../scoring/looptrace-calibration'
-import { answerOf, loopTraceStandings, type LoopTraceStanding } from '../scoring/looptrace-store'
-import { judgeEvaluatorName } from '../trace/evaluators'
+import {
+  answerOf,
+  loopTraceStandings,
+  nativeStandings,
+  type LoopTraceStanding,
+} from '../scoring/looptrace-store'
+import { judgeEvaluatorName, nativeEvaluatorName } from '../trace/evaluators'
 import { instructionsFingerprint } from '../scoring/judge'
 import {
   PASSING_SCORE,
@@ -167,10 +172,11 @@ export function loopTraceView(
   standing: LoopTraceStanding,
   falsePassMax: number,
   evaluatorName: string,
+  options: { native?: boolean } = {},
 ): LoopTraceCalibrationView {
   const { deciding, newest } = standing
   return {
-    status: loopTraceStatus(answerOf(deciding), falsePassMax, evaluatorName),
+    status: loopTraceStatus(answerOf(deciding), falsePassMax, evaluatorName, options),
     at: deciding.createdAt.toISOString(),
     from: deciding.fromAt.toISOString(),
     to: deciding.toAt.toISOString(),
@@ -201,11 +207,14 @@ export function calibrationsOf(input: {
   current: (scorer: ScorerKey) => { judgeModel: string; fingerprint: string }
   falsePassMax: number
   looptrace?: ReadonlyMap<string, LoopTraceStanding>
+  /** The native evaluator LoopTrace runs by itself for each judge (#1744), shown beside the exported one. */
+  native?: ReadonlyMap<string, LoopTraceStanding>
   scorers?: readonly Scorer[]
 }): ScorerCalibrationView[] {
   return (input.scorers ?? SCORERS).map((scorer) => {
     const last = input.latest.get(scorer.key)
     const standing = input.looptrace?.get(scorer.key)
+    const native = input.native?.get(scorer.key)
     return {
       scorer: scorer.key,
       title: scorer.title,
@@ -218,6 +227,14 @@ export function calibrationsOf(input: {
             standing,
             input.falsePassMax,
             judgeEvaluatorName(scorer.key, input.current(scorer.key)),
+          )
+        : null,
+      looptraceNative: native
+        ? loopTraceView(
+            native,
+            input.falsePassMax,
+            nativeEvaluatorName(scorer.key, input.current(scorer.key)),
+            { native: true },
           )
         : null,
     }
@@ -306,6 +323,7 @@ export async function selfImprovementBoard(
     current,
     falsePassMax: set.settings.falsePassMax,
     looptrace: await loopTraceStandings(db, current),
+    native: await nativeStandings(db, current),
   })
   return {
     mode: set.settings.mode,

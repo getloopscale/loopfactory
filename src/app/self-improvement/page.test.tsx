@@ -913,6 +913,7 @@ describe('the calibration of the judges (#1235)', () => {
       falsePassRate: 0.2,
     },
     looptrace: null,
+    looptraceNative: null,
     ...over,
   })
   const candidate: CalibrationCandidate = {
@@ -1036,6 +1037,54 @@ describe('the calibration of the judges (#1235)', () => {
     ).toBeDefined()
     expect(within(verbosity!).getByText(k.looptrace.statuses.never)).toBeDefined()
     expect(screen.getByText(k.looptrace.limits('0.4', '10%', 10))).toBeDefined()
+  })
+
+  it('shows the native LoopTrace evaluator beside the exported one, under the same scorer (#1744)', async () => {
+    const at = new Date().toISOString()
+    const view = (over: Partial<NonNullable<ScorerCalibrationView['looptrace']>>) => ({
+      status: 'calibrated' as const,
+      at,
+      from: at,
+      to: at,
+      n: 40,
+      abstained: 1,
+      agreement: 0.9,
+      kappa: 0.7,
+      kappaStandardError: null,
+      falsePassRate: 0.1,
+      abstentionRate: 0.02,
+      reason: '',
+      unreached: null,
+      ...over,
+    })
+    calibrationPanel(
+      board({
+        calibration: {
+          falsePassMax: 0.2,
+          looptrace: LIMITS,
+          scorers: [
+            calibration({
+              looptrace: view({ status: 'low_agreement', kappa: 0.31 }),
+              looptraceNative: view({ kappa: 0.55 }),
+            }),
+            calibration({ scorer: 'verbosity', title: 'Verbosity', looptrace: null }),
+          ],
+        },
+      }),
+    )
+    render(<Page />)
+    await open()
+    const table = within(screen.getByRole('table', { name: k.looptrace.title }))
+    const [, exported, native, verbosity] = table.getAllByRole('row')
+    const name = c.scorers.efficiency ?? 'Efficiency'
+    expect(within(exported!).getByText(name)).toBeDefined()
+    expect(within(exported!).getByText(k.looptrace.statuses.low_agreement)).toBeDefined()
+    expect(within(exported!).getByText(k.looptrace.kappa(0.31, null))).toBeDefined()
+    expect(within(native!).getByText(k.looptrace.native(name))).toBeDefined()
+    expect(within(native!).getByText(k.looptrace.statuses.calibrated)).toBeDefined()
+    expect(within(native!).getByText(k.looptrace.kappa(0.55, null))).toBeDefined()
+    expect(within(verbosity!).getByText(k.looptrace.statuses.never)).toBeDefined()
+    expect(screen.getByText(k.looptrace.nativeAbout)).toBeDefined()
   })
 
   it('marks a scorer above the threshold, stale or without enough evidence as not calibrated', async () => {

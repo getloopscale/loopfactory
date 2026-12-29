@@ -12,6 +12,8 @@ import { resolve } from '../scoring/settings'
 
 import { agreementOf } from '../scoring/calibration'
 import type { LatestCalibration } from '../scoring/calibration-store'
+import type { LoopTraceRow } from '../scoring/looptrace-store'
+import { judgeEvaluatorName, nativeEvaluatorName } from '../trace/evaluators'
 
 import { TREND_DAYS, calibrationsOf, funnelOf, ratesOf, rulesOf } from './self-improvement-board'
 
@@ -252,5 +254,54 @@ describe('calibrationsOf (#1235)', () => {
       })[0]!.status
     expect(at({}, 0.5)).toBe('calibrated')
     expect(at({ judgeModel: 'old/model' }, 0.5)).toBe('stale')
+  })
+
+  it("shows the native LoopTrace evaluator's calibration beside the exported one's, each by its own name (#1744)", () => {
+    const row = (over: Partial<LoopTraceRow>): LoopTraceRow => ({
+      id: 1,
+      scorer: 'efficiency',
+      judgeModel: 'judge/model',
+      fingerprint: 'abc',
+      outcome: 'answered',
+      reason: '',
+      fromAt: NOW,
+      toAt: NOW,
+      evaluatorId: 'ev',
+      evaluatorName: judgeEvaluatorName('efficiency', current()),
+      looptraceId: 'cal',
+      judgeModelSeen: null,
+      promptHashSeen: null,
+      n: 40,
+      abstained: 1,
+      agreement: 0.9,
+      kappa: 0.2,
+      kappaStandardError: null,
+      falsePassRate: 0.1,
+      abstentionRate: 0.02,
+      truncated: false,
+      createdAt: NOW,
+      ...over,
+    })
+    const exported = row({})
+    // LoopTrace's own judge calls a model, and says which.
+    const native = row({
+      id: 2,
+      evaluatorName: nativeEvaluatorName('efficiency', current()),
+      judgeModelSeen: 'gpt-6-luna',
+      promptHashSeen: 'sha256:abc',
+      kappa: 0.6,
+    })
+    const [efficiencyRow, compliance] = calibrationsOf({
+      latest: new Map(),
+      labelled: new Map(),
+      running: new Set(),
+      current,
+      falsePassMax: 0.2,
+      looptrace: new Map([['efficiency', { deciding: exported, newest: exported }]]),
+      native: new Map([['efficiency', { deciding: native, newest: native }]]),
+    })
+    expect(efficiencyRow!.looptrace).toMatchObject({ status: 'low_agreement', kappa: 0.2 })
+    expect(efficiencyRow!.looptraceNative).toMatchObject({ status: 'calibrated', kappa: 0.6 })
+    expect(compliance!.looptraceNative).toBeNull()
   })
 })

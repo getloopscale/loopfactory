@@ -7,6 +7,7 @@ import type {
   CalibrationCandidates,
   CalibrationEvidence,
   CalibrationStatus,
+  LoopTraceCalibrationView,
   LoopTraceStatus,
   ScorerCalibrationView,
   ScorerRuleView,
@@ -48,14 +49,15 @@ const LOOPTRACE_TONE: Record<LoopTraceStatus | 'never', Tone> = {
 /** A rate LoopTrace gave, as a whole percentage. */
 const share = (rate: number | null) => (rate === null ? undefined : `${Math.round(rate * 100)}%`)
 
-/** One scorer's calibration in LoopTrace against the outcome (#1670): the four figures and why it stands where it does. */
-function LoopTraceRow({ view }: { view: ScorerCalibrationView }) {
+/**
+ * One evaluator's calibration in LoopTrace against the outcome (#1670): the four figures and why it stands where it
+ * does. A scorer's native evaluator (#1744) gets a row of its own under the exported one.
+ */
+function LoopTraceRow({ name, lt }: { name: string; lt: LoopTraceCalibrationView | null }) {
   const { t } = useCopy()
   const c = t.selfImprovement
   const k = c.calibration.looptrace
   const none = c.calibration.none
-  const name = c.scorers[view.scorer] ?? view.title
-  const lt = view.looptrace
   const status = lt?.status ?? 'never'
   return (
     <Table.Row>
@@ -99,6 +101,7 @@ function LoopTraceCalibration({ board }: { board: SelfImprovementBoard }) {
         <p className="mt-1 max-w-3xl text-muted-foreground">
           {k.limits(String(limits.kappaMin), share(limits.abstentionMax) ?? '–', limits.minPairs)}
         </p>
+        <p className="mt-1 max-w-3xl text-muted-foreground">{k.nativeAbout}</p>
       </div>
       <div className="overflow-x-auto rounded-lg border border-border">
         <Table aria-label={k.title}>
@@ -115,9 +118,20 @@ function LoopTraceCalibration({ board }: { board: SelfImprovementBoard }) {
             </Table.Row>
           </Table.Header>
           <Table.Body>
-            {board.calibration.scorers.map((view) => (
-              <LoopTraceRow key={view.scorer} view={view} />
-            ))}
+            {board.calibration.scorers.flatMap((view) => {
+              const name = t.selfImprovement.scorers[view.scorer] ?? view.title
+              const rows = [<LoopTraceRow key={view.scorer} name={name} lt={view.looptrace} />]
+              if (view.looptraceNative) {
+                rows.push(
+                  <LoopTraceRow
+                    key={`${view.scorer}-native`}
+                    name={k.native(name)}
+                    lt={view.looptraceNative}
+                  />,
+                )
+              }
+              return rows
+            })}
           </Table.Body>
         </Table>
       </div>

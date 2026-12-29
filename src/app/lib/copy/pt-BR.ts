@@ -3283,6 +3283,9 @@ export const ptBR: Copy = {
         title: 'Calibração no LoopTrace',
         about:
           'Cada veredito também vai para o LoopTrace, que o compara com o que aconteceu com a passagem: liberada conta como trabalho bom; devolvida, revertida, com CI vermelho ou com achado na checagem de release, como ruim. Ninguém rotula nada. Quando o LoopTrace responde, um juiz só abre issue se as duas calibrações passarem; quando ele está fora do ar, a calibração acima decide sozinha.',
+        nativeAbout:
+          'Para um juiz na API Decisions, o LoopTrace também faz a mesma pergunta por conta própria, nos mesmos papéis e na mesma amostra, e sua calibração aparece na linha abaixo. Ela só é medida: nada abre issue a partir dela.',
+        native: (name: string) => `${name} · juiz do próprio LoopTrace`,
         limits: (kappa: string, abstention: string, pairs: number) =>
           `Também precisa de kappa de pelo menos ${kappa}, abstenções abaixo de ${abstention} e pelo menos ${pairs} pares.`,
         scorer: 'Avaliador',

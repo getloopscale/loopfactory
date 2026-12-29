@@ -4,10 +4,27 @@ import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
+import { decisionsEvaluatorBodySchema } from '../../test/looptrace-decisions-contract'
+import {
+  ABSTENTION_BANDS,
+  DECISIONS_JUDGE_MODEL,
+  decisionsQuestion,
+  nativeEvaluatorOf,
+} from '../scoring/decisions'
 import { instructionsFingerprint } from '../scoring/judge'
-import { SCORERS } from '../scoring/scorers'
+import { SCORERS, scorerOf } from '../scoring/scorers'
 
-import { EVALUATOR_NAME, judgeEvaluatorName } from './evaluators'
+import {
+  EVALUATOR_NAME,
+  isNativeEvaluatorName,
+  JUDGE_KEY_ENV_VARIABLE,
+  judgeEvaluatorName,
+  judgeKeyEnv,
+  loopTraceJudges,
+  nativeEvaluatorBody,
+  nativeEvaluatorName,
+} from './evaluators'
+import { passSpanName } from './spans'
 
 const recorded = JSON.parse(
   readFileSync(join(__dirname, '../../test/recorded/looptrace-v0.72.1-openapi.json'), 'utf8'),
@@ -65,5 +82,153 @@ describe("a judge's evaluator in LoopTrace (#1706)", () => {
 
   it('refuses a scorer whose name LoopTrace would refuse', () => {
     expect(() => judgeEvaluatorName('Not.A.Scorer', judge)).toThrow(/LoopTrace/)
+  })
+})
+
+describe('the native Decisions evaluator of a scorer (#1744)', () => {
+  const efficiency = scorerOf('efficiency')!
+  const decisions = {
+    judgeModel: DECISIONS_JUDGE_MODEL,
+    fingerprint: instructionsFingerprint('efficiency', DECISIONS_JUDGE_MODEL),
+  }
+
+  it('is named apart from the exported evaluator, with the same hash, and LoopTrace accepts the name', () => {
+    const exported = judgeEvaluatorName('efficiency', decisions)
+    const native = nativeEvaluatorName('efficiency', decisions)
+    expect(native).toBe(`efficiency_native_${exported.slice('efficiency_'.length)}`)
+    expect(native).not.toBe(exported)
+    expect(native).toMatch(EVALUATOR_NAME)
+    for (const scorer of SCORERS) {
+      expect(nativeEvaluatorName(scorer.key, decisions)).toMatch(EVALUATOR_NAME)
+      expect(isNativeEvaluatorName(nativeEvaluatorName(scorer.key, decisions))).toBe(true)
+      expect(isNativeEvaluatorName(judgeEvaluatorName(scorer.key, decisions))).toBe(false)
+      expect(isNativeEvaluatorName(scorer.key)).toBe(false)
+    }
+    expect(isNativeEvaluatorName(null)).toBe(false)
+  })
+
+  const KEY = 'LOOPTRACE_JUDGE_KEY_DECISIONS'
+
+  it("runs the scorer's own question, labels, pass label and band on its roles' passes, at its sample", () => {
+    const input = nativeEvaluatorOf(efficiency, decisions, 30, KEY)!
+    const body = nativeEvaluatorBody(input)
+    const question = decisionsQuestion(efficiency)
+    expect(body).toEqual({
+      name: nativeEvaluatorName('efficiency', decisions),
+      kind: 'decisions',
+      config: {
+        instructions: question.instructions,
+        choices: question.choices,
+        passChoices: ['efficient', 'minor_waste'],
+        abstainBand: {
+          min: ABSTENTION_BANDS.efficiency!.from,
+          max: ABSTENTION_BANDS.efficiency!.to,
+        },
+        apiKeyEnv: KEY,
+      },
+      target: '',
+      enabled: true,
+      autoEnabled: true,
+      sampling: 0.3,
+      filter: [{ column: 'name', op: 'anyOf', value: ['builder pass', 'merger pass'] }],
+    })
+    expect(body.config.choices.map((c) => c.value)).toEqual([
+      'efficient',
+      'minor_waste',
+      'significant_waste',
+      'severely_wasteful',
+    ])
+    expect(body.config.instructions).not.toContain('insufficient_evidence')
+  })
+
+  it("filters on the name of the pass span the factory exports for each of the scorer's roles", () => {
+    for (const scorer of SCORERS) {
+      const input = nativeEvaluatorOf(scorer, decisions, 30, KEY)
+      if (!input) continue
+      expect(nativeEvaluatorBody(input).filter).toEqual([
+        { column: 'name', op: 'anyOf', value: scorer.roles.map((role) => `${role} pass`) },
+      ])
+      expect(scorer.roles.map(passSpanName)).toEqual(scorer.roles.map((role) => `${role} pass`))
+    }
+  })
+
+  it('sends a body LoopTrace accepts, for every scorer on Decisions, and refuses one that drifts', () => {
+    let checked = 0
+    for (const scorer of SCORERS) {
+      for (const sample of [0, 30, 100]) {
+        const input = nativeEvaluatorOf(scorer, decisions, sample, KEY)
+        if (!input) continue
+        const read = decisionsEvaluatorBodySchema.safeParse(nativeEvaluatorBody(input))
+        expect(read.error?.issues ?? []).toEqual([])
+        checked++
+      }
+    }
+    expect(checked).toBe(6)
+    const body = nativeEvaluatorBody(nativeEvaluatorOf(efficiency, decisions, 30, KEY)!)
+    // The config LoopTrace refused: the factory's own names for the question, labels and band, and no key.
+    const drifted = [
+      { ...body, config: { ...body.config, question: decisionsQuestion(efficiency) } },
+      { ...body, config: { ...body.config, abstainLabel: 'insufficient_evidence' } },
+      { ...body, config: { ...body.config, abstentionBand: { from: 0.4, to: 0.6 } } },
+      { ...body, config: { ...body.config, labels: { pass: ['efficient'], fail: [] } } },
+      { ...body, config: { ...body.config, apiKeyEnv: undefined } },
+      { ...body, config: { ...body.config, apiKeyEnv: 'OPENAI_API_KEY' } },
+      { ...body, config: { ...body.config, passChoices: ['insufficient_evidence'] } },
+      { ...body, filter: [{ attribute: 'factory.role', op: 'in', values: ['builder'] }] },
+      { ...body, filter: [{ column: 'name', op: 'in', value: ['builder pass'] }] },
+      { ...body, filter: [{ column: 'factory.role', op: 'anyOf', value: ['builder'] }] },
+    ]
+    for (const wrong of drifted) {
+      expect(decisionsEvaluatorBodySchema.safeParse(wrong).success).toBe(false)
+    }
+  })
+
+  it('posts that body to LoopTrace, naming the key variable the configuration names', async () => {
+    const sent: unknown[] = []
+    const send = (async (_url: string, init: RequestInit) => {
+      sent.push(JSON.parse(String(init.body)))
+      return new Response(
+        JSON.stringify({ id: 'ev-1', name: 'n', kind: 'decisions', enabled: true }),
+      )
+    }) as typeof fetch
+    const looptrace = loopTraceJudges(
+      { FACTORY_TRACE_BASE_URL: 'http://127.0.0.1:1/v1/lens', [JUDGE_KEY_ENV_VARIABLE]: KEY },
+      send,
+    )!
+    expect(looptrace.judgeKeyEnv).toBe(KEY)
+    await looptrace.nativeEvaluator(
+      nativeEvaluatorOf(efficiency, decisions, 30, looptrace.judgeKeyEnv)!,
+    )
+    expect(sent).toHaveLength(1)
+    expect(decisionsEvaluatorBodySchema.safeParse(sent[0]).success).toBe(true)
+    expect(sent[0]).toMatchObject({ config: { apiKeyEnv: KEY } })
+  })
+
+  it('reads the key variable from the configuration, and none when unset or one LoopTrace refuses', () => {
+    expect(judgeKeyEnv({ [JUDGE_KEY_ENV_VARIABLE]: ` ${KEY} ` })).toBe(KEY)
+    expect(judgeKeyEnv({})).toBeUndefined()
+    expect(judgeKeyEnv({ [JUDGE_KEY_ENV_VARIABLE]: '' })).toBeUndefined()
+    expect(judgeKeyEnv({ [JUDGE_KEY_ENV_VARIABLE]: 'OPENAI_API_KEY' })).toBeUndefined()
+    expect(judgeKeyEnv({ [JUDGE_KEY_ENV_VARIABLE]: 'sk-not-a-name' })).toBeUndefined()
+    expect(
+      loopTraceJudges({ FACTORY_TRACE_BASE_URL: 'http://127.0.0.1:1/v1/lens' })!.judgeKeyEnv,
+    ).toBeUndefined()
+  })
+
+  it('sends the same body on a second pass with nothing changed', () => {
+    const body = (sample: number) =>
+      JSON.stringify(nativeEvaluatorBody(nativeEvaluatorOf(efficiency, decisions, sample, KEY)!))
+    expect(body(30)).toBe(body(30))
+    expect(body(50)).not.toBe(body(30))
+  })
+
+  it('is none for a judge that is not on Decisions, a scorer with no band measured, or no key variable', () => {
+    const text = { judgeModel: 'anthropic/claude-haiku-5.5', fingerprint: 'a1b2c3d4e5f60718' }
+    expect(nativeEvaluatorOf(efficiency, text, 30, KEY)).toBeUndefined()
+    expect(nativeEvaluatorOf(scorerOf('verbosity')!, decisions, 30, KEY)).toBeUndefined()
+    expect(nativeEvaluatorOf(efficiency, decisions, 30, undefined)).toBeUndefined()
+    expect(nativeEvaluatorOf(scorerOf('task_compliance')!, decisions, 100, KEY)?.roles).toEqual(
+      scorerOf('task_compliance')!.roles,
+    )
   })
 })

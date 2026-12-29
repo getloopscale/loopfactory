@@ -2645,6 +2645,9 @@ export const en = {
         title: 'Calibration in LoopTrace',
         about:
           'Every verdict also goes to LoopTrace, which compares it with what became of the pass: released counts as good work, sent back, reverted, a red CI or a release check finding as bad. No one labels anything. When LoopTrace answers, a judge files only if both calibrations pass; when it cannot be reached, the calibration above decides alone.',
+        nativeAbout:
+          'For a judge on the Decisions API, LoopTrace also runs the same question by itself, on the same roles and sample, and its calibration shows in the row under it. It is only measured: nothing files from it.',
+        native: (name: string) => `${name} · LoopTrace’s own judge`,
         limits: (kappa: string, abstention: string, pairs: number) =>
           `It also needs a kappa of at least ${kappa}, abstentions under ${abstention} and at least ${pairs} pairs.`,
         scorer: 'Scorer',
