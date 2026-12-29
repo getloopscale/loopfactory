@@ -264,7 +264,8 @@ export function decisionsFingerprint(scorer: Scorer): string {
  * The evaluator LoopTrace runs by itself for a scorer's Decisions judge (#1744): the same question, labels and band
  * as the judge inside the factory, on the passes of the roles the scorer judges, at its sample (a whole percentage),
  * with the key the LoopTrace holds under `apiKeyEnv`. Undefined when the judge is not on Decisions, the scorer has no
- * band measured or no key variable is configured. It files nothing (#1745, #1746).
+ * band measured or no key variable is configured. Once its calibration passes, it judges the scorer instead of the
+ * judge here, which the factory then never asks, the Decisions API included (#1745, #1746).
  */
 export function nativeEvaluatorOf(
   scorer: Scorer,

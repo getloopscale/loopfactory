@@ -3264,6 +3264,12 @@ export const ptBR: Copy = {
       passFail: 'Mesma aprovação',
       falsePass: 'Falsas aprovações',
       lastRun: 'Última rodada',
+      judgedHead: 'Julgado',
+      judgedBy: { factory: 'Na fábrica', looptrace: 'Pelo LoopTrace' },
+      loopTraceDays: (days: number, of: number) =>
+        days >= of
+          ? `O LoopTrace respondeu ${of} dias seguidos: esta calibração não conta mais.`
+          : `O LoopTrace respondeu ${days} de ${of} dias seguidos: esta calibração ainda precisa passar.`,
       statuses: {
         never: 'Nunca calibrado',
         stale: 'Não calibrado: o juiz mudou desde então',
@@ -3284,7 +3290,7 @@ export const ptBR: Copy = {
         about:
           'Cada veredito também vai para o LoopTrace, que o compara com o que aconteceu com a passagem: liberada conta como trabalho bom; devolvida, revertida, com CI vermelho ou com achado na checagem de release, como ruim. Ninguém rotula nada. Quando o LoopTrace responde, um juiz só abre issue se as duas calibrações passarem; quando ele está fora do ar, a calibração acima decide sozinha.',
         nativeAbout:
-          'Para um juiz na API Decisions, o LoopTrace também faz a mesma pergunta por conta própria, nos mesmos papéis e na mesma amostra, e sua calibração aparece na linha abaixo. Ela só é medida: nada abre issue a partir dela.',
+          'Para um juiz na API Decisions, o LoopTrace também faz a mesma pergunta por conta própria, nos mesmos papéis e na mesma amostra, e sua calibração aparece na linha abaixo. Quando ela passa, o LoopTrace julga esse avaliador no lugar da fábrica, e suas falhas abrem issue enquanto a calibração da fábrica acima também passar, até o LoopTrace responder 14 dias seguidos.',
         native: (name: string) => `${name} · juiz do próprio LoopTrace`,
         limits: (kappa: string, abstention: string, pairs: number) =>
           `Também precisa de kappa de pelo menos ${kappa}, abstenções abaixo de ${abstention} e pelo menos ${pairs} pares.`,
