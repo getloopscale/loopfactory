@@ -95,6 +95,8 @@ it('counts a failing reference test against an approved branch and removes repos
       )?.[1]
       const report = {
         nonce,
+        // No tripwire test of the judge's passed or went missing.
+        tripped: [],
         unhandledErrors: 0,
         success: !failed,
         numFailedTests: Number(failed),
