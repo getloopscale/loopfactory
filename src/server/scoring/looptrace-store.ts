@@ -181,6 +181,42 @@ export async function askLoopTrace(deps: {
   }
 }
 
+/**
+ * Records why the verdicts of a native evaluator could not be read (#1745) as a request LoopTrace did not answer,
+ * under the evaluator's own name: the scorer's passes stay with the factory's judge until it answers again.
+ */
+export async function recordNativeUnread(
+  db: Database,
+  read: {
+    scorer: ScorerKey
+    judge: JudgeIdentity
+    evaluatorName: string
+    period: { from: Date; to: Date }
+    reason: string
+    now: Date
+  },
+): Promise<void> {
+  const reason = read.reason.slice(0, 600)
+  console.error(
+    JSON.stringify({
+      event: 'looptrace_evaluations_unreached',
+      scorer: read.scorer,
+      evaluator: read.evaluatorName,
+      reason,
+    }),
+  )
+  await db.insert(scorerLooptraceCalibration).values({
+    scorer: read.scorer,
+    ...read.judge,
+    evaluatorName: read.evaluatorName,
+    fromAt: read.period.from,
+    toAt: read.period.to,
+    createdAt: read.now,
+    outcome: 'unreached',
+    reason,
+  })
+}
+
 const forJudge = (scorer: ScorerKey, judge: JudgeIdentity) =>
   and(
     eq(scorerLooptraceCalibration.scorer, scorer),

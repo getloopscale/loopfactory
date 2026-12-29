@@ -500,6 +500,12 @@ reads that file, not a convention.
   owner's `falsePassMax`, `KAPPA_MIN` and `ABSTENTION_MAX`, and `trustedWith` never loosens: when LoopTrace answered
   the judge as it is now, both calibrations must pass; when it was never reached for it, or tracing is off, the
   factory's decides alone. An `unreached` request never replaces an answer LoopTrace gave the same judge.
+  A scorer whose native evaluator's newest request passes the same limits (`handedToLoopTrace`, #1745) is judged by
+  LoopTrace instead: the cron asks its own judge about none of that scorer's passes (sample and backfills), reads the
+  native evaluator's `fail` evaluations of the judging window (`TRACE_ROUTES.evaluations`), keeps each on a pass with
+  no verdict as a `scorer_verdict` with LoopTrace's model and prompt hash (`nativeVerdictOf`, never sent back as a
+  span), and in `auto` files the failures of the judge that calibration was for. A read LoopTrace does not answer is
+  an `unreached` row of the native evaluator with why, and the factory's judge takes the scorer back.
 - **A release opens a release check round, and a round merges nothing.** The `release-check` cron (`FACTORY_RELEASE_CHECK_MODE`: `off`,
   `trial` by default, `auto`) opens one round for the newest release of the factory's own repository that has none,
   only when `FACTORY_RELEASE_CHECK_STAGING_URL` and `FACTORY_RELEASE_CHECK_STAGING_TOKEN` name a staging panel and
