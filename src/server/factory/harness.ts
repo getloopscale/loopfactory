@@ -91,6 +91,11 @@ export type QuotaStop = { message: string; resetsAt?: string }
 export type HarnessResult = {
   ok: boolean
   summary: string
+  /**
+   * The agent's whole last answer, only when it is longer than `summary` keeps (`SUMMARY_MAX`), up to `ANSWER_MAX`.
+   * For a reader that parses all of it, such as a change plan (`answerOf`); never stored or shown as it is.
+   */
+  answer?: string
   costUsd?: number
   costEstimated?: boolean
   /** The model the agent reports it ran. Absent when it says nothing; null when it says several, so none is the pass's. */
@@ -382,6 +387,23 @@ export function assertSessionId(id: string): string {
  * is generous; what is stored or shown is cut shorter by whoever uses it.
  */
 export const SUMMARY_MAX = 20_000
+
+/**
+ * The longest answer a parser reads whole. A change plan of 30 criteria and 200 files is longer than `SUMMARY_MAX`,
+ * and a plan cut in the middle cannot be read at all.
+ */
+export const ANSWER_MAX = 200_000
+
+/** The summary of an answer, and the whole answer too when the summary cuts it. */
+export function answerFields(text: string): Pick<HarnessResult, 'summary' | 'answer'> {
+  const summary = text.slice(0, SUMMARY_MAX)
+  return text.length > SUMMARY_MAX ? { summary, answer: text.slice(0, ANSWER_MAX) } : { summary }
+}
+
+/** What a parser that needs the whole answer reads: the answer when the summary cut it, else the summary. */
+export function answerOf(result: Pick<HarnessResult, 'summary' | 'answer'>): string {
+  return result.answer ?? result.summary
+}
 
 export const PROMPT_FILE = '/tmp/factory-prompt.md'
 

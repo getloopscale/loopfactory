@@ -2243,6 +2243,13 @@ export const overlayAdjustment = pgTable(
     revisionId: integer('revision_id').references(() => configurationRevision.id, {
       onDelete: 'set null',
     }),
+    /** When it was applied: its window of tasks starts here (#1730). */
+    appliedAt: timestamp('applied_at', { withTimezone: true }),
+    /** Why it was kept or undone, or why the last measure did not decide (#1730). */
+    measureReason: text('measure_reason'),
+    /** What the last measure read: each indicator before and after, and the ones that got worse. */
+    measure: jsonb('measure').$type<import('../../shared/overlay').AdjustmentMeasure>(),
+    measuredAt: timestamp('measured_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },

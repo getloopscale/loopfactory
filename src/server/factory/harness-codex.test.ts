@@ -20,7 +20,7 @@ import { retryableFailure } from '../../shared/panel'
 import { codexAccount, saveCodexLogin } from './codex-auth'
 import { engineModels } from './engine-models'
 import { FakeSandbox } from './fake-sandbox'
-import { type ActivePass, providerRefusal } from './harness'
+import { type ActivePass, providerRefusal, SUMMARY_MAX } from './harness'
 import {
   CODEX_VERSION,
   codexCredentialFromEnv,
@@ -55,6 +55,21 @@ function loginDir(expInSeconds: number, refresh = 'refresh-real') {
 }
 
 const line = (event: object) => JSON.stringify(event)
+
+describe('Codex answer', () => {
+  it('keeps the whole last message apart when it is longer than the summary', () => {
+    const text = 'z'.repeat(SUMMARY_MAX + 5_000)
+    const stdout = [
+      line({ type: 'item.completed', item: { type: 'agent_message', text } }),
+      line({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } }),
+    ].join('\n')
+
+    const result = parseCodexResult(0, stdout, '', 'gpt-6.2-sol')
+
+    expect(result.summary).toHaveLength(SUMMARY_MAX)
+    expect(result.answer).toBe(text)
+  })
+})
 
 describe('Codex pass cost', () => {
   const turn = line({

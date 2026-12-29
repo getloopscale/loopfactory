@@ -63,6 +63,7 @@ import {
 } from '../factory/lens-review'
 import type { CheckRun, RequiredByCheck } from '../factory/required-files'
 import {
+  answerOf,
   buildPrompt,
   type CodingHarness,
   type HarnessInput,
@@ -455,7 +456,7 @@ class CaseRun {
       await this.agentCall('plan', 'planner', () => planner.run(this.backend, input)),
       'the agent did not finish the plan',
     )
-    this.plan = parseNewChangePlan(first.summary) ?? (await this.planAgain(planner, input.timeoutMs))
+    this.plan = parseNewChangePlan(answerOf(first)) ?? (await this.planAgain(planner, input.timeoutMs))
     const pending = await must(this.backend, `git -C ${this.repoDir} status --porcelain`)
     if (pending.stdout.trim() === '') return false
     await must(this.backend, `git -C ${this.repoDir} reset --hard ${this.c.baseSha}`)
@@ -476,7 +477,7 @@ class CaseRun {
       }),
     )
     this.sessionId = again.sessionId ?? this.sessionId
-    const plan = again.ok ? parseNewChangePlan(again.summary) : undefined
+    const plan = again.ok ? parseNewChangePlan(answerOf(again)) : undefined
     if (!plan) throw new Stopped(`the agent wrote no plan: ${oneLine(again.summary).slice(0, 300)}`)
     return plan
   }

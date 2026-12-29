@@ -73,7 +73,7 @@ import { giveBackStoppedResume, type ReplacementResume } from './job-redelivery'
 import { issueTextHash } from './issue-trust'
 import { eventsOf } from './transcript-store'
 import { parseRecipe } from './recipe'
-import type { CodingHarness } from './harness'
+import { SUMMARY_MAX, type CodingHarness } from './harness'
 import type { Finding } from './review'
 import {
   mergeEgress,
@@ -4167,6 +4167,37 @@ describe('runTask planning before it builds', () => {
     expect(commands[reset + 1]).toContain('clean -fd')
     expect(commands.findIndex((c) => c.includes('commit -F'))).toBeGreaterThan(reset)
     expect(builder.resumed[0]).toContain('discarded')
+  })
+
+  it('reads a plan longer than the summary a harness keeps from the whole answer', async () => {
+    const id = await seedTask()
+    const long = {
+      ...plan,
+      acceptance: Array.from({ length: 30 }, (_, i) => ({
+        id: `A${i + 1}`,
+        statement: `statement ${i + 1} `.repeat(30),
+        evidence: `evidence ${i + 1} `.repeat(30),
+      })),
+    }
+    const answer = JSON.stringify(long)
+    expect(answer.length).toBeGreaterThan(SUMMARY_MAX)
+    const builder = planningBuilder([answer])
+    const run = builder.run
+    builder.run = async (backend, input) => {
+      const result = await run(backend, input)
+      return result.summary === answer
+        ? { ...result, summary: answer.slice(0, SUMMARY_MAX), answer }
+        : result
+    }
+
+    await runTask(
+      deps(twoFiles(), { harness: builder, reviewer: approvingPlan(), planFirst: true }),
+      id,
+    )
+
+    const [stored] = await getDb().select().from(changePlan).where(eq(changePlan.taskId, id))
+    expect((stored?.plan as { acceptance: unknown[] } | undefined)?.acceptance).toHaveLength(30)
+    expect(builder.resumed[0]).not.toContain('one JSON object')
   })
 
   it('asks once more for a plan it could not read, and fails at the plan when there is still none', async () => {

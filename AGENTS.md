@@ -196,7 +196,11 @@ reads that file, not a convention.
   a review (any instruction or skill for the reviewer, merger, security or lens role) and widening egress beyond the
   approved recipe are refused whoever proposed them, with the reason; a person
   still changes those by hand in the repository settings. Only `auto` applies by itself, never on the factory's own
-  repository, where an adjustment stays `proposed` until the owner applies it after `pnpm evals:check`.
+  repository, where an adjustment stays `proposed` until the owner applies it after `pnpm evals:check`. An applied one
+  is measured by the `measure` cron (#1730, `overlay-adjustment-measure.ts` decides, `measureAdjustments` writes): once
+  its window ends, the repository's tasks after it against those before it on released without a person, sent back,
+  checks red and cost per task. It ends `kept`, or `undone` with the overlay put back to the one before it, and the
+  reason on the row (`measure_reason`); with too few tasks it stays `applied` and the row says why.
 - **Only a proof stores a check as proven.** `proveChecks` in `factory/prove-checks.ts` runs proposed checks
   on the head of the integration branch, all in one sandbox that it always stops, and the `prove-checks` job
   saves only the ones that passed, with the commit (`repository.checks_proven_sha`, `checks_proven`). A check
