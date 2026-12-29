@@ -1170,6 +1170,11 @@ export const ptBR: Copy = {
       `A fábrica não conseguiu entregar a issue "${title}" (#${n}) em ${repository}`,
     markResolved: 'Marcar como resolvida',
     resolvedMessage: 'Marcada como entregue de outro jeito.',
+    cancelTask: 'Não será feita',
+    cancelPlaceholder:
+      'Por que não será feita? A tarefa é cancelada e o pull request em rascunho é fechado.',
+    confirmCancel: 'Cancelar a tarefa',
+    cancelledMessage: 'Tarefa cancelada: não será feita.',
   },
   transcript: {
     waitingFirst: 'Esperando o primeiro passo do agente…',
