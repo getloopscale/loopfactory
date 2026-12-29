@@ -515,6 +515,24 @@ describe('runCase', () => {
     expect(result.costUsd).toBeCloseTo(1.6)
   })
 
+  it('runs a case whose resumed pass added nothing to the session as it runs one that cost nothing (#1783)', async () => {
+    // The build resumes the plan's session and reports the same total, so it is booked at 0. No step of the case
+    // reads a pass's cost to decide anything: the same prompts, ending and rounds as a harness that reports 0 itself.
+    const run = async (name: string, buildCost: number) => {
+      const builder = agent(name, [built(PLAN, 1), built('done', buildCost)])
+      const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE, costUsd: 0.1 }])
+      const result = await runCase(deps(sandbox(), builder, reviewer), evalCase)
+      return { result, prompts: [...builder.prompts, ...reviewer.prompts] }
+    }
+    const resumed = await run('claude-code', 1)
+    const own = await run('codex', 0)
+    expect(resumed.prompts).toEqual(own.prompts)
+    const decided = ({ durationMs: _ms, timing: _timing, ...rest }: typeof resumed.result) => rest
+    expect(decided(resumed.result)).toEqual(decided(own.result))
+    expect(resumed.result).toMatchObject({ passed: true, costComplete: true })
+    expect(resumed.result.costUsd).toBeCloseTo(1.1)
+  })
+
   it('counts each pass of a harness that reports its own cost in full', async () => {
     const builder = agent('codex', [built(PLAN, 1), built('done', 1.5)])
     const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE, costUsd: 0.1 }])
