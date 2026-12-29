@@ -164,13 +164,70 @@ export type CalibrationAsk = {
   truthResolution: 'single' | 'latest' | 'worst'
 }
 
-/** LoopTrace gave no answer the factory reads: down, refused the request, or answered in another shape. */
+/**
+ * LoopTrace gave no answer the factory reads: down, refused the request, or answered in another shape. `status` is
+ * the HTTP status of a refusal, undefined when no answer came or it could not be read.
+ */
 export class LoopTraceUnreached extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly status?: number,
+  ) {
     super(message)
     this.name = 'LoopTraceUnreached'
   }
 }
+
+/** LoopTrace refused for its rate limit (429): ask again once `retryAfterMs` has passed (#1754). */
+export class LoopTraceRateLimited extends LoopTraceUnreached {
+  constructor(
+    message: string,
+    readonly retryAfterMs: number,
+  ) {
+    super(message, 429)
+    this.name = 'LoopTraceRateLimited'
+  }
+}
+
+/** How long to wait when a 429 names no `Retry-After`, or one the factory cannot read. */
+export const DEFAULT_RETRY_AFTER_MS = 60_000
+
+/** `Retry-After` as milliseconds from `now`: seconds or an HTTP date, never less than zero. */
+export function retryAfterMs(header: string | null, now: Date = new Date()): number {
+  if (header === null || header.trim() === '') return DEFAULT_RETRY_AFTER_MS
+  const seconds = Number(header)
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000)
+  const at = Date.parse(header)
+  return Number.isNaN(at) ? DEFAULT_RETRY_AFTER_MS : Math.max(0, at - now.getTime())
+}
+
+/** What the factory reads of a `RunResultResponse`: a run LoopTrace finished (#1754). */
+export const runResultSchema = z.object({
+  evaluator: z.string(),
+  total: z.number().int().nonnegative(),
+  written: z.number().int().nonnegative(),
+  skipped: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+})
+export type RunResult = z.infer<typeof runResultSchema>
+
+/**
+ * An evaluator-run job (#1754), for a LoopTrace that answers a run with one to poll: the document gives it no schema,
+ * so only its id, its status and, once done, its result are read.
+ */
+export const runJobSchema = z.object({
+  id: z.string(),
+  status: z.string(),
+  result: runResultSchema.nullable().optional(),
+})
+export type RunJob = z.infer<typeof runJobSchema>
+
+/** What a run request answers: the run's result, or a job to poll. */
+export const runAnswerSchema = z.union([runResultSchema, runJobSchema])
+export type RunAnswer = z.infer<typeof runAnswerSchema>
+
+/** How long a run request may take: LoopTrace may judge every span of it before it answers. */
+const RUN_TIMEOUT_MS = 10 * 60_000
 
 export type LoopTraceJudges = {
   /** The key variable the native evaluators name (`judgeKeyEnv`); none is created without it (#1744). */
@@ -180,6 +237,10 @@ export type LoopTraceJudges = {
   /** The evaluator LoopTrace runs by itself for a judge (#1744), created or put back as the body says. */
   nativeEvaluator(input: NativeEvaluatorInput): Promise<EvaluatorAnswer>
   calibrate(evaluatorId: string, ask: CalibrationAsk): Promise<CalibrationAnswer>
+  /** Runs an evaluator once over the given traces (#1754); throws `LoopTraceRateLimited` on a 429. */
+  run(evaluatorId: string, traceIds: readonly string[]): Promise<RunAnswer>
+  /** The job a run answered with (#1754). */
+  runJob(jobId: string): Promise<RunJob>
 }
 
 /**
@@ -205,19 +266,24 @@ export function loopTraceJudges(
 ): LoopTraceJudges | undefined {
   const base = traceBase(env)
   if (!base) return undefined
-  async function post<T>(
+  async function request<T>(
+    method: 'GET' | 'POST',
     url: string,
     body: unknown,
     schema: z.ZodType<T>,
     what: string,
+    timeoutMs = 30_000,
   ): Promise<T> {
     let response: Response
     try {
       response = await send(url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', ...traceHeaders(env) },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(30_000),
+        method,
+        headers:
+          method === 'POST'
+            ? { 'content-type': 'application/json', ...traceHeaders(env) }
+            : traceHeaders(env),
+        ...(method === 'POST' ? { body: JSON.stringify(body) } : {}),
+        signal: AbortSignal.timeout(timeoutMs),
       })
     } catch (error) {
       throw new LoopTraceUnreached(`${what}: ${message(error)}`)
@@ -225,9 +291,11 @@ export function loopTraceJudges(
     const text = await response.text()
     if (!response.ok) {
       const code = /"code"\s*:\s*"([A-Z_]+)"/.exec(text)?.[1]
-      throw new LoopTraceUnreached(
-        `${what}: LoopTrace answered ${response.status}${code ? ` ${code}` : ''}`,
-      )
+      const said = `${what}: LoopTrace answered ${response.status}${code ? ` ${code}` : ''}`
+      if (response.status === 429) {
+        throw new LoopTraceRateLimited(said, retryAfterMs(response.headers.get('retry-after')))
+      }
+      throw new LoopTraceUnreached(said, response.status)
     }
     let parsed: unknown
     try {
@@ -243,6 +311,8 @@ export function loopTraceJudges(
     }
     return read.data
   }
+  const post = <T>(url: string, body: unknown, schema: z.ZodType<T>, what: string) =>
+    request('POST', url, body, schema, what)
   return {
     judgeKeyEnv: judgeKeyEnv(env),
     evaluator: (name) =>
@@ -265,6 +335,23 @@ export function loopTraceJudges(
         ask,
         calibrationAnswerSchema,
         `the calibration of ${evaluatorId}`,
+      ),
+    run: (evaluatorId, traceIds) =>
+      request(
+        'POST',
+        traceUrl(base, TRACE_ROUTES.evaluatorRun, { id: evaluatorId }),
+        { traceIds: [...traceIds] },
+        runAnswerSchema,
+        `the run of ${evaluatorId}`,
+        RUN_TIMEOUT_MS,
+      ),
+    runJob: (jobId) =>
+      request(
+        'GET',
+        traceUrl(base, TRACE_ROUTES.evaluatorRunJob, { id: jobId }),
+        undefined,
+        runJobSchema,
+        `the run job ${jobId}`,
       ),
   }
 }

@@ -20,9 +20,13 @@ import {
   JUDGE_KEY_ENV_VARIABLE,
   judgeEvaluatorName,
   judgeKeyEnv,
+  DEFAULT_RETRY_AFTER_MS,
+  LoopTraceRateLimited,
+  LoopTraceUnreached,
   loopTraceJudges,
   nativeEvaluatorBody,
   nativeEvaluatorName,
+  retryAfterMs,
 } from './evaluators'
 import { passSpanName } from './spans'
 
@@ -230,5 +234,73 @@ describe('the native Decisions evaluator of a scorer (#1744)', () => {
     expect(nativeEvaluatorOf(scorerOf('task_compliance')!, decisions, 100, KEY)?.roles).toEqual(
       scorerOf('task_compliance')!.roles,
     )
+  })
+})
+
+describe('the run of a native evaluator (#1754)', () => {
+  const BASE = { FACTORY_TRACE_BASE_URL: 'http://127.0.0.1:1/v1/lens' }
+
+  it('posts the trace ids to the run route and reads the result', async () => {
+    const seen: { url: string; method?: string; body: unknown }[] = []
+    const send = (async (url: string, init: RequestInit) => {
+      seen.push({ url, method: init.method, body: JSON.parse(String(init.body)) })
+      return new Response(
+        JSON.stringify({
+          evaluator: 'e',
+          total: 2,
+          written: 2,
+          skipped: 0,
+          truncated: false,
+          errors: [],
+        }),
+      )
+    }) as typeof fetch
+    const answer = await loopTraceJudges(BASE, send)!.run('ev 1', ['a', 'b'])
+    expect(seen).toEqual([
+      {
+        url: 'http://127.0.0.1:1/v1/lens/evaluators/ev%201/run',
+        method: 'POST',
+        body: { traceIds: ['a', 'b'] },
+      },
+    ])
+    expect(answer).toMatchObject({ total: 2, written: 2 })
+  })
+
+  it('reads a job when LoopTrace answers with one, and polls it with a GET', async () => {
+    const seen: string[] = []
+    const send = (async (url: string, init: RequestInit) => {
+      seen.push(`${init.method} ${url}`)
+      return new Response(JSON.stringify({ id: 'job-1', status: 'queued' }))
+    }) as typeof fetch
+    const looptrace = loopTraceJudges(BASE, send)!
+    expect(await looptrace.run('ev', ['a'])).toEqual({ id: 'job-1', status: 'queued' })
+    expect(await looptrace.runJob('job-1')).toMatchObject({ status: 'queued' })
+    expect(seen[1]).toBe('GET http://127.0.0.1:1/v1/lens/evaluator-run-jobs/job-1')
+  })
+
+  it('throws LoopTraceRateLimited with Retry-After on a 429, and the status of another refusal', async () => {
+    let status = 429
+    const send = (async () =>
+      new Response('{"error":{"code":"RATE_LIMITED"}}', {
+        status,
+        headers: { 'retry-after': '42' },
+      })) as typeof fetch
+    const looptrace = loopTraceJudges(BASE, send)!
+    const limited = await looptrace.run('ev', ['a']).catch((e: unknown) => e)
+    expect(limited).toBeInstanceOf(LoopTraceRateLimited)
+    expect((limited as LoopTraceRateLimited).retryAfterMs).toBe(42_000)
+    status = 503
+    const refused = await looptrace.run('ev', ['a']).catch((e: unknown) => e)
+    expect(refused).toBeInstanceOf(LoopTraceUnreached)
+    expect(refused).not.toBeInstanceOf(LoopTraceRateLimited)
+    expect((refused as LoopTraceUnreached).status).toBe(503)
+  })
+
+  it('reads Retry-After as seconds or a date, and waits a minute for one it cannot read', () => {
+    const now = new Date('2026-12-29T14:00:00Z')
+    expect(retryAfterMs('120', now)).toBe(120_000)
+    expect(retryAfterMs('Tue, 29 Dec 2026 14:05:00 GMT', now)).toBe(300_000)
+    expect(retryAfterMs(null, now)).toBe(DEFAULT_RETRY_AFTER_MS)
+    expect(retryAfterMs('soon', now)).toBe(DEFAULT_RETRY_AFTER_MS)
   })
 })

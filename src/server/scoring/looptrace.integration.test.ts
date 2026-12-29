@@ -20,6 +20,7 @@ import {
   scorerCalibrationLabel,
   scorerCalibrationResult,
   scorerLooptraceCalibration,
+  scorerLooptraceRun,
   scorerVerdict,
   stageEvent,
   task,
@@ -28,6 +29,7 @@ import type { NewIssue } from '../github/issues-api'
 import type { CalibrationAnswer, EvaluatorAnswer } from '../trace/evaluators'
 import { decisionsEvaluatorBodySchema } from '../../test/looptrace-decisions-contract'
 import { judgeEvaluatorName, loopTraceJudges, nativeEvaluatorName } from '../trace/evaluators'
+import { traceIdOf } from '../trace/spans'
 import { truthKey, truthPayloadOf, type TruthInput } from '../trace/truth-store'
 import { verdictPayloadOf } from '../trace/verdict-store'
 
@@ -122,6 +124,10 @@ let seen: Seen[]
 /** What the stub answers a calibration with, or a status code for a refusal. */
 let calibration: (name: string) => ReturnType<typeof record> | number
 let evaluator: (name: string) => ReturnType<typeof evaluatorRecord>
+/** What the stub answers a run with (#1754): a status code and its headers for a refusal. */
+let runAnswer: (
+  traceIds: string[],
+) => Record<string, unknown> | { status: number; headers?: Record<string, string> }
 
 const read = (req: IncomingMessage) =>
   new Promise<string>((ok) => {
@@ -141,12 +147,20 @@ beforeEach(async () => {
   enqueueInTransaction.mockClear()
   seen = []
   calibration = () => record()
+  runAnswer = (traceIds) => ({
+    evaluator: 'e',
+    total: traceIds.length,
+    written: traceIds.length,
+    skipped: 0,
+    truncated: false,
+    errors: [],
+  })
   evaluator = (name) =>
     name.includes('_native_')
       ? evaluatorRecord(name, { kind: 'decisions', enabled: true, autoEnabled: true })
       : evaluatorRecord(name)
   await getPool().query(
-    'truncate table setting, scorer_looptrace_calibration, scorer_calibration_result, scorer_calibration, scorer_calibration_label, scorer_backfill, improvement_proposal, scorer_verdict, failure_signature, agent_event, agent_run, review, stage_event, task, ingress restart identity cascade',
+    'truncate table setting, scorer_looptrace_run, scorer_looptrace_calibration, scorer_calibration_result, scorer_calibration, scorer_calibration_label, scorer_backfill, improvement_proposal, scorer_verdict, failure_signature, agent_event, agent_run, review, stage_event, task, ingress restart identity cascade',
   )
   server = createServer((req, res) => {
     void read(req).then((raw) => {
@@ -160,6 +174,17 @@ beforeEach(async () => {
       }
       if (req.method === 'POST' && path === '/v1/lens/traces') {
         res.end('{}')
+        return
+      }
+      if (req.method === 'POST' && /^\/v1\/lens\/evaluators\/[^/]+\/run$/.test(path)) {
+        const answer = runAnswer((body as { traceIds: string[] }).traceIds)
+        if (typeof answer.status === 'number') {
+          res.statusCode = answer.status
+          for (const [k, v] of Object.entries(answer.headers ?? {})) res.setHeader(k, String(v))
+          res.end('{"code":"RATE_LIMITED","message":"slow down"}')
+          return
+        }
+        res.end(JSON.stringify(answer))
         return
       }
       const calibrate = /^\/v1\/lens\/evaluators\/ev-([a-z0-9_-]+)\/calibrations$/.exec(path)
@@ -897,6 +922,109 @@ describe('LoopTrace runs each Decisions judge by itself too, side by side, and f
     ).toBe(true)
     const [proposal] = await proposals()
     expect(proposal).toMatchObject({ mode: 'auto', issueNumber: 71 })
+  })
+})
+
+describe('a new native evaluator runs once over the passes that already have a truth (#1754)', () => {
+  const onDecisions = (fake: Fake) =>
+    fake.deps({
+      modelOf: (scorer) =>
+        scorer === 'efficiency' || scorer === 'task_compliance'
+          ? DECISIONS_JUDGE_MODEL
+          : 'judge-model',
+    })
+  const NATIVE = nativeEvaluatorName('efficiency', {
+    judgeModel: DECISIONS_JUDGE_MODEL,
+    fingerprint: instructionsFingerprint('efficiency', DECISIONS_JUDGE_MODEL),
+  })
+  const COMPLIANCE_NATIVE = nativeEvaluatorName('task_compliance', {
+    judgeModel: DECISIONS_JUDGE_MODEL,
+    fingerprint: instructionsFingerprint('task_compliance', DECISIONS_JUDGE_MODEL),
+  })
+  const runs = (name: string) =>
+    seen.filter((s) => s.method === 'POST' && s.path === `/v1/lens/evaluators/ev-${name}/run`)
+  const truth = (runId: number, scorer: ScorerKey, label: string) =>
+    getDb()
+      .insert(scorerCalibrationLabel)
+      .values({ runId, scorer, label, labelledBy: 'outcome', source: 'outcome', labelledAt: NOW })
+
+  it('runs a new native evaluator once over the passes with a truth label of its roles', async () => {
+    const taskId = await aTask(1754)
+    const builder = await aPass(taskId, 'builder')
+    const merger = await aPass(taskId, 'merger')
+    const reviewer = await aPass(taskId, 'reviewer')
+    // A builder pass with no truth.
+    await aPass(taskId, 'builder')
+    const unsettled = await aPass(taskId, 'builder')
+    const old = await aPass(taskId, 'builder')
+    await getDb()
+      .update(agentRun)
+      .set({ at: new Date(NOW.getTime() - 40 * 24 * HOUR) })
+      .where(eq(agentRun.id, old))
+    await truth(builder, 'efficiency', 'efficient')
+    await truth(merger, 'efficiency', 'severely_wasteful')
+    await truth(reviewer, 'efficiency', 'efficient')
+    await truth(unsettled, 'efficiency', 'unsettled')
+    await truth(old, 'efficiency', 'efficient')
+    await truth(builder, 'task_compliance', 'fully_compliant')
+    await truth(merger, 'task_compliance', 'fully_compliant')
+
+    const fake = new Fake()
+    await scorePasses(onDecisions(fake), 'trial')
+    expect(runs(NATIVE).map((s) => s.body)).toEqual([
+      { traceIds: [traceIdOf(builder), traceIdOf(merger)] },
+    ])
+    expect(runs(COMPLIANCE_NATIVE).map((s) => s.body)).toEqual([{ traceIds: [traceIdOf(builder)] }])
+    const [row] = await getDb()
+      .select()
+      .from(scorerLooptraceRun)
+      .where(eq(scorerLooptraceRun.evaluatorName, NATIVE))
+    expect(row).toMatchObject({ state: 'ran', asked: 2, total: 2, evaluatorId: `ev-${NATIVE}` })
+
+    // The next pass of the cron asks nothing, and calibrates as before.
+    fake.at = new Date(NOW.getTime() + 2 * HOUR)
+    await scorePasses(onDecisions(fake), 'trial')
+    expect(runs(NATIVE)).toHaveLength(1)
+    expect(runs(COMPLIANCE_NATIVE)).toHaveLength(1)
+    expect(
+      seen.filter((s) => s.path === `/v1/lens/evaluators/ev-${NATIVE}/calibrations`),
+    ).toHaveLength(2)
+  })
+
+  it('a 429 leaves the run to be asked again after Retry-After without failing the cron pass', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const taskId = await aTask(1755)
+    const builder = await aPass(taskId, 'builder')
+    await truth(builder, 'efficiency', 'efficient')
+    let limited = true
+    const ok = runAnswer
+    runAnswer = (ids) => (limited ? { status: 429, headers: { 'retry-after': '600' } } : ok(ids))
+
+    const fake = new Fake()
+    await expect(scorePasses(onDecisions(fake), 'trial')).resolves.toBeDefined()
+    const [row] = await getDb()
+      .select()
+      .from(scorerLooptraceRun)
+      .where(eq(scorerLooptraceRun.evaluatorName, NATIVE))
+    expect(row).toMatchObject({ state: 'deferred', retryAt: new Date(NOW.getTime() + 600_000) })
+    // The calibration was still asked in the same pass.
+    expect((await rows()).filter((r) => r.evaluatorName === NATIVE).map((r) => r.outcome)).toEqual([
+      'answered',
+    ])
+
+    limited = false
+    fake.at = new Date(NOW.getTime() + 2 * HOUR)
+    await scorePasses(onDecisions(fake), 'trial')
+    expect(runs(NATIVE).map((s) => s.body)).toEqual([
+      { traceIds: [traceIdOf(builder)] },
+      { traceIds: [traceIdOf(builder)] },
+    ])
+    const [after] = await getDb()
+      .select()
+      .from(scorerLooptraceRun)
+      .where(eq(scorerLooptraceRun.evaluatorName, NATIVE))
+    expect(after).toMatchObject({ state: 'ran', total: 1 })
+    vi.restoreAllMocks()
   })
 })
 
