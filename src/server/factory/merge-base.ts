@@ -37,6 +37,36 @@ export async function mergeIntegration(
   return after === before ? { upToDate: true } : { merged: true }
 }
 
+/** What `heldByBase` prints after a listing git finished. */
+const LISTED = 'listed'
+
+/**
+ * Whether the integration branch at `baseSha` already holds the work checked out, so the work has no change of its
+ * own (#1804): every commit of the work that is not a merge has an equivalent patch in `baseSha` (git would drop it
+ * as already applied), or the work's tree is the tree of `baseSha`. A work branch already left at `baseSha` is held.
+ */
+export async function heldByBase(
+  backend: SandboxBackend,
+  git: string,
+  baseSha: string,
+): Promise<boolean> {
+  // The work's commits with no equivalent patch in `baseSha`. Only a listing git finished counts: the marker after it
+  // tells an empty answer from one that never ran.
+  const own = await backend.execute(
+    `${git} rev-list --no-merges --right-only --cherry-pick ${baseSha}...HEAD && echo ${LISTED}`,
+  )
+  if (own.exitCode === 0 && own.stdout.trim() === LISTED) return true
+  const trees = await backend.execute(`${git} rev-parse ${baseSha}^{tree} HEAD^{tree}`)
+  const [base, work, ...rest] = trees.stdout.split('\n').filter((line) => line !== '')
+  return (
+    trees.exitCode === 0 &&
+    rest.length === 0 &&
+    base !== undefined &&
+    /^[0-9a-f]{40,64}$/.test(base) &&
+    base === work
+  )
+}
+
 /**
  * What rebasing the work branch onto the integration branch left: the rebased work (with the files a resolver
  * settled, none when git and `keepBothAdditions` did it all), nothing to rebase, or a conflict nobody resolved.
