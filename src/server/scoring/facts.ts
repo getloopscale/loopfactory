@@ -37,7 +37,10 @@ import {
   type JudgeablePass,
   type OpenFailure,
 } from './decide'
+import { traceIdOf } from '../trace/spans'
+
 import type { TaskHistory } from './evidence'
+import type { NativeCandidate } from './looptrace-calibration'
 import type { ListedVerdict, Rate } from './proposal'
 import { SCORED_ROLES, isScoredRole, scorerOf, type ScoredRole, type ScorerKey } from './scorers'
 
@@ -146,6 +149,32 @@ async function finishedTaskPasses(db: Database, from: Date, settled: Date): Prom
 /** The passes the hourly sample looks at: the ones of the last `JUDGE_WINDOW_MS`. */
 export const judgeable = (db: Database, now: Date) =>
   judgeableBetween(db, new Date(now.getTime() - JUDGE_WINDOW_MS), now, now)
+
+/**
+ * The passes of the judging window a native evaluator's verdict may land on (#1745), by the trace id each is exported
+ * under (`traceIdOf`, a one-way hash), with the pairs already judged. A pass only a scorer of a task takes is left out.
+ */
+export async function judgeableByTrace(
+  db: Database,
+  now: Date,
+): Promise<{ byTrace: Map<string, NativeCandidate>; judged: Set<string> }> {
+  const { passes, judged } = await judgeable(db, now)
+  const ids = passes.filter((pass) => !pass.taskOnly).map((pass) => pass.runId)
+  const tasks = ids.length
+    ? await db
+        .select({ runId: agentRun.id, taskId: agentRun.taskId })
+        .from(agentRun)
+        .where(inArray(agentRun.id, ids))
+    : []
+  const taskOf = new Map(tasks.map((row) => [row.runId, row.taskId]))
+  const byTrace = new Map<string, NativeCandidate>()
+  for (const pass of passes) {
+    const taskId = taskOf.get(pass.runId)
+    if (pass.taskOnly || taskId === undefined || taskId === null) continue
+    byTrace.set(traceIdOf(pass.runId), { runId: pass.runId, taskId, role: pass.role })
+  }
+  return { byTrace, judged }
+}
 
 /** The backfills the owner asked for that are not done, oldest first. A scorer this build does not know is left out. */
 export async function pendingBackfills(db: Database) {

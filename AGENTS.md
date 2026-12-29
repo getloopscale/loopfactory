@@ -190,6 +190,20 @@ reads that file, not a convention.
   instructions are appended after the owner's for each role, its skills are turned on besides those already on, and
   its run limit can only lower the repository's (`resolveTimeouts`). Checks and fixes are never in it: they stay the
   owner's. A task's run, a conversation and an evaluation case (`EvalDeps.overlay`) apply it with the same helpers.
+  Every change to it is an `overlay_adjustment` row (#1729: proposer, change, reason, evidence, mode, state):
+  `factory/overlay-adjustment.ts` decides and `overlay-adjustment-store.ts` writes the row and the overlay revision in
+  one transaction. Removing or replacing a check, any change to a fix, loosening a gate (raising a limit), turning off
+  a review (any instruction or skill for the reviewer, merger, security or lens role) and widening egress beyond the
+  approved recipe are refused whoever proposed them, with the reason; a person
+  still changes those by hand in the repository settings. Only `auto` applies by itself, never on the factory's own
+  repository, where an adjustment stays `proposed` until the owner applies it after `pnpm evals:check`. An applied one
+  is measured by the `measure` cron (#1730, `overlay-adjustment-measure.ts` decides, `measureAdjustments` writes): once
+  its window ends, the repository's tasks after it against those before it on released without a person, sent back,
+  checks red and cost per task. It ends `kept`, or `undone` with the overlay put back to the one before it, and the
+  reason on the row (`measure_reason`); with too few tasks it stays `applied` and the row says why. The repository
+  page shows the overlay and every adjustment with its state, reason and measure (#1731); the owner undoes an
+  applied or kept one there (`panel/overlay-adjustments.ts`), which asks `adjustmentOutcome` in `transitions.ts`
+  and puts the overlay back as the measure does (`undoAdjustment`).
 - **Only a proof stores a check as proven.** `proveChecks` in `factory/prove-checks.ts` runs proposed checks
   on the head of the integration branch, all in one sandbox that it always stops, and the `prove-checks` job
   saves only the ones that passed, with the commit (`repository.checks_proven_sha`, `checks_proven`). A check
@@ -500,6 +514,12 @@ reads that file, not a convention.
   owner's `falsePassMax`, `KAPPA_MIN` and `ABSTENTION_MAX`, and `trustedWith` never loosens: when LoopTrace answered
   the judge as it is now, both calibrations must pass; when it was never reached for it, or tracing is off, the
   factory's decides alone. An `unreached` request never replaces an answer LoopTrace gave the same judge.
+  A scorer whose native evaluator's newest request passes the same limits (`handedToLoopTrace`, #1745) is judged by
+  LoopTrace instead: the cron asks its own judge about none of that scorer's passes (sample and backfills), reads the
+  native evaluator's `fail` evaluations of the judging window (`TRACE_ROUTES.evaluations`), keeps each on a pass with
+  no verdict as a `scorer_verdict` with LoopTrace's model and prompt hash (`nativeVerdictOf`, never sent back as a
+  span), and in `auto` files the failures of the judge that calibration was for. A read LoopTrace does not answer is
+  an `unreached` row of the native evaluator with why, and the factory's judge takes the scorer back.
 - **A release opens a release check round, and a round merges nothing.** The `release-check` cron (`FACTORY_RELEASE_CHECK_MODE`: `off`,
   `trial` by default, `auto`) opens one round for the newest release of the factory's own repository that has none,
   only when `FACTORY_RELEASE_CHECK_STAGING_URL` and `FACTORY_RELEASE_CHECK_STAGING_TOKEN` name a staging panel and

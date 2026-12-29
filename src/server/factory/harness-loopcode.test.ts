@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { FakeSandbox, type Reply } from './fake-sandbox'
-import { providerRefusal } from './harness'
+import { providerRefusal, SUMMARY_MAX } from './harness'
 import {
   LOOPCODE_SESSION_FOLDER,
   LOOPCODE_VERSION,
@@ -160,6 +160,20 @@ describe('loopcodeHarness', () => {
 })
 
 describe('parseLoopcodeResult', () => {
+  it('keeps the whole last message apart when it is longer than the summary', () => {
+    const text = 'y'.repeat(SUMMARY_MAX + 5_000)
+    const stdout = [
+      line({ type: 'thread.started', thread_id: ID }),
+      line({ type: 'item.completed', item: { id: 'item_msg', type: 'agent_message', text } }),
+      line({ type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5 } }),
+    ].join('\n')
+
+    const result = parseLoopcodeResult(0, stdout, '')
+
+    expect(result.summary).toHaveLength(SUMMARY_MAX)
+    expect(result.answer).toBe(text)
+  })
+
   it('reads the session, the last message and the tokens', () => {
     expect(parseLoopcodeResult(0, done, '')).toEqual({
       ok: true,

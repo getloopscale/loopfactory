@@ -6,7 +6,11 @@ import { describe, expect, it } from 'vitest'
 import { engineRoutePath, TRACE_ROUTES, type TraceRoute } from './contract'
 import { calibrationAsk } from '../scoring/looptrace-calibration'
 import { scorerOf } from '../scoring/scorers'
-import { calibrationAnswerSchema, evaluatorAnswerSchema } from './evaluators'
+import {
+  calibrationAnswerSchema,
+  evaluationAnswerSchema,
+  evaluatorAnswerSchema,
+} from './evaluators'
 import { listItemSchema } from './search'
 
 /**
@@ -121,5 +125,17 @@ describe("the routes the factory calls are in LoopTrace's OpenAPI document", () 
     expect(Object.keys(calibrationAnswerSchema.shape).sort()).toEqual(
       [...TRACE_ROUTES.calibrate.reads.fields].sort(),
     )
+  })
+
+  it('an evaluation is read with exactly the fields the contract declares (#1745)', () => {
+    expect(Object.keys(evaluationAnswerSchema.shape).sort()).toEqual(
+      [...TRACE_ROUTES.evaluations.reads.fields].sort(),
+    )
+    const params = (
+      document.paths[engineRoutePath(TRACE_ROUTES.evaluations.path)]!.get as {
+        parameters: { name: string }[]
+      }
+    ).parameters.map((p) => p.name)
+    expect(params).toEqual(expect.arrayContaining(['from', 'to', 'label', 'cursor', 'limit']))
   })
 })

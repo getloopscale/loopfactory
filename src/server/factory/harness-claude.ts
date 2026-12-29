@@ -12,7 +12,7 @@ import {
   executeAgent,
   pinnedCli,
   PROMPT_FILE,
-  SUMMARY_MAX,
+  answerFields,
   sum,
   tokenCounts,
   type CodingHarness,
@@ -343,7 +343,7 @@ export function parseClaudeResult(exitCode: number, stdout: string, stderr: stri
       /** The HTTP status of the API error that ended the pass, null when none did. */
       api_error_status?: number | null
     }
-    const summary = String(parsed.result ?? '').slice(0, SUMMARY_MAX)
+    const { summary, answer } = answerFields(String(parsed.result ?? ''))
     // A run killed by the timeout after it printed its result had finished: a command it left in the
     // background kept the process alive past its last word, and the checks still judge the work.
     const ok = (exitCode === 0 || exitCode === TIMED_OUT) && parsed.is_error !== true
@@ -352,6 +352,7 @@ export function parseClaudeResult(exitCode: number, stdout: string, stderr: stri
     return {
       ok,
       summary,
+      ...(answer === undefined ? {} : { answer }),
       costUsd: parsed.total_cost_usd,
       ...(ranModel(parsed.modelUsage) !== undefined ? { model: ranModel(parsed.modelUsage) } : {}),
       ...tokenCounts(

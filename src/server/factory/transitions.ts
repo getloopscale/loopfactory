@@ -1,5 +1,6 @@
 import { TASK_STAGES, type TaskStage } from '../db/schema'
 import type { RoutedCode } from '../ingest/decide'
+import { ADJUSTMENT_STATES, type AdjustmentState } from '../../shared/overlay'
 
 /**
  * What happens to a task for every stage it can be in and every event that can reach it, in one place.
@@ -113,6 +114,8 @@ export type Action =
   | 'guide_agent'
   /** The agent's CLI is started interactive on its kept session, in a sandbox: nothing it does is pushed. */
   | 'open_terminal'
+  /** The overlay is put back to the one before the adjustment, and the adjustment ends `undone` (#1731). */
+  | 'undo_adjustment'
 
 export type Outcome =
   | { kind: 'action'; action: Action }
@@ -666,6 +669,28 @@ export function outcome(task: Facts, event: TransitionEvent): Outcome {
   const rule = TRANSITIONS[event][task.stage]
   if (!rule) throw new Error(`no outcome is declared for ${event} on a task in ${task.stage}`)
   return typeof rule === 'function' ? rule(task) : rule
+}
+
+/**
+ * What a person asks of one overlay adjustment in the panel (#1731). An adjustment is not a task, so its table is
+ * keyed on the adjustment's state instead of a stage; every state has an outcome for every event.
+ */
+export type AdjustmentEvent = 'undo_adjustment'
+
+export const ADJUSTMENT_TRANSITIONS: Record<AdjustmentEvent, Record<AdjustmentState, Outcome>> = {
+  undo_adjustment: {
+    proposed: refuse('this adjustment was never applied: there is nothing to undo'),
+    applied: act('undo_adjustment'),
+    kept: act('undo_adjustment'),
+    undone: refuse('this adjustment is already undone'),
+    refused: refuse('this adjustment was refused and never changed the overlay'),
+  },
+}
+
+/** What `event` does to an overlay adjustment in this state. */
+export function adjustmentOutcome(state: AdjustmentState, event: AdjustmentEvent): Outcome {
+  if (!ADJUSTMENT_STATES.includes(state)) throw new Error(`no adjustment is ${String(state)}`)
+  return ADJUSTMENT_TRANSITIONS[event][state]
 }
 
 /** Every stage in which `event` leads to an action (the given one, when named) for a task with these facts. */

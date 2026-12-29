@@ -4,6 +4,14 @@ import type { Persona } from './personas'
 import type { SetupSay, SETUP_ACTIONS_EN } from './setup-say'
 import type { DoctorSay } from './doctor-say'
 import type { LeadTime } from './lead-time'
+import type {
+  AdjustmentMeasure,
+  AdjustmentMode,
+  AdjustmentProposer,
+  AdjustmentState,
+  Overlay,
+  OverlayChange,
+} from './overlay'
 
 export type { LeadTime, LeadTimeStatus } from './lead-time'
 
@@ -1448,6 +1456,25 @@ export type RepositoryDetail = {
     tasks: number
     plateauShare: number
     changesPerTask: number
+  }[]
+  /** The repository's active overlay (#1731), or null when it has none. */
+  overlay: Overlay | null
+  /** Every adjustment of the overlay, newest first, with its measure once one was read. */
+  adjustments: {
+    id: number
+    proposedBy: AdjustmentProposer
+    change: OverlayChange
+    reason: string
+    mode: AdjustmentMode
+    state: AdjustmentState
+    /** Why it was refused, when it was. */
+    refusal: string | null
+    measure: AdjustmentMeasure | null
+    /** Why it was kept or undone, or why the last measure did not decide. */
+    measureReason: string | null
+    appliedAt: string | null
+    measuredAt: string | null
+    createdAt: string
   }[]
 }
 
