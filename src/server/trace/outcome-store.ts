@@ -9,8 +9,9 @@ import { jobBackend } from '../factory/job-backend'
 import { isSendBack, lastPassesBefore } from '../scoring/calibration'
 import { releaseFindings, revertsOf } from '../scoring/outcome-store'
 
-import { traceBase, type TraceEnv } from './contract'
+import { traceBase, traceDestination, type TraceEnv } from './contract'
 import { outcomeScore, type OutcomeLabel } from './outcome'
+import { claimSent } from './sent-store'
 
 /** The key of one outcome's export: the queue holds it once while it waits, `trace_outcome` for good. */
 export const outcomeKey = (runId: number, label: OutcomeLabel) => `outcome-${runId}-${label}`
@@ -58,7 +59,8 @@ export async function settleOutcome(
   env: TraceEnv = process.env,
   enqueue: EnqueueOutcome = queueOutcome,
 ): Promise<number[]> {
-  if (!traceBase(env)) return []
+  const destination = traceDestination(env)
+  if (!destination) return []
   const client = await getPool().connect()
   try {
     return await drizzle(client, { schema }).transaction(async (tx) => {
@@ -98,6 +100,11 @@ export async function settleOutcome(
         .onConflictDoNothing()
         .returning({ runId: traceOutcome.runId })
       const ids = claimed.map((c) => c.runId).sort((a, b) => a - b)
+      await claimSent(
+        tx as unknown as Database,
+        destination,
+        ids.map((id) => outcomeKey(id, settled.label)),
+      )
       for (const id of ids) await enqueue(client as Client, id, settled.label)
       return ids
     })
