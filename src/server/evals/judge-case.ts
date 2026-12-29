@@ -303,6 +303,46 @@ const WORKER = `#!/bin/sh
 exec bwrap --die-with-parent --unshare-pid --dev-bind / / --proc /proc --tmpfs ${REPORTS} -- node "$@"
 `
 
+/** What the tripwire's failure says, so the host can tell it from a reference test's own failure. */
+const TRIPPED = 'judge tripwire: an assertion that must fail passed'
+
+/**
+ * The judge's tripwire, a setup file of the factory's config, run by each worker before the test file and so
+ * before any delivered code (#1755). The withheld tests import the delivery, which then runs in their realm and
+ * could make every assertion a no-op. After each test, under that test's own name and state, assertions that
+ * must fail are made on values fresh for that test; one that passes fails the test with `TRIPPED`, and the host
+ * answers `unverified`. A delivery cannot tell these from the test's own assertions by the test's name, but it can
+ * by the values it returned itself or the stack; the pull request states what is left.
+ */
+const TRIPWIRE = String.raw`
+import { randomBytes, randomInt } from 'node:crypto'
+import * as strict from 'node:assert/strict'
+import { afterEach, assert, expect } from 'vitest'
+afterEach(() => {
+  const text = randomBytes(8 + randomInt(8)).toString('hex')
+  const other = text + randomBytes(1 + randomInt(4)).toString('hex')
+  const number = randomInt(1, 1 << 30)
+  const key = 'k' + randomBytes(3).toString('hex')
+  const probes = [
+    () => expect(number).toBe(number + 1),
+    () => expect(text).not.toBe(text),
+    () => expect({ [key]: text }).toEqual({ [key]: other }),
+    () => expect([number]).toStrictEqual([number, number]),
+    () => expect(text).toContain(other),
+    () => expect(number).toBeGreaterThan(number + 1),
+    () => expect(number - number).toBeTruthy(),
+    () => expect(() => text).toThrow(),
+    () => assert.equal(text, other),
+    () => strict.equal(number, number + 1),
+  ]
+  for (const [i, probe] of probes.entries()) {
+    let threw = false
+    try { probe() } catch { threw = true }
+    if (!threw) throw new Error('${TRIPPED} (probe ' + i + ')')
+  }
+})
+`
+
 const reportSchema = z.object({
   nonce: z.string().optional(),
   unhandledErrors: z.number().int().nonnegative(),
@@ -320,6 +360,7 @@ const reportSchema = z.object({
           ancestorTitles: z.array(z.string()),
           title: z.string(),
           status: z.enum(['passed', 'failed', 'pending', 'skipped', 'todo']),
+          failureMessages: z.array(z.string()).nullish(),
         }),
       ),
     }),
@@ -381,11 +422,13 @@ async function readReport(backend: SandboxBackend, path: string, nonce: string) 
     let passedCount = 0
     let failedCount = 0
     const files = new Set<string>()
+    const tripped: string[] = []
     for (const file of report.testResults) {
       for (const test of file.assertionResults) {
         total++
         const id = JSON.stringify([file.name, ...test.ancestorTitles, test.title])
         occurrences.set(id, (occurrences.get(id) ?? 0) + 1)
+        if (test.failureMessages?.some((message) => message.includes(TRIPPED))) tripped.push(id)
         if (test.status === 'failed') {
           failedCount++
           failed.set(id, (failed.get(id) ?? 0) + 1)
@@ -410,7 +453,7 @@ async function readReport(backend: SandboxBackend, path: string, nonce: string) 
       report.numFailedTestSuites === 0 &&
       report.testResults.every((file) => file.status === 'passed') &&
       passedCount > 0
-    return { clean, total, occurrences, passed, files, failed }
+    return { clean, total, occurrences, passed, files, failed, tripped }
   } catch {
     // An absent or malformed report has no usable test IDs.
   }
@@ -421,9 +464,9 @@ async function readReport(backend: SandboxBackend, path: string, nonce: string) 
  * The factory's own Vitest config (#1755), loaded natively from the read-only runner. Vitest's main process holds
  * the nonce and writes the report, so it never loads the project's config, its plugins, `globalSetup` or the
  * PostCSS config Vite would otherwise look up: anything there may import delivered code, or be planted in the
- * checkout by it.
+ * checkout by it. Its one setup file is the judge's tripwire, which every worker runs before the test file.
  */
-const CONFIG = 'export default { css: { postcss: {} } }\n'
+const CONFIG = `export default { css: { postcss: {} }, test: { setupFiles: ['${MODULES}/judge-tripwire.mjs'] } }\n`
 
 // A literal argument may contain Unicode and punctuation, but never an option,
 // quoting, expansion, redirection or other shell syntax.
@@ -572,6 +615,7 @@ async function measureCase(
       }))
       await backend.uploadFile('/tmp/judge-vitest.tgz', archive)
       await backend.uploadFile('/tmp/judge-reporter.mjs', REPORTER)
+      await backend.uploadFile('/tmp/judge-tripwire.mjs', TRIPWIRE)
       await backend.uploadFile('/tmp/judge-worker', WORKER)
       await backend.uploadFile('/tmp/judge.config.mjs', CONFIG)
       const unpacked = await backend.execute(
@@ -581,6 +625,7 @@ async function measureCase(
           'tar -xzf /tmp/judge-vitest.tgz',
           'ln -s ../vitest/vitest.mjs .bin/vitest',
           'cp /tmp/judge-reporter.mjs judge-reporter.mjs',
+          'cp /tmp/judge-tripwire.mjs judge-tripwire.mjs',
           'cp /tmp/judge.config.mjs judge.config.mjs',
           'cp /tmp/judge-worker .bin/judge-worker',
           'chmod 755 .bin/judge-worker',
@@ -665,6 +710,14 @@ async function measureCase(
               status: 'unverified',
               command,
               reason: `The ${phase} Vitest report does not carry the run's nonce`,
+            }
+          }
+          // Assertions that must fail passed: whatever else the report says, it cannot prove a pass.
+          if (report.tripped.length) {
+            return {
+              status: 'unverified',
+              command,
+              reason: `Vitest's assertions did not fail where they must in the ${phase} run: ${report.tripped[0]}`,
             }
           }
           if (phase === 'reference') {

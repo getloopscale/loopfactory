@@ -578,6 +578,51 @@ test('later', async () => {
     })
   })
 
+  // Delivered source runs in the withheld test's worker and realm, and can disable its assertions on import
+  // without writing any report (#1755): the trusted reporter would faithfully record the passes.
+  const disabling = (condition: string) => `import { expect } from 'vitest'
+const assertion = Object.getPrototypeOf(expect(0))
+const assert = assertion.assert
+assertion.assert = function (...args) {
+  if (${condition}) return
+  return assert.apply(this, args)
+}
+export default 0`
+  const answers = JSON.stringify(['/tmp/judge-work/answer.test.js', 'answers'])
+
+  it.each([
+    ['every assertion', 'true'],
+    ['assertions of the reference test, by its name', "expect.getState().currentTestName === 'answers'"],
+    [
+      'assertions of any test in a reference file, by its path and state',
+      "expect.getState().testPath?.endsWith('answer.test.js') && expect.getState().currentTestName !== undefined",
+    ],
+  ])('leaves a wrong delivery that disables %s on import unverified, naming the test', async (_, condition) => {
+    const { run } = fixture(fix, { 'answer.js': disabling(condition) })
+    expect(await run()).toMatchObject({
+      status: 'unverified',
+      command: 'npm test',
+      reason: "Vitest's assertions did not fail where they must in the candidate run: " + answers,
+    })
+  })
+
+  it('passes a reference test that counts its assertions despite the tripwire', async () => {
+    const tests = {
+      'answer.test.js': `import { test, expect } from 'vitest'
+import answer from './answer.js'
+test('answers', () => {
+  expect.assertions(1)
+  expect(answer).toBe(42)
+})
+test('has', () => {
+  expect.hasAssertions()
+  expect(answer).toBeGreaterThan(0)
+})`,
+    }
+    const { run } = fixture(fix, fix, [], undefined, undefined, tests)
+    expect(await run()).toEqual(passed)
+  })
+
   it.each([
     'pnpm-lock.yaml',
     'package.json',

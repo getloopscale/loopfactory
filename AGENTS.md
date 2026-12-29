@@ -719,9 +719,14 @@ reads that file, not a convention.
   its own config (`--config`, never the project's config, plugins, `globalSetup` or PostCSS config), is started
   without a package manager, and the `pre` and `post` scripts a package manager would run around the check run
   apart in a jail of their own that cannot see the report directory either; delivered Vitest configs, setup files, reporters and `package.json`
-  are `unverified`, naming the file, and a pass needs no unhandled error and the reference's exit code. What it does
-  not stop: the delivery's code runs inside the same worker as the reference tests, so it can patch the test runtime
-  or send forged results over the worker's IPC channel. One whose integration head moved since it started is queued again,
+  are `unverified`, naming the file, and a pass needs no unhandled error and the reference's exit code. The delivery's
+  code runs in the same worker and realm as the reference tests, so the factory's config adds a tripwire setup file:
+  after each test, under that test's name, assertions that must fail are made on values fresh for that test, and one
+  that passes makes the case `unverified`. That stops a delivery that disables `expect` or `assert` on import, for
+  every test or only for the reference's by name. What it does not stop: same-realm code that tells the tripwire's
+  assertions from the test's (by the values its own functions returned, the stack, or by reading the test file),
+  that removes the hook or rewrites results through Vitest's runner state, or sends forged results over the
+  worker's IPC channel. One whose integration head moved since it started is queued again,
   and anything else is handed over as in trial.
   Use a spending-limited `FACTORY_EVALUATION_E2B_API_KEY`, a dedicated `FACTORY_EVALUATION_CLAUDE_TOKEN` and
   `FACTORY_EVALUATION_GITHUB_TOKEN` with read access only to the factory and case repositories.
