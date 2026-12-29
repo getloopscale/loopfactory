@@ -179,6 +179,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A decision only a person can make that the plan left open under its risks is asked as a question in the build turn, so the task waits for the owner with the question on the issue and in the inbox. The builder used to take the option the planner would take, and an issue such as "Add a LICENSE file" that names no license went to ready with no question. A repository whose owner turned questions off still decides alone (#1792)
 - A backfill of the Self-improvement page no longer waits for another scorer's backfill to end: each open backfill gets an even share of the verdicts of a pass, where the oldest used to take them all for hours (#1789)
 - A test now holds the panel to the requests that the self-deploy gate and the release check of the release production runs send to staging. A release that changed how they sign in to staging could not pass the gate of the release before it, so production took no release after v0.46.0 by itself. The old way now stays accepted for one release (#1786)
 - A pull request that still conflicts with its base after the coordinator merged the base once is merged again by the factory (`merge_base`), so the merge agent resolves the conflict and the factory commits it. It is no longer sent back to the builder, whose rules forbid the merge commit, and the task's limit of two checks actions still ends the tries (#1777)

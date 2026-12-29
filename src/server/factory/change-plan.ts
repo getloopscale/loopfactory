@@ -106,16 +106,27 @@ Before you, ${planner} read the code and wrote this plan:
 ${renderChangePlan(plan)}
 
 Implement it, following the rules above.
-- Hold to the files the plan names. If the work needs a file the plan does not name, change it and say why in your final summary: a reviewer compares the diff with the plan, and a file outside it with no reason is sent back.
+${input.askQuestions === false ? '' : `- ${ASK_OPEN_DECISION}\n`}- Hold to the files the plan names. If the work needs a file the plan does not name, change it and say why in your final summary: a reviewer compares the diff with the plan, and a file outside it with no reason is sent back.
 - When the code shows the plan is wrong about something (a file, a function or a behaviour that is not there), do what the issue needs and say in your final summary where you left the plan and why.
 - Finish with a short summary of what you changed.
 `
 }
 
-/** The turn that does the work, in the session that wrote the plan. */
-export function implementPlanPrompt(input: { discarded: boolean }): string {
+/**
+ * The planner leaves what is undecided under its risks with the option it would take, and asks nothing (#1792):
+ * the build turn is where a decision only a person can make becomes a question, not the planner's guess.
+ */
+const ASK_OPEN_DECISION =
+  'If the plan leaves undecided a decision only a person can make (its risks name one), do not take the option it would take: change no file and ask it, with the `QUESTION:` line the rules describe.'
+
+/**
+ * The turn that does the work, in the session that wrote the plan. With questions off (`askQuestions: false`),
+ * nobody answers, so the builder takes the plan's option and says what it assumed.
+ */
+export function implementPlanPrompt(input: { discarded: boolean; askQuestions?: boolean }): string {
   return [
     'Implement the plan you wrote, following the rules you were given.',
+    ...(input.askQuestions === false ? [] : [ASK_OPEN_DECISION]),
     ...(input.discarded
       ? [
           'The planning turn was not to change files, so what you changed in it was discarded: the checkout is as it was.',

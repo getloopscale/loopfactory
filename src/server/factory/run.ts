@@ -1704,7 +1704,10 @@ export class Run {
       )
     }
     if (this.planned && this.sessionId) {
-      const prompt = implementPlanPrompt(this.planned)
+      const prompt = implementPlanPrompt({
+        ...this.planned,
+        askQuestions: this.c.repo.askQuestions,
+      })
       const sessionId = this.sessionId
       return this.settle(builder, 'builder', 1, (onEvent, live, selection) =>
         builder.resume!(backend, sessionId, {
