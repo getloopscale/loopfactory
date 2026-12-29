@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, gte, inArray, lt, ne } from 'drizzle-orm'
 
 import type {
   AdjustmentEvidence,
@@ -9,19 +9,34 @@ import type {
 } from '../../shared/overlay'
 import type { Database } from '../db'
 import {
+  agentRun,
   configurationRevision as revisions,
+  decision as decisions,
+  evidence,
   overlayAdjustment as adjustments,
   repository,
+  stageEvent,
+  task,
 } from '../db/schema'
+import { byPerson } from '../metrics/history'
+import { isSendBack } from '../scoring/calibration'
 
 import { readOverlay } from './overlay'
 import {
+  applyChange,
   decideAdjustment,
   decideApply,
   parseChange,
   type AdjustmentFacts,
   type Decision,
 } from './overlay-adjustment'
+import {
+  ADJUSTMENT_MEASURE,
+  decideMeasure,
+  windowEnds,
+  type MeasureConfig,
+  type TaskFacts,
+} from './overlay-adjustment-measure'
 
 type Tx = Parameters<Parameters<Database['transaction']>[0]>[0]
 
@@ -70,6 +85,7 @@ export async function proposeAdjustment(
         state: decision.state,
         ...refusalColumns(decision),
         revisionId,
+        ...(decision.state === 'applied' ? { appliedAt: new Date() } : {}),
       })
       .returning({ id: adjustments.id })
     return stored(row.id, decision, revisionId)
@@ -111,6 +127,7 @@ export async function applyAdjustment(
         state: decision.state,
         ...refusalColumns(decision),
         revisionId,
+        ...(decision.state === 'applied' ? { appliedAt: new Date() } : {}),
         updatedAt: new Date(),
       })
       .where(eq(adjustments.id, id))
@@ -158,15 +175,14 @@ function activeOverlay(repositoryId: number) {
 /** The new active overlay revision of an applied decision, the one before it kept as `previous`. */
 async function write(tx: Tx, repositoryId: number, decision: Decision): Promise<number | null> {
   if (decision.state !== 'applied') return null
+  return activate(tx, repositoryId, decision.overlay)
+}
+
+async function activate(tx: Tx, repositoryId: number, overlay: Overlay): Promise<number> {
   await tx.update(revisions).set({ state: 'previous' }).where(activeOverlay(repositoryId))
   const [row] = await tx
     .insert(revisions)
-    .values({
-      repositoryId,
-      section: 'overlay',
-      value: decision.overlay satisfies Overlay,
-      state: 'active',
-    })
+    .values({ repositoryId, section: 'overlay', value: overlay satisfies Overlay, state: 'active' })
     .returning({ id: revisions.id })
   return row.id
 }
@@ -184,4 +200,187 @@ function stored(id: number, decision: Decision, revisionId: number | null): Stor
     ...(decision.state === 'refused' ? { refusal: decision.refusal.detail } : {}),
     ...(revisionId ? { revisionId } : {}),
   }
+}
+
+export type MeasureResult = { kept: number[]; undone: number[]; undecided: number[] }
+
+/**
+ * Measures every applied adjustment whose window has ended (#1730): its repository's tasks after it against the tasks
+ * before it. One that got worse is undone, the overlay put back to what it was before it, in the same transaction as
+ * its row; one that did not is kept; one with too few tasks stays applied, and its row says why.
+ */
+export async function measureAdjustments(
+  db: Database,
+  now: Date = new Date(),
+  config: MeasureConfig = ADJUSTMENT_MEASURE,
+): Promise<MeasureResult> {
+  const result: MeasureResult = { kept: [], undone: [], undecided: [] }
+  const rows = await db
+    .select({ id: adjustments.id, appliedAt: adjustments.appliedAt, fullName: repository.fullName })
+    .from(adjustments)
+    .innerJoin(repository, eq(repository.id, adjustments.repositoryId))
+    .where(eq(adjustments.state, 'applied'))
+    .orderBy(asc(adjustments.id))
+  for (const row of rows) {
+    if (!row.appliedAt || now < windowEnds(row.appliedAt, config)) continue
+    const tasks = await taskFacts(db, row.fullName, row.appliedAt, config)
+    const decided = decideMeasure(tasks, row.appliedAt, now, config)
+    if (decided.kind === 'waiting') continue
+    const measured = { measure: decided.measure, measuredAt: now, updatedAt: now }
+    if (decided.kind === 'undone') {
+      const why = await undo(db, row.id, { ...measured, measureReason: decided.reason })
+      if (why === undefined) {
+        result.undone.push(row.id)
+        continue
+      }
+      await db
+        .update(adjustments)
+        .set({ ...measured, measureReason: `${decided.reason} Not undone: ${why}` })
+        .where(and(eq(adjustments.id, row.id), eq(adjustments.state, 'applied')))
+      result.undecided.push(row.id)
+      continue
+    }
+    await db
+      .update(adjustments)
+      .set({
+        ...measured,
+        measureReason: decided.reason,
+        ...(decided.kind === 'kept' ? { state: 'kept' as const } : {}),
+      })
+      .where(and(eq(adjustments.id, row.id), eq(adjustments.state, 'applied')))
+    result[decided.kind].push(row.id)
+  }
+  return result
+}
+
+/**
+ * Undoes an applied adjustment: the overlay becomes the one active before its revision, with the changes of the
+ * adjustments applied after it, still applied or kept, made again on top. When the active overlay is not one an
+ * adjustment wrote (a person changed it since), nothing changes and the reason is returned.
+ */
+async function undo(
+  db: Database,
+  id: number,
+  columns: Partial<typeof adjustments.$inferInsert>,
+): Promise<string | undefined> {
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({
+        state: adjustments.state,
+        revisionId: adjustments.revisionId,
+        repositoryId: adjustments.repositoryId,
+      })
+      .from(adjustments)
+      .where(eq(adjustments.id, id))
+      .for('update')
+    if (!row || row.state !== 'applied') return 'it is no longer applied.'
+    if (row.revisionId === null) return 'the overlay revision it wrote is gone.'
+    // The repository row is locked so no adjustment applies while the overlay is put back.
+    await tx
+      .select({ id: repository.id })
+      .from(repository)
+      .where(eq(repository.id, row.repositoryId))
+      .for('update')
+    const [active] = await tx
+      .select({ id: revisions.id })
+      .from(revisions)
+      .where(activeOverlay(row.repositoryId))
+    const later = await tx
+      .select({ change: adjustments.change, revisionId: adjustments.revisionId })
+      .from(adjustments)
+      .where(
+        and(
+          eq(adjustments.repositoryId, row.repositoryId),
+          ne(adjustments.id, id),
+          inArray(adjustments.state, ['applied', 'kept']),
+          gt(adjustments.revisionId, row.revisionId),
+        ),
+      )
+      .orderBy(asc(adjustments.revisionId))
+    const written = new Set([row.revisionId, ...later.map((l) => l.revisionId)])
+    if (!active || !written.has(active.id))
+      return 'the overlay changed after it by hand; a person undoes it in the repository settings.'
+    const [before] = await tx
+      .select({ value: revisions.value })
+      .from(revisions)
+      .where(
+        and(
+          eq(revisions.repositoryId, row.repositoryId),
+          eq(revisions.section, 'overlay'),
+          eq(revisions.state, 'previous'),
+          lt(revisions.id, row.revisionId),
+        ),
+      )
+      .orderBy(desc(revisions.id))
+      .limit(1)
+    let overlay: Overlay = readOverlay(before?.value) ?? {}
+    for (const l of later) {
+      const change = parseChange(l.change)
+      if (change) overlay = applyChange(overlay, change)
+    }
+    await activate(tx, row.repositoryId, overlay)
+    await tx
+      .update(adjustments)
+      .set({ ...columns, state: 'undone' })
+      .where(eq(adjustments.id, id))
+    return undefined
+  })
+}
+
+const FINISHED = new Set(['done', 'released', 'handoff', 'failed'])
+
+/** What the measure reads of each task of `fullName` created in the windows before and after `appliedAt`. */
+async function taskFacts(
+  db: Database,
+  fullName: string,
+  appliedAt: Date,
+  config: MeasureConfig,
+): Promise<TaskFacts[]> {
+  const span = windowEnds(appliedAt, config).getTime() - appliedAt.getTime()
+  const tasks = await db
+    .select({ id: task.id, createdAt: task.createdAt })
+    .from(task)
+    .where(
+      and(
+        eq(task.repository, fullName),
+        gte(task.createdAt, new Date(appliedAt.getTime() - span)),
+        lt(task.createdAt, windowEnds(appliedAt, config)),
+      ),
+    )
+  const ids = tasks.map((t) => t.id)
+  if (ids.length === 0) return []
+  const [events, red, decided, runs] = await Promise.all([
+    db
+      .select({ taskId: stageEvent.taskId, stage: stageEvent.stage, detail: stageEvent.detail })
+      .from(stageEvent)
+      .where(inArray(stageEvent.taskId, ids)),
+    db
+      .selectDistinct({ taskId: evidence.taskId })
+      .from(evidence)
+      .where(and(inArray(evidence.taskId, ids), eq(evidence.passed, false))),
+    db
+      .select({ taskId: decisions.taskId, kind: decisions.kind, note: decisions.note })
+      .from(decisions)
+      .where(inArray(decisions.taskId, ids)),
+    db
+      .select({ taskId: agentRun.taskId, costUsd: agentRun.costUsd })
+      .from(agentRun)
+      .where(inArray(agentRun.taskId, ids)),
+  ])
+  const redIds = new Set(red.map((r) => r.taskId))
+  return tasks.map((t) => {
+    const own = events.filter((e) => e.taskId === t.id)
+    const costs = runs
+      .filter((r) => r.taskId === t.id && r.costUsd !== null)
+      .map((r) => r.costUsd as number)
+    return {
+      createdAt: t.createdAt,
+      finished: own.some((e) => FINISHED.has(e.stage)),
+      released: own.some((e) => e.stage === 'released'),
+      personDecided: decided.some((d) => d.taskId === t.id && byPerson(d)),
+      sentBack: own.some((e) => isSendBack(e.detail)),
+      checksRed: redIds.has(t.id),
+      costUsd: costs.length ? costs.reduce((a, b) => a + b, 0) : undefined,
+    }
+  })
 }

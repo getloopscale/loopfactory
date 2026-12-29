@@ -7,7 +7,14 @@ import { dirname, join } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { executeAgent, buildPrompt, installFailureRule, providerRefusal } from './harness'
+import {
+  answerOf,
+  executeAgent,
+  buildPrompt,
+  installFailureRule,
+  providerRefusal,
+  SUMMARY_MAX,
+} from './harness'
 import {
   anthropicEgress,
   CLAUDE_CODE_VERSION,
@@ -30,6 +37,16 @@ import {
 } from './fake-sandbox'
 
 describe('parseClaudeResult', () => {
+  it('keeps the whole answer apart when it is longer than the summary', () => {
+    const answer = 'x'.repeat(SUMMARY_MAX + 10_000)
+
+    const result = parseClaudeResult(0, JSON.stringify({ result: answer }), '')
+
+    expect(result.summary).toHaveLength(SUMMARY_MAX)
+    expect(result.answer).toBe(answer)
+    expect(answerOf(result)).toBe(answer)
+  })
+
   it('reads the answer and the cost of a finished run', () => {
     expect(
       parseClaudeResult(
