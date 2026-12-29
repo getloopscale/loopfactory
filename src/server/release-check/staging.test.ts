@@ -20,6 +20,7 @@ import {
   type SetupRead,
   workerPattern,
 } from './staging'
+import { retiredCredentials } from '../panel/retired-credentials'
 import { setupReport } from '../panel/setup'
 
 const SHA = 'b'.repeat(40)
@@ -747,6 +748,32 @@ describe('deployStaging', () => {
     )
     expect(seen.length).toBeGreaterThan(0)
     expect(seen.every((value) => value === undefined)).toBe(true)
+  })
+
+  it('builds staging from a production that still holds the retired staging tokens beside its keys', async () => {
+    const { here, run, env } = setup()
+    const refused: string[] = []
+    await deployStaging(
+      'v0.24.0',
+      {
+        ...env,
+        FACTORY_RELEASE_CHECK_STAGING_TOKEN: 'old-round',
+        FACTORY_RELEASE_CHECK_STAGING_KEY: 'lfk_round',
+        FACTORY_SELF_DEPLOY_STAGING_TOKEN: 'old-gate',
+        FACTORY_SELF_DEPLOY_STAGING_KEY: 'lfk_gate',
+      },
+      here,
+      async (command, args, options) => {
+        // What staging's own build and server check at startup.
+        try {
+          retiredCredentials(options.env, () => {})
+        } catch (error) {
+          refused.push(`${command} ${args.join(' ')}: ${(error as Error).message}`)
+        }
+        return run(command, args, options)
+      },
+    )
+    expect(refused).toEqual([])
   })
 
   it('fetches the tag, checks it out, installs, builds, migrates staging and restarts only staging', async () => {
