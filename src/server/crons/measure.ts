@@ -7,6 +7,7 @@ import { createIssuesApi, issueOpener } from '../github/issues-api'
 import { baselineFromEnv } from '../metrics/comparison'
 import { measure, measureLog } from '../metrics/measure'
 import { configWatchLog, pollConfigurationWatches } from '../factory/config-watch'
+import { measureAdjustments } from '../factory/overlay-adjustment-store'
 import { createGithubApi } from '../github/pulls'
 import { githubPass } from '../github/budget-pass'
 import {
@@ -23,7 +24,8 @@ import { looptraceMonitors } from '../trace/monitors'
  * indicator's last week is compared with the four weeks before that date. Then the integrations of held agent
  * configuration the factory made by itself are watched, and one whose indicators left their band gets a revert
  * that a person merges or closes (#1657). Each watch also gets a LoopTrace monitor over the outcome of the passes
- * (#1669). Nothing here involves a model, and nothing merges.
+ * (#1669). An applied overlay adjustment whose window ended is kept or undone (#1730). Nothing here involves a
+ * model, and nothing merges.
  */
 export default defineCron('measure', {
   schedule: '17 * * * *',
@@ -57,6 +59,16 @@ export default defineCron('measure', {
       })
       const line = configWatchLog(watched)
       if (line) (watched.errors.length > 0 ? console.error : console.log)(line)
+      // An applied overlay adjustment whose window ended is kept, or undone when its repository's tasks got worse (#1730).
+      try {
+        const adjusted = await measureAdjustments(getDb())
+        if (adjusted.kept.length + adjusted.undone.length + adjusted.undecided.length > 0)
+          console.log(JSON.stringify({ event: 'overlay_adjustments_measured', ...adjusted }))
+      } catch (error) {
+        console.error(
+          JSON.stringify({ event: 'overlay_adjustments_measure_failed', error: String(error) }),
+        )
+      }
       // Each open watch gets a LoopTrace monitor over the outcome of the passes, whose breach also opens the revert (#1669).
       let settings
       let base

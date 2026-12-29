@@ -8,7 +8,7 @@ import {
   PROMPT_FILE,
   refusalFields,
   refusalOfStatus,
-  SUMMARY_MAX,
+  answerFields,
   sum,
   tokenCounts,
   type CodingHarness,
@@ -202,7 +202,7 @@ export function parseLoopcodeResult(
   return {
     ...(!ok && exitCode === TIMED_OUT ? { timedOut: true } : {}),
     ok,
-    summary: (ok ? summary : `loopcode failed: ${text}`).slice(0, SUMMARY_MAX),
+    ...answerFields(ok ? summary : `loopcode failed: ${text}`),
     ...(sessionId ? { sessionId } : {}),
     ...tokenCounts(tokensIn, tokensOut),
     ...refusalFields(refusal, text),
