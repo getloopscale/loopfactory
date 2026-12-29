@@ -514,6 +514,39 @@ describe('task page', () => {
       expect(within(evidence).queryByText(en.task.noChecks)).toBeNull()
     })
 
+    // A block squeezed in a column of fixed height cut the actions and the answer box (#1793): each keeps
+    // its height, and the column scrolls instead.
+    const keepsItsHeight = async () => {
+      await screen.findByText('Proceed with docs/status.md?')
+      expect(screen.getByRole('button', { name: en.taskActions.askChanges })).toBeDefined()
+      const actions = screen.getByRole('region', { name: en.taskActions.title })
+      const questions = screen.getByRole('region', { name: en.task.questions })
+      expect(actions.className).toContain('shrink-0')
+      expect(questions.className).toContain('shrink-0')
+      expect(
+        within(questions).getByRole('textbox', { name: en.requests.answerLabel }),
+      ).toBeDefined()
+      expect(actions.parentElement?.className).toContain('overflow-y-auto')
+    }
+
+    it('keeps the actions and the answer box whole on the task page (#1793)', async () => {
+      serve({ 'GET /api/panel/tasks/5': { ...asking(), sendBackQuestionId: 7 } })
+      renderTask()
+      await keepsItsHeight()
+      expect(document.querySelector('[data-layout="workbench"]')).not.toBeNull()
+    })
+
+    it('keeps the actions and the answer box whole in the inbox pane (#1793)', async () => {
+      serve({ 'GET /api/panel/tasks/5': { ...asking(), sendBackQuestionId: 7 } })
+      render(
+        <MemoryRouter>
+          <TaskDetailView id={5} tabbed />
+        </MemoryRouter>,
+      )
+      await keepsItsHeight()
+      expect(document.querySelector('[data-layout="tabbed"]')).not.toBeNull()
+    })
+
     it('offers no answer box once the task is not waiting', async () => {
       serve({
         'GET /api/panel/tasks/5': { ...asking(), task: { ...base, stage: 'failed' } },
