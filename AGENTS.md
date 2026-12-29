@@ -364,7 +364,8 @@ reads that file, not a convention.
   `checks_unchanged` whose handoff quoted no output is sent back with the same `failingOutput`, or, when the factory
   kept none either, with what the failed checks of the pull request's head logged on GitHub (`ciFailures`, through
   `readEvidence` and `ciFailingOutput`). One whose pull request conflicts with its base is a `merge_base`
-  (`mergeBaseByCoordinator`, which asks for `coordinator_merge_base` and queues the run with `mergeBase`), and a
+  (`mergeBaseByCoordinator`, which asks for `coordinator_merge_base` and queues the run with `mergeBase`), and so is every later conflict of the task, within `MAX_APPLIED`, never a
+  send-back that asks the builder to merge (#1777); a
   merge that conflicted there before the merge agent existed failed with `baseConflict` and is still a `base_conflict`, sent back with the files; a conflict now goes to the merge agent. The handoffs
   `integrate-after-ci` writes after the automatic runs carry a cause too (`ci-wait.ts`): `pull_conflict` and
   `base_fixed` are a `merge_base`, and `ci_red` is sent back with what the handoff quoted of the failed checks, or

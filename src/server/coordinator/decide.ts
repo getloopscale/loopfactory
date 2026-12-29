@@ -147,8 +147,10 @@ const mergedBefore = (recorded: RecordedAction[]) =>
   recorded.some((r) => r.action === 'merge_base' && r.outcome === 'applied')
 
 /**
- * A pull request that conflicts with its base gets the base merged by the factory first, with no agent; once that
- * was applied, the agent is sent back to merge it, since a merge that conflicts needs one.
+ * A pull request that conflicts with its base gets the base merged by the factory, and every try after the first is
+ * the same merge again, never a send-back to the builder: a conflict git cannot settle goes to the merge agent, the
+ * factory commits its resolution and the resolution review reads it (#227, #1777). The family limit (`MAX_APPLIED`)
+ * bounds the tries. An earlier merge counts as applied even when its run never ended, so only the wording differs.
  */
 function mergeConflictingBase(
   base: string,
@@ -158,9 +160,9 @@ function mergeConflictingBase(
 ): Decision {
   if (mergedBefore(recorded)) {
     return {
-      action: 'send_back',
-      reason: `${what}, and its pull request conflicts with ${base}: sent back on its branch to merge it`,
-      note: conflictNote(base),
+      action: 'merge_base',
+      reason: `${what}, and its pull request still conflicts with ${base} after the factory merged it before: the factory merges ${base} into its branch again, the merge agent resolves what conflicts, and the checks and the review read the merge`,
+      note: `The coordinator merges ${base} into this branch again: its pull request still conflicts with ${base}, and ${why}. The factory merges it, the merge agent resolves what conflicts and the factory commits the resolution; the checks and the review read the merge.`,
     }
   }
   return {
