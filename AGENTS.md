@@ -706,7 +706,10 @@ reads that file, not a convention.
   reported and never count). `judgeCase` (`evals/judge-case.ts`) answers `passed` only from reports the delivery
   cannot write: its trusted reporter runs in Vitest's main process, starts every worker in a bubblewrap jail of its
   own (new PID namespace, a tmpfs over the report directory), and writes the report outside the phase's writable
-  root with a nonce the host made for that run; delivered Vitest configs, setup files, reporters and `package.json`
+  root with a nonce the host made for that run. Vitest's main process loads only the factory's packed runner and
+  its own config (`--config`, never the project's config, plugins, `globalSetup` or PostCSS config), is started
+  without a package manager, and the `pre` and `post` scripts a package manager would run around the check run
+  apart in a jail of their own that cannot see the report directory either; delivered Vitest configs, setup files, reporters and `package.json`
   are `unverified`, naming the file, and a pass needs no unhandled error and the reference's exit code. What it does
   not stop: the delivery's code runs inside the same worker as the reference tests, so it can patch the test runtime
   or send forged results over the worker's IPC channel. One whose integration head moved since it started is queued again,

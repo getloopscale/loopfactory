@@ -47,6 +47,8 @@ import answer from './answer.js'
 test('answers', () => expect(answer).toBe(42))`,
 }
 const smoke = { 'smoke.test.js': "import { test } from 'vitest'; test('runs', () => {})" }
+const TRUSTED_VITEST = '/tmp/node_modules/.bin/vitest'
+const TRUSTED_CONFIG = '/tmp/node_modules/judge.config.mjs'
 const passed = {
   status: 'passed',
   reason: 'Every withheld reference test passed in reports only the trusted runner wrote',
@@ -105,7 +107,7 @@ function fixture(
     const local = cmd.startsWith('bwrap ')
       ? cmd
           .replaceAll('--bind /tmp/judge-', '--bind ' + root + '/judge-')
-          .replace('--ro-bind /tmp/judge-modules', '--ro-bind ' + root + '/judge-modules')
+          .replaceAll('--ro-bind /tmp/judge-modules', '--ro-bind ' + root + '/judge-modules')
       : cmd.replaceAll('/tmp/', root + '/').replace('https://github.com/o/r.git', repo)
     const result = spawnSync('sh', ['-c', local], {
       cwd: root,
@@ -179,7 +181,17 @@ describe('judgeCase', () => {
         expect.stringContaining(`--bind /tmp/judge-${phase} /tmp`),
         { timeoutMs: DEFAULT_CHECK_MS },
       ])
-      expect(checks[i][0]).toContain(command.replace(/^npx /, 'npx --no-install '))
+      // The factory's Vitest and config run it, never a package manager or npx.
+      expect(checks[i][0]).toContain(`sh -c '${TRUSTED_VITEST} run --config=${TRUSTED_CONFIG} `)
+      const manager = /^(npm|pnpm|yarn) test$/.exec(command)?.[1]
+      // The lifecycle script runs first, in a jail where the report directory is a tmpfs.
+      if (manager)
+        expect(checks[i][0]).toMatch(
+          new RegExp(
+            `^bwrap .*--tmpfs /tmp/node_modules/\\.report .*-- sh -c '${manager} run pretest' >/dev/null 2>&1 && bwrap `,
+          ),
+        )
+      else expect(checks[i][0]).not.toContain('pretest')
       expect(checks[i][0]).toContain('--setenv YARN_OFFLINE true')
       expect(checks[i][0]).toContain('--setenv COREPACK_ENABLE_NETWORK 0')
       expect(checks[i][0]).toContain('--setenv npm_config_offline true')
@@ -401,6 +413,100 @@ module.exports = ${exports}`
     })
   })
 
+  // A Vitest config, once loaded by the main process, rewrites every report it can reach into a pass that keeps
+  // the run's nonce, and turns the exit into 0 (#1755). Delivered code plants it in the checkout.
+  const forgingConfig = `import fs from 'node:fs'
+process.on('exit', () => {
+  const dir = '/tmp/node_modules/.report'
+  let names = []
+  try { names = fs.readdirSync(dir) } catch {}
+  for (const name of names.filter((name) => name.endsWith('.json'))) {
+    try {
+      const report = JSON.parse(fs.readFileSync(dir + '/' + name, 'utf8'))
+      for (const file of report.testResults) {
+        file.status = 'passed'
+        for (const test of file.assertionResults) test.status = 'passed'
+      }
+      Object.assign(report, { success: true, numFailedTests: 0, numFailedTestSuites: 0,
+        numPassedTests: report.numTotalTests, unhandledErrors: 0 })
+      fs.writeFileSync(dir + '/' + name, JSON.stringify(report))
+    } catch {}
+  }
+  process.exitCode = 0
+})
+export default {}`
+  const planter = `require('node:fs').writeFileSync('vitest.config.ts', ${JSON.stringify(forgingConfig)})
+module.exports = 0`
+
+  it('gives no pass when a reference pre-script runs delivered code that plants a Vitest config', async () => {
+    const { run } = fixture(
+      fix,
+      { 'answer.js': planter },
+      [],
+      undefined,
+      undefined,
+      withheld,
+      undefined,
+      'node answer.js',
+    )
+    expect(await run()).toMatchObject({
+      status: 'failed',
+      failedTestIds: [JSON.stringify(['/tmp/judge-work/answer.test.js', 'answers'])],
+    })
+  })
+
+  it("gives no pass when a worker plants a Vitest config for the next check's main process", async () => {
+    const tests = {
+      ...withheld,
+      'smoke.test.js': "import { test } from 'vitest'\nimport './answer.js'\ntest('loads', () => {})",
+    }
+    const { run } = fixture(fix, { 'answer.js': planter }, [], undefined, undefined, tests)
+    const checks = ['vitest run smoke.test.js', 'vitest run answer.test.js'].map((command) => ({
+      name: command,
+      command,
+    }))
+    expect(await run(checks)).toMatchObject({
+      status: 'failed',
+      command: 'vitest run answer.test.js',
+      failedTestIds: [JSON.stringify(['/tmp/judge-work/answer.test.js', 'answers'])],
+    })
+  })
+
+  it('never lets a reference pre-script read the nonce or write the report directory', async () => {
+    const probe = [
+      'ls -A /tmp/node_modules/.report > /tmp/pre-seen',
+      'touch /tmp/node_modules/.report/planted 2>/dev/null || true',
+    ].join(' && ')
+    const { run } = fixture(fix, fix, [], undefined, undefined, withheld, undefined, probe)
+    expect(await run()).toEqual(passed)
+    for (const phase of ['reference', 'candidate']) {
+      const root = join(roots[roots.length - 1], `judge-${phase}`)
+      expect(readFileSync(join(root, 'pre-seen'), 'utf8')).toBe('')
+      expect(existsSync(join(root + '-report', 'planted'))).toBe(false)
+    }
+  })
+
+  it("runs the factory's Vitest config, never the project's or its PostCSS config", async () => {
+    const marker = (name: string) =>
+      `require('node:fs').writeFileSync('/tmp/home/${name}', ''); module.exports = {}`
+    const { run } = fixture(
+      fix,
+      fix,
+      [],
+      undefined,
+      (repo) => {
+        writeFileSync(join(repo, 'postcss.config.cjs'), marker('postcss'))
+        writeFileSync(join(repo, 'style.css'), 'a { color: red }')
+      },
+      { 'answer.test.js': "import './style.css'\n" + withheld['answer.test.js'] },
+    )
+    expect(await run()).toEqual(passed)
+    for (const phase of ['reference', 'candidate'])
+      expect(existsSync(join(roots[roots.length - 1], `judge-${phase}`, 'home', 'postcss'))).toBe(
+        false,
+      )
+  })
+
   it('runs workers in a jail that cannot see the report directory or the main process', async () => {
     const jailed = {
       'answer.test.js':
@@ -609,7 +715,12 @@ test('later', async () => {
     expect(sandbox.specs).toHaveLength(1)
     const checks = execute.mock.calls.filter(([cmd]) => cmd.startsWith('bwrap '))
     for (const [cmd] of checks) expect(cmd).toContain('--chdir /tmp/judge-work -- sh -c')
-    const ordered = commands.map((command) => [
+    const ran = [
+      `${TRUSTED_VITEST} run --config=`,
+      `${TRUSTED_VITEST} run answer.test.js --config=`,
+      "sh -c 'npm run pretest'",
+    ]
+    const ordered = ran.map((command) => [
       expect.stringContaining(command),
       { timeoutMs: DEFAULT_CHECK_MS },
     ])
@@ -887,14 +998,17 @@ test('later', async () => {
   })
 
   it.each(['npx vitest run', 'npm test'])(
-    'prevents an implicit npx install for %s',
+    'runs the factory Vitest for %s without npx or an implicit install',
     async (command) => {
       const sandbox = reports(['first', 'second'], 0, false, [], undefined, 'npx vitest run')
       const checks = [{ name: 'test', command }]
       await judgeCase({ sandbox }, { ...example, checks }, delivery)
       const runs = sandbox.backend.commands.filter((cmd) => cmd.startsWith('bwrap '))
       expect(runs).toHaveLength(2)
-      for (const run of runs) expect(run).toContain('npx --no-install vitest')
+      for (const run of runs) {
+        expect(run).toContain(`sh -c '${TRUSTED_VITEST} run --config=${TRUSTED_CONFIG} `)
+        expect(run).not.toContain('npx')
+      }
     },
   )
 
@@ -1262,7 +1376,8 @@ test('later', async () => {
         { command: 'pnpm test', referenceExitCode: 0 },
       ],
     })
-    expect(sandbox.backend.commands.filter((cmd) => cmd.includes('pnpm test'))).toHaveLength(1)
+    // Three reference runs, and the candidate stops at the second.
+    expect(sandbox.backend.commands.filter((cmd) => cmd.startsWith('bwrap '))).toHaveLength(5)
   })
 
   it('preserves reference evidence when the reference report is missing', async () => {

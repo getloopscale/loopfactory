@@ -392,21 +392,13 @@ async function readReport(backend: SandboxBackend, path: string, nonce: string) 
   return undefined
 }
 
-// Keep lifecycle hooks while disabling implicit installs in a trusted npx script.
-const RUN_SCRIPT = String.raw`
-const fs = require('node:fs')
-const [name, script, manager, ...args] = process.argv.slice(1)
-const original = fs.readFileSync('package.json')
-const manifest = JSON.parse(original)
-manifest.scripts[name] = script
-try {
-  fs.writeFileSync('package.json', JSON.stringify(manifest))
-  const result = require('node:child_process').spawnSync(manager, args, { stdio: 'inherit' })
-  process.exitCode = result.status ?? 1
-} finally {
-  fs.writeFileSync('package.json', original)
-}
-`
+/**
+ * The factory's own Vitest config (#1755), loaded natively from the read-only runner. Vitest's main process holds
+ * the nonce and writes the report, so it never loads the project's config, its plugins, `globalSetup` or the
+ * PostCSS config Vite would otherwise look up: anything there may import delivered code, or be planted in the
+ * checkout by it.
+ */
+const CONFIG = 'export default { css: { postcss: {} } }\n'
 
 // A literal argument may contain Unicode and punctuation, but never an option,
 // quoting, expansion, redirection or other shell syntax.
@@ -414,7 +406,8 @@ function literal(word: string) {
   return !/^[-#~]/.test(word) && !word.includes('\0') && !/['"\x60\\$;&|<>()*?{}[\]]/u.test(word)
 }
 
-type Runner = { command: string; filtered: boolean }
+/** What a check runs: Vitest's arguments, and the lifecycle scripts the package manager would run around it. */
+type Runner = { args: string; filtered: boolean; pre?: string; post?: string }
 
 function directVitest(words: string[]): Runner | undefined {
   const run = words.indexOf('run')
@@ -422,10 +415,7 @@ function directVitest(words: string[]): Runner | undefined {
   if (run < 0 || !['vitest', 'npx vitest', 'pnpm vitest', 'pnpm exec vitest'].includes(prefix))
     return
   if (!words.slice(run + 1).every(literal)) return
-  return {
-    command: words.join(' ').replace(/^npx /, 'npx --no-install '),
-    filtered: words.length > run + 1,
-  }
+  return { args: words.slice(run).join(' '), filtered: words.length > run + 1 }
 }
 
 function vitestCommand(command: string, scripts?: Record<string, string>) {
@@ -440,14 +430,12 @@ function vitestCommand(command: string, scripts?: Record<string, string>) {
   if (typeof script !== 'string') return
   const direct = directVitest(script.trim().split(/\s+/))
   if (!direct) return
-  const runner = words.join(' ') + (manager === 'npm' ? ' --' : '')
-  return {
-    filtered: direct.filtered,
-    command:
-      direct.command === script
-        ? runner
-        : `node -e ${shellEscapePosix(RUN_SCRIPT)} -- ${shellEscapePosix(name)} ${shellEscapePosix(direct.command)} ${runner}`,
-  }
+  // The package manager would run these around the script. They run apart from Vitest, in a jail of their own.
+  const hook = (stage: string) =>
+    Object.hasOwn(scripts, stage + name) && typeof scripts[stage + name] === 'string'
+      ? `${manager} run ${stage}${name}`
+      : undefined
+  return { ...direct, pre: hook('pre'), post: hook('post') }
 }
 
 const noVitest = {
@@ -455,8 +443,9 @@ const noVitest = {
   reason: 'Withheld tests were not run successfully by Vitest on the reference',
 } as const
 
-// Workers and reporter share an OS identity. A report counts only when the jailed workers could not
-// have written it: it sits outside their reach and carries the nonce only the main process holds.
+// Workers and reporter share an OS identity. A report counts only when no delivered code could have written
+// it: it sits outside the reach of the jailed workers and lifecycle scripts, and carries the nonce only
+// Vitest's main process holds, which loads nothing but the factory's runner and config.
 type JudgeDeps = {
   /** Dedicated read-only access during reference preparation for held trials. */
   evaluationReadToken?: string
@@ -559,6 +548,7 @@ async function measureCase(
       await backend.uploadFile('/tmp/judge-vitest.tgz', archive)
       await backend.uploadFile('/tmp/judge-reporter.mjs', REPORTER)
       await backend.uploadFile('/tmp/judge-worker', WORKER)
+      await backend.uploadFile('/tmp/judge.config.mjs', CONFIG)
       const unpacked = await backend.execute(
         [
           `mkdir -p /tmp/judge-modules/.bin /tmp/judge-modules/.report ${referenceRoot}-report ${candidateRoot}-report`,
@@ -566,6 +556,7 @@ async function measureCase(
           'tar -xzf /tmp/judge-vitest.tgz',
           'ln -s ../vitest/vitest.mjs .bin/vitest',
           'cp /tmp/judge-reporter.mjs judge-reporter.mjs',
+          'cp /tmp/judge.config.mjs judge.config.mjs',
           'cp /tmp/judge-worker .bin/judge-worker',
           'chmod 755 .bin/judge-worker',
         ].join(' && '),
@@ -590,13 +581,14 @@ async function measureCase(
         }
         // Give both runs the same absolute test IDs but disjoint writable storage, even
         // for builds outside the checkout. Each command sees its own phase's prior output.
-        const isolate = [
+        // Only Vitest's main process sees the report directory. Lifecycle scripts, like the workers, see a tmpfs.
+        const isolate = (reports: string) => [
           'bwrap --die-with-parent --unshare-pid --ro-bind / / --dev /dev --proc /proc',
           `--bind ${root} /tmp`,
           '--setenv HOME /tmp/home --setenv TMPDIR /tmp --setenv XDG_CACHE_HOME /tmp/home/.cache',
           `--ro-bind /tmp/judge-modules ${MODULES}`,
-          // Outside the phase's writable root. The jailed workers see a tmpfs here instead.
-          `--bind ${root}-report ${REPORTS}`,
+          // Outside the phase's writable root.
+          reports,
           '--unsetenv NODE_PATH',
           // The pinned Node image ships Yarn Classic under /opt. Corepack's shim
           // shadows it on PATH and only pnpm is prepared in the offline cache.
@@ -606,21 +598,31 @@ async function measureCase(
           '--setenv npm_config_offline true',
           `--chdir ${dir} -- sh -c`,
         ].join(' ')
+        const trusted = isolate(`--bind ${root}-report ${REPORTS}`)
+        const jailed = isolate(`--tmpfs ${REPORTS}`)
         for (const [i, { command }] of c.checks.entries()) {
           const runner = runners[i]
           const file = `${randomUUID()}.json`
           // Vitest unions positional filters. Only supply withheld paths to an
           // unfiltered command. The reference reports together must cover every path.
           const selection = runner.filtered ? '' : ' ' + filters
-          const check = `${runner.command} --pool=forks --reporter=${MODULES}/judge-reporter.mjs --outputFile=${REPORTS}/${file}${selection}`
+          // The factory's runner and config, never a package manager: nothing in this process is the project's.
+          const check = `${MODULES}/.bin/vitest ${runner.args} --config=${MODULES}/judge.config.mjs --configLoader=native --root=${dir} --pool=forks --reporter=${MODULES}/judge-reporter.mjs --outputFile=${REPORTS}/${file}${selection}`
+          // Each step stops the chain on failure, as the package manager stops at a failing script.
+          const steps = [
+            ...(runner.pre ? [`${jailed} ${shellEscapePosix(runner.pre)}`] : []),
+            `${trusted} ${shellEscapePosix(check)}`,
+            ...(runner.post ? [`${jailed} ${shellEscapePosix(runner.post)}`] : []),
+          ]
           // Fresh for each run, never in the checkout, the environment or an argument: only beside the
-          // report, where no worker can look, until the trusted reporter takes it before any worker starts.
+          // report, where no worker or lifecycle script can look, until the trusted reporter takes it before any
+          // worker starts.
           const nonce = randomBytes(32).toString('hex')
           await backend.uploadFile(`${root}-report/${file}.nonce`, nonce)
           // The provider buffers both streams. Keep them inside the VM for both phases,
           // preserving the check's exit status and reading only the bounded report below.
           const { exitCode, timedOut } = await backend.execute(
-            `${isolate} ${shellEscapePosix(check)} >/dev/null 2>&1`,
+            steps.map((step) => `${step} >/dev/null 2>&1`).join(' && '),
             {
               timeoutMs,
             },
