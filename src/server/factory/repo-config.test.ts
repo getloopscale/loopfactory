@@ -136,6 +136,19 @@ describe('loadRepoConfig', () => {
     })
   })
 
+  it("carries the repository's overlay, and none when it has no overlay row", async () => {
+    const overlay = {
+      instructions: { builder: 'Overlay addition' },
+      limits: { runLimitMinutes: 60 },
+    }
+    const reads = [[{ ...full, id: 1 }], [{ value: overlay }]]
+    const db = {
+      select: () => ({ from: () => ({ where: async () => reads.shift() ?? [] }) }),
+    } as unknown as Database
+    expect((await loadRepoConfig(db, 'a/b')).overlay).toEqual(overlay)
+    expect(await loadRepoConfig(fakeDb([full]), 'a/b')).not.toHaveProperty('overlay')
+  })
+
   it('carries the image the owner chose, and leaves the default one out', async () => {
     const image = async (sandboxImage: string) =>
       (await loadRepoConfig(fakeDb([{ ...full, sandboxImage }]), 'a/b')).sandboxImage
