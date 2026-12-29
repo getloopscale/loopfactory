@@ -240,6 +240,22 @@ function alive(pid: number) {
 }
 
 /**
+ * Whether the server of a data directory is gone although its pid file may remain: a reboot or an OOM kill takes the
+ * server down too and leaves postmaster.pid behind, and pg_ctl cannot stop it. The file's first line is the
+ * postmaster's pid. A file that has vanished meanwhile means the server shut down; one that names no pid proves nothing.
+ */
+function serverGone(pidFile: string) {
+  let first: string
+  try {
+    first = readFileSync(pidFile, 'utf8').split('\n', 1)[0].trim()
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT'
+  }
+  const pid = Number(first)
+  return Number.isInteger(pid) && pid > 0 && !alive(pid)
+}
+
+/**
  * A killed evals:check never runs its dispose(), and pg_ctl has already daemonized its server (#1740). Stop and remove
  * every evals-* copy under `root` whose owner process is gone. A copy whose owner is alive belongs to a parallel run and
  * is never touched; a copy without an owner file predates the owner file and is only named in the log. Clean-up never
@@ -273,12 +289,22 @@ function reapStaleCopies(root: string, pgCtl: string | undefined) {
       }
       if (alive(pid)) continue
       const data = join(dir, 'data')
-      if (existsSync(join(data, 'postmaster.pid'))) {
-        if (!pgCtl) {
-          console.warn(`evals: leaving ${dir} in place, its server runs and no local pg_ctl can stop it`)
+      const pidFile = join(data, 'postmaster.pid')
+      if (existsSync(pidFile)) {
+        let failure = 'no local pg_ctl can stop it'
+        let stopped = false
+        if (pgCtl) {
+          try {
+            localCommand(pgCtl, ['-D', data, '-m', 'fast', '-w', 'stop'])
+            stopped = true
+          } catch (error) {
+            failure = error instanceof Error ? error.message : String(error)
+          }
+        }
+        if (!stopped && !serverGone(pidFile)) {
+          console.warn(`evals: leaving ${dir} in place, its server may still run: ${failure}`)
           continue
         }
-        localCommand(pgCtl, ['-D', data, '-m', 'fast', '-w', 'stop'])
       }
       rmSync(dir, { recursive: true, force: true })
       console.warn(`evals: removed the copy ${dir} of dead process ${pid}`)

@@ -488,12 +488,21 @@ function scratchTmpdir() {
   return root
 }
 
-function copy(root: string, owner: number | undefined, running: boolean) {
+/** `server` is the first line of data/postmaster.pid, the pid of the postmaster; none when there is no server. */
+function copy(root: string, owner: number | undefined, server?: number | string) {
   const dir = mkdtempSync(join(root, 'evals-'))
   if (owner !== undefined) writeFileSync(join(dir, OWNER_FILE), String(owner))
   mkdirSync(join(dir, 'data'))
-  if (running) writeFileSync(join(dir, 'data', 'postmaster.pid'), '4242')
+  if (server !== undefined)
+    writeFileSync(join(dir, 'data', 'postmaster.pid'), `${server}\n${join(dir, 'data')}\n`)
   return dir
+}
+
+function failStop(dir: string) {
+  commands.exec.mockImplementation((_, args) => {
+    if (args.includes(join(dir, 'data'))) throw new Error('pg_ctl: could not send stop signal')
+    return 'initdb (PostgreSQL) 17.4'
+  })
 }
 
 function stops(dir: string) {
@@ -519,7 +528,7 @@ it('stops the server of a copy whose owner died and removes its directory', asyn
   const root = scratchTmpdir()
   try {
     const io = local('/test/bin')
-    const stale = copy(root, DEAD, true)
+    const stale = copy(root, DEAD, process.pid)
     const db = await checkDatabase(env, io)
     expect(stops(stale)).toEqual([
       ['/test/bin/pg_ctl', ['-D', join(stale, 'data'), '-m', 'fast', '-w', 'stop'], expect.anything()],
@@ -535,7 +544,7 @@ it('removes a dead copy that has no server without calling pg_ctl', async () => 
   const root = scratchTmpdir()
   try {
     for (const io of [fake(), local('/test/bin')]) {
-      const stale = copy(root, DEAD, false)
+      const stale = copy(root, DEAD)
       const db = await checkDatabase(env, io)
       expect(stops(stale)).toEqual([])
       expect(existsSync(stale)).toBe(false)
@@ -550,7 +559,7 @@ it('leaves a copy whose owner is alive and its server alone', async () => {
   const root = scratchTmpdir()
   try {
     const io = local('/test/bin')
-    const live = copy(root, process.pid, true)
+    const live = copy(root, process.pid, process.pid)
     const db = await checkDatabase(env, io)
     await db.dispose()
     expect(stops(live)).toEqual([])
@@ -565,7 +574,7 @@ it('leaves an unowned copy in place and logs its path', async () => {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
   try {
     const io = local('/test/bin')
-    const unowned = copy(root, undefined, true)
+    const unowned = copy(root, undefined, process.pid)
     const db = await checkDatabase(env, io)
     await db.dispose()
     expect(stops(unowned)).toEqual([])
@@ -582,21 +591,77 @@ it('keeps a stale copy whose server will not stop and still prepares the check',
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
   try {
     const io = local('/test/bin')
-    const stale = copy(root, DEAD, true)
-    commands.exec.mockImplementation((_, args) => {
-      if (args.includes(join(stale, 'data'))) throw new Error('pg_ctl: could not send stop signal')
-      return 'initdb (PostgreSQL) 17.4'
-    })
+    const stale = copy(root, DEAD, process.pid)
+    failStop(stale)
     const db = await checkDatabase(env, io)
     await db.dispose()
     expect(existsSync(stale)).toBe(true)
     expect(warn).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`${stale}.*could not send stop`)))
-    // Without a local pg_ctl a running dead copy is kept as well.
+    // Without a local pg_ctl a copy whose server is alive is kept as well.
     const docker = await checkDatabase(env, fake())
     await docker.dispose()
     expect(existsSync(stale)).toBe(true)
   } finally {
     warn.mockRestore()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('removes a dead copy whose server died with it, leaving a stale pid file', async () => {
+  // A reboot or an OOM kill takes the server down too: pg_ctl stop fails and the pid file names a gone process.
+  const root = scratchTmpdir()
+  try {
+    const io = local('/test/bin')
+    const stale = copy(root, DEAD, DEAD)
+    failStop(stale)
+    const db = await checkDatabase(env, io)
+    await db.dispose()
+    expect(existsSync(stale)).toBe(false)
+    const withoutPgCtl = copy(root, DEAD, DEAD)
+    const docker = await checkDatabase(env, fake())
+    await docker.dispose()
+    expect(existsSync(withoutPgCtl)).toBe(false)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('keeps a dead copy whose pid file names no process it can test, and logs it', async () => {
+  const root = scratchTmpdir()
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  try {
+    const io = local('/test/bin')
+    const stale = copy(root, DEAD, 'garbage')
+    failStop(stale)
+    const db = await checkDatabase(env, io)
+    await db.dispose()
+    const docker = await checkDatabase(env, fake())
+    await docker.dispose()
+    expect(existsSync(stale)).toBe(true)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(stale))
+  } finally {
+    warn.mockRestore()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('removes a dead copy whose server went away while pg_ctl reported a failure', async () => {
+  // pg_ctl -w can be killed at its timeout after the server has shut down and taken its pid file with it.
+  const root = scratchTmpdir()
+  try {
+    const io = local('/test/bin')
+    const stale = copy(root, DEAD, process.pid)
+    commands.exec.mockImplementation((_, args) => {
+      if (args.includes(join(stale, 'data'))) {
+        rmSync(join(stale, 'data', 'postmaster.pid'))
+        throw new Error('pg_ctl: timed out')
+      }
+      return 'initdb (PostgreSQL) 17.4'
+    })
+    const db = await checkDatabase(env, io)
+    await db.dispose()
+    expect(existsSync(stale)).toBe(false)
+  } finally {
     rmSync(root, { recursive: true, force: true })
   }
 })
