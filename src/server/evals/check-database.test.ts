@@ -1,4 +1,14 @@
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -6,6 +16,7 @@ import {
   checkDatabase,
   startCheckDatabase,
   isolatedPostgres,
+  OWNER_FILE,
   postgres,
   transferTimeoutMs,
 } from './check-database'
@@ -474,4 +485,266 @@ it('gives pg_dump and pg_restore time in proportion to the size of the source da
 it('keeps five minutes for a small database', () => {
   expect(transferTimeoutMs(0)).toBe(5 * 60_000)
   expect(transferTimeoutMs(50_000_000)).toBe(5 * 60_000)
+})
+
+// A pid above Linux's highest pid_max (2^22), so no process can have it.
+const DEAD = 2 ** 30
+
+/** A private tmpdir for the copies, so the reaper never sees a real one. */
+function scratchTmpdir() {
+  const root = mkdtempSync(join(tmpdir(), 'reap-'))
+  vi.stubEnv('TMPDIR', root)
+  return root
+}
+
+/** `server` is the first line of data/postmaster.pid, the pid of the postmaster; none when there is no server. */
+function copy(root: string, owner: number | undefined, server?: number | string) {
+  const dir = mkdtempSync(join(root, 'evals-'))
+  if (owner !== undefined) writeFileSync(join(dir, OWNER_FILE), String(owner))
+  mkdirSync(join(dir, 'data'))
+  if (server !== undefined)
+    writeFileSync(join(dir, 'data', 'postmaster.pid'), `${server}\n${join(dir, 'data')}\n`)
+  return dir
+}
+
+function failStop(dir: string) {
+  commands.exec.mockImplementation((_, args) => {
+    if (args.includes(join(dir, 'data'))) throw new Error('pg_ctl: could not send stop signal')
+    return 'initdb (PostgreSQL) 17.4'
+  })
+}
+
+function stops(dir: string) {
+  return serverCommands().filter(([, args]) => args.includes('stop') && args.includes(join(dir, 'data')))
+}
+
+it('records the owning process in its evaluation copy', async () => {
+  const root = scratchTmpdir()
+  try {
+    for (const io of [fake(), local('/test/bin')]) {
+      const db = await checkDatabase(env, io)
+      const dir = dirname(db.storage.servers!.primary.host)
+      expect(dirname(dir)).toBe(root)
+      expect(readFileSync(join(dir, OWNER_FILE), 'utf8')).toBe(String(process.pid))
+      await db.dispose()
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('stops the server of a copy whose owner died and removes its directory', async () => {
+  const root = scratchTmpdir()
+  try {
+    const io = local('/test/bin')
+    const stale = copy(root, DEAD, process.pid)
+    const db = await checkDatabase(env, io)
+    expect(stops(stale)).toEqual([
+      ['/test/bin/pg_ctl', ['-D', join(stale, 'data'), '-m', 'fast', '-w', 'stop'], expect.anything()],
+    ])
+    expect(existsSync(stale)).toBe(false)
+    await db.dispose()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('removes a dead copy that has no server without calling pg_ctl', async () => {
+  const root = scratchTmpdir()
+  try {
+    for (const io of [fake(), local('/test/bin')]) {
+      const stale = copy(root, DEAD)
+      const db = await checkDatabase(env, io)
+      expect(stops(stale)).toEqual([])
+      expect(existsSync(stale)).toBe(false)
+      await db.dispose()
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('leaves a copy whose owner is alive and its server alone', async () => {
+  const root = scratchTmpdir()
+  try {
+    const io = local('/test/bin')
+    const live = copy(root, process.pid, process.pid)
+    const db = await checkDatabase(env, io)
+    await db.dispose()
+    expect(stops(live)).toEqual([])
+    expect(existsSync(join(live, 'data', 'postmaster.pid'))).toBe(true)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('leaves an unowned copy in place and logs its path', async () => {
+  const root = scratchTmpdir()
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  try {
+    const io = local('/test/bin')
+    const unowned = copy(root, undefined, process.pid)
+    const db = await checkDatabase(env, io)
+    await db.dispose()
+    expect(stops(unowned)).toEqual([])
+    expect(existsSync(join(unowned, 'data', 'postmaster.pid'))).toBe(true)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(unowned))
+  } finally {
+    warn.mockRestore()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('keeps a stale copy whose server will not stop and still prepares the check', async () => {
+  const root = scratchTmpdir()
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  try {
+    const io = local('/test/bin')
+    const stale = copy(root, DEAD, process.pid)
+    failStop(stale)
+    const db = await checkDatabase(env, io)
+    await db.dispose()
+    expect(existsSync(stale)).toBe(true)
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`${stale}.*could not send stop`)))
+    // Without a local pg_ctl a copy whose server is alive is kept as well.
+    const docker = await checkDatabase(env, fake())
+    await docker.dispose()
+    expect(existsSync(stale)).toBe(true)
+  } finally {
+    warn.mockRestore()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('removes a dead copy whose server died with it, leaving a stale pid file', async () => {
+  // A reboot or an OOM kill takes the server down too: pg_ctl stop fails and the pid file names a gone process.
+  const root = scratchTmpdir()
+  try {
+    const io = local('/test/bin')
+    const stale = copy(root, DEAD, DEAD)
+    failStop(stale)
+    const db = await checkDatabase(env, io)
+    await db.dispose()
+    expect(existsSync(stale)).toBe(false)
+    const withoutPgCtl = copy(root, DEAD, DEAD)
+    const docker = await checkDatabase(env, fake())
+    await docker.dispose()
+    expect(existsSync(withoutPgCtl)).toBe(false)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('keeps a dead copy whose pid file names no process it can test, and logs it', async () => {
+  const root = scratchTmpdir()
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  try {
+    const io = local('/test/bin')
+    const stale = copy(root, DEAD, 'garbage')
+    failStop(stale)
+    const db = await checkDatabase(env, io)
+    await db.dispose()
+    const docker = await checkDatabase(env, fake())
+    await docker.dispose()
+    expect(existsSync(stale)).toBe(true)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(stale))
+  } finally {
+    warn.mockRestore()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('removes a dead copy whose server went away while pg_ctl reported a failure', async () => {
+  // pg_ctl -w can be killed at its timeout after the server has shut down and taken its pid file with it.
+  const root = scratchTmpdir()
+  try {
+    const io = local('/test/bin')
+    const stale = copy(root, DEAD, process.pid)
+    commands.exec.mockImplementation((_, args) => {
+      if (args.includes(join(stale, 'data'))) {
+        rmSync(join(stale, 'data', 'postmaster.pid'))
+        throw new Error('pg_ctl: timed out')
+      }
+      return 'initdb (PostgreSQL) 17.4'
+    })
+    const db = await checkDatabase(env, io)
+    await db.dispose()
+    expect(existsSync(stale)).toBe(false)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+// /tmp is world-writable: an evals-* entry there may have been planted by another user to make the reaper stop or
+// delete what it points at. Only a real directory of this user that nobody else can write to is a copy of a run.
+it.each([
+  {
+    scenario: 'a symlinked entry',
+    plant: (root: string, target: string) => {
+      const link = join(root, 'evals-link')
+      symlinkSync(target, link)
+      return link
+    },
+  },
+  {
+    scenario: 'a directory others can write to',
+    plant: (root: string) => {
+      const planted = copy(root, DEAD, DEAD)
+      chmodSync(planted, 0o777)
+      return planted
+    },
+  },
+  {
+    scenario: 'a symlinked owner file',
+    plant: (root: string, target: string) => {
+      const planted = copy(root, undefined, DEAD)
+      symlinkSync(join(target, OWNER_FILE), join(planted, OWNER_FILE))
+      return planted
+    },
+  },
+  {
+    scenario: 'a symlinked data directory',
+    plant: (root: string, target: string) => {
+      const planted = copy(root, DEAD)
+      rmSync(join(planted, 'data'), { recursive: true })
+      symlinkSync(join(target, 'data'), join(planted, 'data'))
+      return planted
+    },
+  },
+])('never stops or removes through $scenario', async ({ plant }) => {
+  const root = scratchTmpdir()
+  const elsewhere = mkdtempSync(join(tmpdir(), 'victim-'))
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  try {
+    const target = copy(elsewhere, DEAD, DEAD)
+    const planted = plant(root, target)
+    const io = local('/test/bin')
+    const db = await checkDatabase(env, io)
+    await db.dispose()
+    expect(stops(target)).toEqual([])
+    expect(stops(planted)).toEqual([])
+    expect(existsSync(join(target, 'data', 'postmaster.pid'))).toBe(true)
+    expect(existsSync(join(planted, 'data', 'postmaster.pid'))).toBe(true)
+  } finally {
+    warn.mockRestore()
+    rmSync(root, { recursive: true, force: true })
+    rmSync(elsewhere, { recursive: true, force: true })
+  }
+})
+
+it("never touches another user's copy", async () => {
+  const root = scratchTmpdir()
+  const uid = process.getuid!()
+  try {
+    const foreign = copy(root, DEAD, DEAD)
+    // The copies made by this test then look like another user's.
+    const getuid = vi.spyOn(process, 'getuid').mockReturnValue(uid + 1)
+    const db = await checkDatabase(env, local('/test/bin'))
+    getuid.mockRestore()
+    await db.dispose()
+    expect(stops(foreign)).toEqual([])
+    expect(existsSync(join(foreign, 'data', 'postmaster.pid'))).toBe(true)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
