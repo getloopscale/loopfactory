@@ -104,7 +104,11 @@ export const TRACE_ROUTES = {
   experimentRunCreate: {
     method: 'POST',
     path: '/experiment-runs',
-    reads: { component: 'ExperimentRun', at: [], fields: ['id', 'status', 'datasetVersion'] },
+    reads: {
+      component: 'ExperimentRun',
+      at: [],
+      fields: ['id', 'status', 'datasetVersion', 'heldOut'],
+    },
   },
   experimentRunItems: {
     method: 'POST',
