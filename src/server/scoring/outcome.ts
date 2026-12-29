@@ -67,21 +67,41 @@ export function outcomeValues(scorer: Scorer): { pass: string; fail: string } {
   return { pass: byScore[0]!.value, fail: byScore[byScore.length - 1]!.value }
 }
 
+/** The mean of a series and its upper control band. */
+export type SeriesBand = { mean: number; upper: number }
+
 /**
- * The upper control band of a series: `BAND_SIGMAS` deviations over its mean, over at least
+ * The mean and the upper control band of a series: `BAND_SIGMAS` deviations over its mean, over at least
  * `BANDS.minBaselinePoints` values. Undefined with too few values; values all equal have the band at their value.
  */
-export function upperBand(values: readonly number[]): number | undefined {
+export function seriesBand(values: readonly number[]): SeriesBand | undefined {
   if (values.length < BANDS.minBaselinePoints) return undefined
   const stats = statsOf([...values], BANDS.minBaselinePoints)
-  if (!stats) return values[0]
-  return stats.mean + BAND_SIGMAS * stats.sd
+  if (!stats) return { mean: values[0]!, upper: values[0]! }
+  return { mean: stats.mean, upper: stats.mean + BAND_SIGMAS * stats.sd }
+}
+
+/** The upper control band of a series (`seriesBand`), undefined with too few values. */
+export function upperBand(values: readonly number[]): number | undefined {
+  return seriesBand(values)?.upper
 }
 
 /** Later than any pass: every pass of a task is before it. */
 const END_OF_TIME = new Date(8.64e15)
 
 const eligible = (pass: TaskPass) => !pass.conversation && !pass.quota
+
+/** The band a role's passes are held to over a period, for cost and for steps (#1812). */
+export type RoleBand = { cost: SeriesBand | undefined; steps: SeriesBand | undefined }
+
+/** The band of one role over the passes of the period; a conversation or a quota stop is not counted. */
+export function roleBand(passes: readonly OutcomePass[], role: string): RoleBand {
+  const own = passes.filter((p) => eligible(p) && p.role === role)
+  return {
+    cost: seriesBand(own.flatMap((p) => (p.costUsd === null ? [] : [p.costUsd]))),
+    steps: seriesBand(own.flatMap((p) => (p.steps === null ? [] : [p.steps]))),
+  }
+}
 
 /** The upper bands of each role over the passes of the period, for cost and for steps. */
 export function bandsOf(
@@ -90,11 +110,26 @@ export function bandsOf(
   const roles = new Set(passes.filter(eligible).map((p) => p.role))
   const out = new Map<string, { cost: number | undefined; steps: number | undefined }>()
   for (const role of roles) {
-    const own = passes.filter((p) => eligible(p) && p.role === role)
-    out.set(role, {
-      cost: upperBand(own.flatMap((p) => (p.costUsd === null ? [] : [p.costUsd]))),
-      steps: upperBand(own.flatMap((p) => (p.steps === null ? [] : [p.steps]))),
-    })
+    const band = roleBand(passes, role)
+    out.set(role, { cost: band.cost?.upper, steps: band.steps?.upper })
+  }
+  return out
+}
+
+/**
+ * The passes that ran out of time: for each `failed` event whose error says so (`outOfTime`), the last pass of each
+ * role of its task before it.
+ */
+export function timedOutRuns(
+  passes: readonly TaskPass[],
+  events: readonly OutcomeEvent[],
+): Set<number> {
+  const out = new Set<number>()
+  for (const event of events) {
+    const error = ((event.detail ?? {}) as { error?: unknown }).error
+    if (event.stage === 'failed' && typeof error === 'string' && outOfTime(error)) {
+      for (const pass of lastPassesBefore(passes, event.taskId, event.at)) out.add(pass.runId)
+    }
   }
   return out
 }
@@ -126,7 +161,6 @@ export function outcomeLabels(input: {
 
   const sentBack = new Set<number>()
   const sentBackTasks = new Set<number>()
-  const timedOut = new Set<number>()
   for (const event of input.events) {
     if (event.stage === 'intake' && sentBackForAcceptance(event.detail)) {
       sentBackTasks.add(event.taskId)
@@ -134,13 +168,8 @@ export function outcomeLabels(input: {
         sentBack.add(pass.runId)
       }
     }
-    const error = ((event.detail ?? {}) as { error?: unknown }).error
-    if (event.stage === 'failed' && typeof error === 'string' && outOfTime(error)) {
-      for (const pass of lastPassesBefore(input.passes, event.taskId, event.at)) {
-        timedOut.add(pass.runId)
-      }
-    }
   }
+  const timedOut = timedOutRuns(input.passes, input.events)
   // The task's last builder pass, which a revert or a release finding blames.
   const lastBuilder = new Map<number, TaskPass>()
   for (const task of input.tasks.values()) {
