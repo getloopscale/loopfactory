@@ -16,6 +16,8 @@ import {
   task,
 } from '../db/schema'
 
+import { proposeAdjustment } from '../factory/overlay-adjustment-store'
+
 import { repositoryDetail } from './repository-detail'
 
 beforeAll(async () => {
@@ -123,6 +125,31 @@ describe('repositoryDetail', () => {
     const d = await repositoryDetail(getDb(), 'paulo/app', now)
     expect(d?.costByRole).toEqual([{ role: 'builder', passes: 2, costUsd: 1.5, unknownShare: 0.5 }])
     expect(d?.passes.map((p) => p.costUsd).sort()).toEqual([1.5, null])
+  })
+
+  it('carries the active overlay and every adjustment of the repository, newest first', async () => {
+    await seedBoth()
+    const proposal = {
+      repository: 'paulo/app',
+      proposedBy: { kind: 'specialist' as const, name: 'tester' },
+      reason: 'Three reviews asked for it.',
+      evidence: { tasks: [1] },
+      mode: 'auto' as const,
+    }
+    await proposeAdjustment(getDb(), {
+      ...proposal,
+      change: { kind: 'add_instruction', role: 'builder', text: 'Name the test you added.' },
+    })
+    await proposeAdjustment(getDb(), { ...proposal, change: { kind: 'loosen_gate', gate: 'ci' } })
+
+    const d = await repositoryDetail(getDb(), 'paulo/app', now)
+    expect(d?.overlay).toEqual({ instructions: { builder: 'Name the test you added.' } })
+    expect(d?.adjustments.map((a) => a.state)).toEqual(['refused', 'applied'])
+    expect(d?.adjustments[0].refusal).toBeTruthy()
+    expect(d?.adjustments[1].reason).toBe('Three reviews asked for it.')
+    const other = await repositoryDetail(getDb(), 'paulo/other', now)
+    expect(other?.overlay).toBeNull()
+    expect(other?.adjustments).toEqual([])
   })
 
   it('returns a gap for a day with no point', async () => {
