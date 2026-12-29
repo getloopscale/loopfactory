@@ -1794,6 +1794,12 @@ export const scorerVerdict = pgTable(
      * before it was kept. Only a failure of the judge a calibration ran for files an issue.
      */
     fingerprint: text('fingerprint'),
+    /**
+     * The probability of the scorer's passing labels and the judge's own confidence, from a judge that gives them
+     * (the Decisions API, #1706); null for a text judge. The verdict's span carries the probability as its score.
+     */
+    passProbability: real('pass_probability'),
+    confidence: real('confidence'),
     costUsd: real('cost_usd'),
     proposalId: integer('proposal_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

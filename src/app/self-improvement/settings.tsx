@@ -25,15 +25,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 const dayOf = (at: Date) => at.toISOString().slice(0, 10)
 
 /** One scorer's row: it keeps what the owner typed until it is saved, and saves only what changed. */
-function ScorerRow({
-  rule,
-  defaultModel,
-  onSaved,
-}: {
-  rule: ScorerRuleView
-  defaultModel: string
-  onSaved: () => Promise<void>
-}) {
+function ScorerRow({ rule, onSaved }: { rule: ScorerRuleView; onSaved: () => Promise<void> }) {
   const { t } = useCopy()
   const c = t.selfImprovement
   const s = c.settings
@@ -102,7 +94,7 @@ function ScorerRow({
         <Input
           aria-label={s.modelOf(name)}
           value={model}
-          placeholder={s.modelDefault(defaultModel)}
+          placeholder={s.modelDefault(rule.defaultModel)}
           onChange={(e) => changed(setModel)(e.target.value)}
           className="h-8 min-w-48 font-mono text-xs"
         />
@@ -457,12 +449,7 @@ export function Settings({
             </Table.Header>
             <Table.Body>
               {board.rules.map((rule) => (
-                <ScorerRow
-                  key={rule.scorer}
-                  rule={rule}
-                  defaultModel={board.defaultModel}
-                  onSaved={reload}
-                />
+                <ScorerRow key={rule.scorer} rule={rule} onSaved={reload} />
               ))}
             </Table.Body>
           </Table>
