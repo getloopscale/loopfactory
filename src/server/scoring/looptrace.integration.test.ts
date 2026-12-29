@@ -1031,27 +1031,55 @@ describe('a new native evaluator runs once over the passes that already have a t
     getDb()
       .insert(scorerCalibrationLabel)
       .values({ runId, scorer, label, labelledBy: 'outcome', source: 'outcome', labelledAt: NOW })
+  /**
+   * A task released with an approval in its first round whose passes then ran out of time: the cron's own outcome
+   * labels (`recordOutcomeLabels`, which runs before LoopTrace is asked and removes an outcome label no outcome
+   * supports) give its builder pass a `task_compliance` truth, and its builder and merger passes an `efficiency` one.
+   */
+  async function settledTask(
+    issueNumber: number,
+    roles: readonly ('builder' | 'merger' | 'reviewer')[],
+  ) {
+    const taskId = await aTask(issueNumber)
+    await getDb().update(task).set({ stage: 'released' }).where(eq(task.id, taskId))
+    await getDb().insert(review).values({
+      taskId,
+      round: 1,
+      sha: 'abc',
+      reviewer: 'reviewer',
+      verdict: 'approve',
+      summary: 'ok',
+      findings: [],
+    })
+    const passes = []
+    for (const role of roles) passes.push(await aPass(taskId, role))
+    await getDb()
+      .insert(stageEvent)
+      .values({
+        taskId,
+        stage: 'failed',
+        detail: { error: 'no time left for the checks' },
+        at: new Date(NOW.getTime() - 30 * 60_000),
+      })
+    return passes
+  }
 
   it('runs a new native evaluator once over the passes with a truth label of its roles', async () => {
-    const taskId = await aTask(1754)
-    const builder = await aPass(taskId, 'builder')
-    const merger = await aPass(taskId, 'merger')
-    const reviewer = await aPass(taskId, 'reviewer')
-    // A builder pass with no truth.
-    await aPass(taskId, 'builder')
-    const unsettled = await aPass(taskId, 'builder')
-    const old = await aPass(taskId, 'builder')
+    const [builder, merger] = await settledTask(1754, ['builder', 'merger'])
+    // A task still building: its builder passes have no outcome, so no truth.
+    const building = await aTask(1757)
+    await aPass(building, 'builder')
+    const unsettled = await aPass(building, 'builder')
+    await truth(unsettled, 'efficiency', 'unsettled')
+    // A reviewer pass and a pass older than the period, whose truths the outcome labels leave as they are.
+    const reviewer = await aPass(building, 'reviewer')
+    await truth(reviewer, 'efficiency', 'efficient')
+    const old = await aPass(building, 'builder')
     await getDb()
       .update(agentRun)
       .set({ at: new Date(NOW.getTime() - 40 * 24 * HOUR) })
       .where(eq(agentRun.id, old))
-    await truth(builder, 'efficiency', 'efficient')
-    await truth(merger, 'efficiency', 'severely_wasteful')
-    await truth(reviewer, 'efficiency', 'efficient')
-    await truth(unsettled, 'efficiency', 'unsettled')
     await truth(old, 'efficiency', 'efficient')
-    await truth(builder, 'task_compliance', 'fully_compliant')
-    await truth(merger, 'task_compliance', 'fully_compliant')
 
     const fake = new Fake()
     await scorePasses(onDecisions(fake), 'trial')
@@ -1079,9 +1107,7 @@ describe('a new native evaluator runs once over the passes that already have a t
 
   it('a 429 leaves the run to be asked again after Retry-After without failing the cron pass', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
-    const taskId = await aTask(1755)
-    const builder = await aPass(taskId, 'builder')
-    await truth(builder, 'efficiency', 'efficient')
+    const [builder] = await settledTask(1755, ['builder'])
     let limited = true
     const ok = runAnswer
     runAnswer = (ids) => (limited ? { status: 429, headers: { 'retry-after': '600' } } : ok(ids))
