@@ -226,6 +226,11 @@ reads that file, not a convention.
   `key:<name>`, and one outside it is a subject every policy refuses with 403 naming the scope it lacks. The scopes
   are a closed list of methods and paths (`SCOPE_RULES`); a new route a machine needs is a new rule there. No scope
   reaches the keys themselves (`ownerSession`) or a sign-in, and `redactSecrets` removes any `lfk_` value.
+- **A release that changes how the gate or the release check reach staging keeps the old way for one release (#1786).**
+  The self-deploy gate and the release check run the code of the release production runs, not of the release under
+  check, so the panel of release N must accept what they send in release N-1. `self-deploy/staging-sign-in.test.ts`
+  holds the panel to `RELEASED`, those requests written out by hand. Change it only in a release after the one that
+  starts sending the new form, once production runs it; that later release removes the old form from the panel.
 - **Approved work is merged by a job of its own.** When the review approves, `Run.approved` keeps the handover
   of work the factory never integrates (`heldFor`) and the settling of a closed pull request (`reopenedOrEmpty`),
   then enters `merge` and queues `merge-task` in one transaction (`enterMerge` in `factory/merge-task.ts`). The
