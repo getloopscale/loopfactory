@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The first time the factory creates a native LoopTrace evaluator under a name, it asks LoopTrace to run it once over the passes of the calibration period that already hold a truth of its scorer, of the roles the scorer judges, so its calibration has pairs from the first hour instead of after weeks of sampled passes. The run is recorded per evaluator name in `scorer_looptrace_run` and never asked twice; a 429 waits for `Retry-After` and goes on from the last pass sent (#1754)
 - `pnpm evals:check` prints LoopTrace's paired cost and time per case beside its pass rate verdict: the baseline's mean, the candidate's, the difference and its 95% interval, and the receipt keeps them with the run ids. They are notes and never refuse a candidate; the pass rate stays the one metric the gate reads (#1668)
 - The repository page shows the repository's overlay and every adjustment of it, each with its state, its reason and its measure. The owner can undo an applied or kept adjustment there: the overlay goes back to the one before it and the adjustment ends `undone`. The undo route is owner-only and asks `transitions.ts` whether the adjustment's state allows it (#1731)
 
