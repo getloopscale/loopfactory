@@ -42,3 +42,29 @@ export type OverlayChange =
 /** Why an adjustment was refused, whoever proposed it. */
 export const REFUSALS = ['check', 'fix', 'gate', 'review', 'egress'] as const
 export type RefusalReason = (typeof REFUSALS)[number]
+
+/**
+ * What an applied adjustment is measured on (#1730), over its repository's tasks before and after it: the share
+ * released with no person's decision, the share sent back, the share with a check red, and the cost per task.
+ */
+export const ADJUSTMENT_INDICATORS = [
+  'released_without_person',
+  'sent_back',
+  'checks_red',
+  'cost_per_task',
+] as const
+export type AdjustmentIndicator = (typeof ADJUSTMENT_INDICATORS)[number]
+
+/** One side of the measure: its finished tasks and each indicator's value over them (undefined with no value). */
+export type MeasureSide = {
+  tasks: number
+  values: Partial<Record<AdjustmentIndicator, number>>
+}
+
+/** What the last measure of an adjustment read, stored on its row with the reason it gives. */
+export type AdjustmentMeasure = {
+  before: MeasureSide
+  after: MeasureSide
+  /** The indicators that got worse; empty when none did. */
+  worse: AdjustmentIndicator[]
+}
