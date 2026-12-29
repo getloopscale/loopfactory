@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `pnpm evals:check` prints LoopTrace's paired cost and time per case beside its pass rate verdict: the baseline's mean, the candidate's, the difference and its 95% interval, and the receipt keeps them with the run ids. They are notes and never refuse a candidate; the pass rate stays the one metric the gate reads (#1668)
 - The repository page shows the repository's overlay and every adjustment of it, each with its state, its reason and its measure. The owner can undo an applied or kept adjustment there: the overlay goes back to the one before it and the adjustment ends `undone`. The undo route is owner-only and asks `transitions.ts` whether the adjustment's state allows it (#1731)
 
 - Each scorer's verdict now reaches LoopTrace as `eval.<scorer>.label` on the judged pass's trace, one new span per verdict, with `abstain` when the judge could not tell. Every hour the `self-improve` cron asks LoopTrace to calibrate each scorer against the outcome of each pass, with no person labelling, and the Self-improvement page shows the agreement, kappa, false pass rate and abstention rate it answers. When LoopTrace answers, a scorer files an issue in `auto` only if its own calibration passes too and LoopTrace finds at least 10 pairs, a false pass rate within the owner's limit, a kappa of at least 0.4 and abstentions under 10%. When LoopTrace cannot be reached, the factory's own calibration decides alone and the reason is recorded (#1670)
