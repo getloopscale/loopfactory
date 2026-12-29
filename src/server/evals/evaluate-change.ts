@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { desc, eq } from 'drizzle-orm'
+import { desc, eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import type { PoolClient } from 'pg'
 import { getPool, type Database } from '../db'
 import * as schema from '../db/schema'
-import { stageEvent, task } from '../db/schema'
+import { repository as repositoryTable, stageEvent, task } from '../db/schema'
+import { releaseBranchOf } from '../factory/branches'
 import { buildCommit } from '../factory/build-identity'
 import { cutToBytes, redactSecrets } from '../factory/transcript'
 import { jobBackend } from '../factory/job-backend'
@@ -146,7 +147,7 @@ export async function judgeTrial(
 }
 
 type Github = {
-  api: HoldApi & Pick<GithubApi, 'branchHead' | 'readFile' | 'contains'>
+  api: HoldApi & Pick<GithubApi, 'branchHead' | 'readFile' | 'contains' | 'defaultBranch'>
   /** The task's issue as it is now, whose labels decide an approval in `auto` (#1482); `fetchIssue` by default. */
   issue?: (repo: string, number: number, token: string) => Promise<{ labels: unknown }>
   token: (repo: string) => Promise<string>
@@ -160,27 +161,31 @@ const FULL_SHA = /^[0-9a-f]{40}$/
 // the worker's current checkout for its build identity, or load candidate code here.
 /**
  * The evaluation inputs, read at the commit the worker runs (`buildCommit()`), so the harness compiled into this build
- * and its dataset are the same release (#1805). The integration branch must hold that commit: production runs the tag
- * of its last release, usually behind the head of the branch, and a build the branch does not hold is refused.
+ * and its dataset are the same release (#1805). The integration branch or the release branch must hold that commit:
+ * production runs the tag of its last release, a merge commit on the release branch (its owner's choice or the default
+ * branch, which only `release()` reaches) that the integration branch never holds. A build neither holds is refused.
  * `integrationHead` is the head when the evaluation started, against which an `auto` result is judged stale.
  */
 export async function trustedInputs(
   github: Github,
   repo: string,
   integration: string,
+  config: { releaseBranch?: string | null } = {},
 ): Promise<Trusted & { integrationHead: string }> {
   const token = await github.token(repo)
   const integrationHead = await github.api.branchHead(repo, token, integration)
   const trustedCommit = buildCommit()
-  if (
-    !integrationHead ||
-    !FULL_SHA.test(integrationHead) ||
-    !trustedCommit ||
-    !FULL_SHA.test(trustedCommit) ||
-    (trustedCommit !== integrationHead &&
-      !(await github.api.contains(repo, token, integrationHead, trustedCommit)))
-  )
+  if (!integrationHead || !FULL_SHA.test(integrationHead) || !trustedCommit || !FULL_SHA.test(trustedCommit))
     throw new Error('Unverified integration build')
+  const holds = async (head: string | undefined) =>
+    !!head &&
+    FULL_SHA.test(head) &&
+    (head === trustedCommit || (await github.api.contains(repo, token, head, trustedCommit)))
+  if (!(await holds(integrationHead))) {
+    const release = await releaseBranchOf(github.api, repo, token, config)
+    if (!(await holds(await github.api.branchHead(repo, token, release))))
+      throw new Error('Unverified integration build')
+  }
   const read = async (path: string) => {
     const text = await github.api.readFile(repo, token, path, trustedCommit)
     if (!text) throw new Error('Missing evaluation data')
@@ -293,10 +298,15 @@ export async function evaluateChange(
     evaluation = { error: 'Evaluation disabled' }
   else {
     try {
+      const [saved] = await db
+        .select({ releaseBranch: repositoryTable.releaseBranch })
+        .from(repositoryTable)
+        .where(sql`lower(${repositoryTable.fullName}) = lower(${repository})`)
       const { integrationHead: head, ...trusted } = await trustedInputs(
         github,
         repository,
         held.draft.integration,
+        saved ?? {},
       )
       integrationHead = head
       if (!(await protectedDraft(github, repository, held.draft))) evaluation = changed

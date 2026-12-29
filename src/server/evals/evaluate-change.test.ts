@@ -262,11 +262,15 @@ describe('trustedInputs (#1805)', () => {
   const release = 'c'.repeat(40)
   const quick = { id: 'q', quick: true }
   const pinned = { commit: 'base', results: [{ id: 'q', passed: true }] }
-  const github = (held: boolean) => ({
+  const releaseHead = 'd'.repeat(40)
+  const github = (held: boolean, onRelease = false) => ({
     token: async () => 'host',
     api: {
-      branchHead: vi.fn(async () => head),
-      contains: vi.fn(async () => held),
+      branchHead: vi.fn(async (_r: string, _t: string, branch: string) =>
+        branch === 'stable' ? releaseHead : head,
+      ),
+      defaultBranch: vi.fn(async () => 'stable'),
+      contains: vi.fn(async (_r: string, _t: string, of: string) => (of === head ? held : onRelease)),
       readFile: vi.fn(async (_r: string, _t: string, path: string, _ref: string) =>
         JSON.stringify(path === 'evals/cases.json' ? [quick, { id: 'slow' }] : pinned),
       ),
@@ -295,12 +299,32 @@ describe('trustedInputs (#1805)', () => {
       expect(g.api.readFile).toHaveBeenCalledWith('o/r', 'host', path, release)
   })
 
-  it.each([null, 'short', release])('refuses a worker build %s the branch does not hold', async (build) => {
+  it('reads the inputs at a release merge commit only the release branch holds', async () => {
+    vi.spyOn(identity, 'buildCommit').mockReturnValue(release)
+    const g = github(false, true)
+    expect(await call(g)).toMatchObject({ trustedCommit: release, integrationHead: head })
+    expect(g.api.defaultBranch).toHaveBeenCalledWith('o/r', 'host')
+    expect(g.api.contains).toHaveBeenCalledWith('o/r', 'host', releaseHead, release)
+    for (const path of ['evals/cases.json', 'evals/baseline.json'])
+      expect(g.api.readFile).toHaveBeenCalledWith('o/r', 'host', path, release)
+  })
+
+  it('reads the release branch the owner named instead of the default branch', async () => {
+    vi.spyOn(identity, 'buildCommit').mockReturnValue(release)
+    const g = github(false, true)
+    g.api.branchHead.mockImplementation(async (_r, _t, branch) => (branch === 'named' ? releaseHead : head))
+    await trustedInputs(g as never, 'o/r', 'work', { releaseBranch: 'named' })
+    expect(g.api.defaultBranch).not.toHaveBeenCalled()
+    expect(g.api.branchHead).toHaveBeenCalledWith('o/r', 'host', 'named')
+  })
+
+  it.each([null, 'short', release])('refuses a worker build %s neither branch holds', async (build) => {
     vi.spyOn(identity, 'buildCommit').mockReturnValue(build)
     const g = github(false)
     await expect(call(g)).rejects.toThrow('Unverified integration build')
     expect(g.api.readFile).not.toHaveBeenCalled()
   })
+
 })
 
 describe('unavailableCause (#1805)', () => {

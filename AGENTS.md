@@ -721,7 +721,8 @@ reads that file, not a convention.
   `QUALITY_GATES` (`heldForReview`), approved work is handed over (`cause: agent_configuration`) as a draft pull
   request. A gate or any `CHECK_IMPLEMENTATION` file always goes straight to a person. For configuration alone,
   `FACTORY_EVALUATION_MODE=trial` (default) queues one `evaluate-change` at a time before handover. The host reads
-  `evals/cases.json` and `evals/baseline.json` at its own build commit, which the integration branch must hold, judges
+  `evals/cases.json` and `evals/baseline.json` at its own build commit, which the integration branch or the release
+  branch (a release tag is a merge commit only it holds) must hold, judges
   the bundles and records the comparison in the handover; an unavailable evaluation names its cause there and in the
   log. Trial receipts never count as deploy passes.
   With `FACTORY_EVALUATION_MODE=auto`, the draft also keeps the `merge` detail the work would have been approved with
