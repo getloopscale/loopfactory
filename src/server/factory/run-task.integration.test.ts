@@ -623,6 +623,38 @@ class RealGit {
     run('push', '-q', 'origin', 'workspace')
   }
 
+  /**
+   * Leaves `factory/7` with the work and `workspace` holding the same change by another path (#1804): the base moved,
+   * took the work's patch as a commit of its own, then changed the same line again, so merging the two conflicts and
+   * rebasing drops the work's commit as already applied.
+   */
+  divergeHeldByBase(): void {
+    const clone = join(this.root, 'diverge-held')
+    const run = (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
+        cwd: clone,
+        encoding: 'utf8',
+      }).trim()
+    execFileSync('git', ['clone', '-q', '-b', 'workspace', this.remote, clone])
+    writeFileSync(join(clone, 'shared.txt'), 'start\n')
+    run('add', '-A')
+    run('commit', '-qm', 'a file the work changes')
+    run('push', '-q', 'origin', 'workspace')
+    run('switch', '-q', '-c', 'factory/7')
+    writeFileSync(join(clone, 'shared.txt'), 'the work\n')
+    run('commit', '-qam', 'the work')
+    const work = run('rev-parse', 'HEAD')
+    run('push', '-q', 'origin', 'factory/7')
+    run('switch', '-q', 'workspace')
+    writeFileSync(join(clone, 'base.txt'), 'the base\n')
+    run('add', '-A')
+    run('commit', '-qm', 'the base moves')
+    run('cherry-pick', work)
+    writeFileSync(join(clone, 'shared.txt'), 'the work, then the base\n')
+    run('commit', '-qam', 'the base changes it again')
+    run('push', '-q', 'origin', 'workspace')
+  }
+
   parentsOf(sha: string): string[] {
     return this.git('rev-list', '--parents', '-n', '1', sha).split(' ').slice(1)
   }
@@ -5222,6 +5254,131 @@ describe('runTask continuing from a branch a person sent back', () => {
       const pushed = git.show(head, 'CHANGELOG.md')
       expect(pushed).toContain('- the work')
       expect(pushed).toContain('- the base')
+    })
+
+    it('records work the base already holds as integrated by the base head, and pushes nothing (#1804)', async () => {
+      await keepsTheMerge()
+      const id = await seedTask()
+      git = await RealGit.open()
+      git.divergeHeldByBase()
+      const before = git.remoteHead('factory/7')
+      await getDb()
+        .update(task)
+        .set({ stage: 'intake', headSha: before, pullRequestUrl: PR_URL })
+        .where(eq(task.id, id))
+      branchPushed()
+      const prompts: string[] = []
+      const builder: CodingHarness = {
+        name: 'fake-agent',
+        egress: agentEgress,
+        run: async (_backend, input) => {
+          prompts.push(input.prompt)
+          return { ok: true, summary: 'Looked at it.' }
+        },
+      }
+
+      const result = await runTask(deps(git.sandbox, { harness: builder }), id, undefined, {
+        feedback: conflictNote('workspace'),
+      })
+
+      const base = git.remoteHead('workspace')
+      expect(result).toMatchObject({ status: 'done', sha: before })
+      expect(prompts).toEqual([])
+      expect(git.remoteHead('factory/7')).toBe(before)
+      const [row] = await getDb().select().from(task).where(eq(task.id, id))
+      expect(row).toMatchObject({ stage: 'done', mergedSha: base, awaitingCiSha: null })
+      const [done] = await getDb()
+        .select()
+        .from(stageEvent)
+        .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'done')))
+        .orderBy(desc(stageEvent.id))
+        .limit(1)
+      expect(done.detail).toMatchObject({
+        heldByBase: true,
+        mergedSha: base,
+        delivery: 'pull_request',
+        integratedBy: 'pull_request',
+        branchDeleted: 'factory/7',
+        issueClosed: true,
+      })
+      expect(done.detail).not.toHaveProperty('pendingCompletion')
+      expect(githubApi.answered('deleteBranch').map(([branch]) => branch)).toEqual(['factory/7'])
+      expect(seen.closed).toEqual([7])
+      expect(seen.comments.at(-1)).toContain(
+        `workspace at ${base.slice(0, 7)} already holds this work`,
+      )
+    })
+  })
+
+  describe('approved work the integration branch already holds (#1804)', () => {
+    let git: RealGit
+
+    afterEach(() => git?.close())
+
+    /** The task waits at its pull request on the work head, and `workspace` holds the same change by another path. */
+    async function heldWork() {
+      const id = await seedTask()
+      git = await RealGit.open()
+      git.divergeHeldByBase()
+      const before = git.remoteHead('factory/7')
+      await getDb()
+        .update(task)
+        .set({ stage: 'intake', headSha: before, pullRequestUrl: PR_URL })
+        .where(eq(task.id, id))
+      branchPushed()
+      return { id, before }
+    }
+
+    async function expectIntegratedByBase(id: number, before: string) {
+      const base = git.remoteHead('workspace')
+      expect(git.remoteHead('factory/7')).toBe(before)
+      const [row] = await getDb().select().from(task).where(eq(task.id, id))
+      expect(row).toMatchObject({ stage: 'done', mergedSha: base, awaitingCiSha: null })
+      const [done] = await getDb()
+        .select()
+        .from(stageEvent)
+        .where(and(eq(stageEvent.taskId, id), eq(stageEvent.stage, 'done')))
+        .orderBy(desc(stageEvent.id))
+        .limit(1)
+      // A person's merge, as `adoptMergedHandoffs` records one: integrate-after-ci makes the pre-release.
+      expect(done.detail).toMatchObject({
+        sha: before,
+        heldByBase: true,
+        mergedSha: base,
+        integratedBy: 'person',
+        pendingCompletion: { integratedBy: 'person' },
+      })
+      expect(seen.closed).toEqual([])
+    }
+
+    it('records it as integrated by the base head, with no push and no agent, on a send-back for a conflict', async () => {
+      const { id, before } = await heldWork()
+      const prompts: string[] = []
+      const builder: CodingHarness = {
+        name: 'fake-agent',
+        egress: agentEgress,
+        run: async (_backend, input) => {
+          prompts.push(input.prompt)
+          return { ok: true, summary: 'Looked at it.' }
+        },
+      }
+
+      const result = await runTask(deps(git.sandbox, { harness: builder }), id, undefined, {
+        feedback: conflictNote('workspace'),
+      })
+
+      expect(result).toMatchObject({ status: 'done', sha: before })
+      expect(prompts).toEqual([])
+      await expectIntegratedByBase(id, before)
+    })
+
+    it('records it as integrated by the base head on a merge-only run, which does not fail', async () => {
+      const { id, before } = await heldWork()
+
+      const result = await runTask(deps(git.sandbox), id, undefined, { mergeBase: true } as never)
+
+      expect(result).toMatchObject({ status: 'done', sha: before })
+      await expectIntegratedByBase(id, before)
     })
   })
 

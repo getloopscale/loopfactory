@@ -619,34 +619,97 @@ async function adoptPullRequestMerge(
     return event.id
   })
   if (eventId === undefined) return false
+  await closeKeptMerge(deps, {
+    repository: row.repository,
+    issueNumber: row.issueNumber,
+    token,
+    eventId,
+    detail,
+    comment: `${row.pullRequestUrl ?? 'The pull request'} was merged as ${mergedSha.slice(0, 7)}, so this is done. The repository keeps its own merge: the factory merged, promoted and tagged nothing.`,
+  })
+  return true
+}
+
+/**
+ * Closes integrated work of a repository that keeps the merge, whose `done` event `eventId` is recorded: its work branch
+ * is deleted (#1573), never the integration or the release branch, and its issue gets `comment` and is closed. What
+ * failed is recorded on the event, never thrown.
+ */
+export async function closeKeptMerge(
+  deps: Pick<AwaitCiDeps, 'db' | 'api'>,
+  c: {
+    repository: string
+    issueNumber: number
+    token: string
+    eventId: number
+    detail: Record<string, unknown>
+    comment: string
+  },
+): Promise<void> {
   const closing: Record<string, unknown> = {}
-  const repo = await loadRepoConfig(deps.db, row.repository)
-  const branch = workBranchToDelete(row.issueNumber, [integrationBranch(repo), repo.releaseBranch])
+  const repo = await loadRepoConfig(deps.db, c.repository)
+  const branch = workBranchToDelete(c.issueNumber, [integrationBranch(repo), repo.releaseBranch])
   if (branch) {
     try {
-      await deps.api.deleteBranch(row.repository, token, branch)
+      await deps.api.deleteBranch(c.repository, c.token, branch)
       closing.branchDeleted = branch
     } catch (error) {
       closing.branchError = errorMessage(error)
     }
   }
   try {
-    await deps.api.commentOnIssue(
-      row.repository,
-      token,
-      row.issueNumber,
-      `${row.pullRequestUrl ?? 'The pull request'} was merged as ${mergedSha.slice(0, 7)}, so this is done. The repository keeps its own merge: the factory merged, promoted and tagged nothing.`,
-    )
-    await deps.api.closeIssue(row.repository, token, row.issueNumber)
+    await deps.api.commentOnIssue(c.repository, c.token, c.issueNumber, c.comment)
+    await deps.api.closeIssue(c.repository, c.token, c.issueNumber)
     closing.issueClosed = true
   } catch (error) {
     closing.issueError = errorMessage(error)
   }
   await deps.db
     .update(stageEvent)
-    .set({ detail: { ...detail, ...closing } })
-    .where(eq(stageEvent.id, eventId))
-  return true
+    .set({ detail: { ...c.detail, ...closing } })
+    .where(eq(stageEvent.id, c.eventId))
+}
+
+/**
+ * The detail of the `done` event of approved work the integration branch already held at `mergedSha` when the run
+ * brought it in (#1804): nothing of the work's own was left to push. In a repository that keeps the merge it is
+ * integrated as a merge of its pull request is (`adoptPullRequestMerge`); elsewhere as a person's merge is
+ * (`adoptMergedHandoffs`), with the completion pending, so the next `integrate-after-ci` pass makes the pre-release
+ * (`resumeCompletions`) and the release train releases it and closes its issue.
+ */
+export function heldByBaseDone(input: {
+  /** The approved head of the work, which the checks and the review read. */
+  sha: string
+  mergedSha: string
+  pullRequestUrl: string | null
+  attempts: number
+  agentSummary: string
+  risk?: unknown
+  pullRequestOnly: boolean
+}): Record<string, unknown> {
+  const risk = readRisk(input.risk)
+  const common = {
+    sha: input.sha,
+    pullRequestUrl: input.pullRequestUrl,
+    ...(risk ? { risk } : {}),
+    mergedSha: input.mergedSha,
+    heldByBase: true,
+  }
+  if (input.pullRequestOnly) {
+    return {
+      ...common,
+      attempts: input.attempts,
+      agentSummary: input.agentSummary,
+      delivery: 'pull_request',
+      integratedBy: 'pull_request',
+    }
+  }
+  const pending: PendingCompletion = {
+    integratedBy: 'person',
+    attempts: input.attempts,
+    agentSummary: input.agentSummary,
+  }
+  return { ...common, integratedBy: 'person', pendingCompletion: pending }
 }
 
 async function look(
