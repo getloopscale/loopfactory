@@ -179,6 +179,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- An evaluation case is no longer made from a task whose earlier run already reached the checks: its last run starts from the commits that run pushed, so the case's base already held the fix and a candidate that rightly changed nothing failed. The five cases of `evals/cases.json` built that way (#1651, #1566, #1552, #1659, #1625) and their baseline results are removed (#1795)
 - A backfill of the Self-improvement page no longer waits for another scorer's backfill to end: each open backfill gets an even share of the verdicts of a pass, where the oldest used to take them all for hours (#1789)
 - A test now holds the panel to the requests that the self-deploy gate and the release check of the release production runs send to staging. A release that changed how they sign in to staging could not pass the gate of the release before it, so production took no release after v0.46.0 by itself. The old way now stays accepted for one release (#1786)
 - A pull request that still conflicts with its base after the coordinator merged the base once is merged again by the factory (`merge_base`), so the merge agent resolves the conflict and the factory commits it. It is no longer sent back to the builder, whose rules forbid the merge commit, and the task's limit of two checks actions still ends the tries (#1777)
