@@ -55,6 +55,7 @@ describe('the transition table', () => {
       retry: true,
       retry_from_finding: true,
       resolve: true,
+      cancel: true,
       release: true,
       conversation: true,
       open_terminal: true,
@@ -89,7 +90,7 @@ describe('the transition table', () => {
     }
     expect([...EVENTS].sort()).toEqual(Object.keys(events).sort())
     const pairs = EVENTS.flatMap((event) => TASK_STAGES.map((stage) => ({ event, stage })))
-    expect(pairs).toHaveLength(38 * 15)
+    expect(pairs).toHaveLength(39 * 15)
     for (const { event, stage } of pairs) {
       const declared = outcome({ stage }, event)
       expect(['action', 'ignored', 'refused'], `${stage} + ${event}`).toContain(declared?.kind)
@@ -287,6 +288,24 @@ describe('what a person asks for in the panel', () => {
     expect(elsewhere('resolve')).toEqual([
       refused('only a failed or handed-over task can be resolved another way'),
     ])
+  })
+
+  it("cancels on the owner's word only a handed-over or failed task (#1732)", () => {
+    expect(acting('cancel')).toEqual({ handoff: 'cancel', failed: 'cancel' })
+    const merging = refused(
+      'the reviewer approved this work and the factory is merging it now: wait until it is delivered',
+    )
+    expect(outcome({ stage: 'merge' }, 'cancel')).toEqual(merging)
+    expect(outcome({ stage: 'pr' }, 'cancel')).toEqual(merging)
+    expect(elsewhere('cancel')).toEqual([
+      refused(
+        'a task that is queued, running or waiting for an answer is cancelled by closing its issue or removing the factory label',
+      ),
+      merging,
+      refused('this task is finished: there is nothing left to cancel'),
+      refused('this task is already cancelled'),
+    ])
+    expect(stagesWhere('cancel', {})).toEqual(['handoff', 'failed'])
   })
 
   it('releases only finished work that was integrated, and says which of the two is missing', () => {

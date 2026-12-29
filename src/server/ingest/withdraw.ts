@@ -26,7 +26,7 @@ const isWithdrawal = (intent: RoutedIntent): intent is Withdrawal => intent.kind
  * in `merge` and does nothing, and a `resume-task` would take a waiting task back into a run, so both go too.
  * SQL on the backend's table because `JobBackend` cannot cancel a job yet.
  */
-const deleteQueuedJobs = (tx: Database, taskId: number) =>
+export const deleteQueuedJobs = (tx: Database, taskId: number) =>
   tx.execute(
     sql`delete from loopzero_jobs
         where name in ('run-task', 'merge-task', 'resume-task') and input->>'taskId' = ${String(taskId)}

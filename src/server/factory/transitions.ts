@@ -17,6 +17,8 @@ type PanelEvent =
   | 'retry'
   | 'retry_from_finding'
   | 'resolve'
+  /** The owner ends a handed-over or failed task as not done, with why (#1732). */
+  | 'cancel'
   | 'release'
   /** The owner writes to the task's agent, in `ask` or `guide` mode (`Facts.conversation`). */
   | 'conversation'
@@ -262,6 +264,11 @@ const NOT_RETRIED = refuse(
 )
 const NOT_RESOLVED = refuse('only a failed or handed-over task can be resolved another way')
 
+const CANCEL_BY_WITHDRAWING = refuse(
+  'a task that is queued, running or waiting for an answer is cancelled by closing its issue or removing the factory label',
+)
+const NOTHING_TO_CANCEL = refuse('this task is finished: there is nothing left to cancel')
+
 const NOT_RELEASABLE = refuse('only a finished task with a pull request can be released')
 const NOT_INTEGRATED = refuse(
   'this work was not integrated: its pull request is still waiting to be merged into the integration branch, so it is not on the pre-release branch',
@@ -463,6 +470,18 @@ const TRANSITIONS: Record<TransitionEvent, Record<TaskStage, Rule>> = {
     merge: MERGING,
     handoff: act('resolve'),
     failed: act('resolve'),
+  },
+  // What a handoff or a failure left is with a person, and the person may decide it will not be done (#1732).
+  cancel: {
+    ...each(
+      ['intake', 'sandbox', 'plan', 'build', 'push', 'verify', 'review', 'waiting'],
+      CANCEL_BY_WITHDRAWING,
+    ),
+    ...each(['merge', 'pr'], MERGING),
+    ...each(['done', 'released'], NOTHING_TO_CANCEL),
+    cancelled: refuse('this task is already cancelled'),
+    handoff: act('cancel'),
+    failed: act('cancel'),
   },
   release: {
     ...each(['intake', ...WORKING, 'waiting', 'handoff', 'failed', 'cancelled'], NOT_RELEASABLE),
