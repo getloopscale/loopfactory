@@ -971,6 +971,23 @@ describe('a backfill the owner asked for (#1101)', () => {
     expect(by.filter((s) => s === 'efficiency')).toHaveLength(PER_PASS - BACKFILL_FIRST)
   })
 
+  it("gives each open backfill its share of a pass, so a long one never holds back another scorer's", async () => {
+    const taskId = await aTask(1)
+    const old = new Date(NOW.getTime() - JUDGE_WINDOW_MS - DAY)
+    for (let i = 0; i < 20; i++) await aPass(taskId, { role: 'merger', at: old })
+    for (let i = 0; i < 20; i++) await aPass(taskId, { role: 'reviewer', at: old })
+    const span = period(JUDGE_WINDOW_MS + 2 * DAY, 0)
+    await confirmBackfill(getDb(), { ...span, scorer: 'efficiency', sample: 100 }, NOW)
+    await confirmBackfill(getDb(), { ...span, sample: 100 }, NOW)
+    const fake = new Fake()
+    await scorePasses({ ...fake.deps(), rate: () => 0 }, 'trial')
+    const by = (await verdicts()).map((v) => v.scorer)
+    // The whole pass is spent, and neither scorer gets more than one verdict over the other's half of it.
+    expect(by).toHaveLength(PER_PASS)
+    for (const scorer of ['efficiency', 'verbosity'])
+      expect(by.filter((s) => s === scorer).length).toBeGreaterThanOrEqual(PER_PASS / 2 - 1)
+  })
+
   it('adds no verdict when the same period is confirmed again after the first is done', async () => {
     const taskId = await aTask(1)
     for (let i = 0; i < 3; i++) await aPass(taskId, { role: 'reviewer' })
