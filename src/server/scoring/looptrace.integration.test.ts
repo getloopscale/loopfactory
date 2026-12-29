@@ -36,9 +36,14 @@ import { verdictPayloadOf } from '../trace/verdict-store'
 import { scorePasses, type ScoringDeps } from './apply'
 import { loopTraceStandings, nativeStandings } from './looptrace-store'
 import { saveLabel } from './calibration-store'
-import { ABSTENTION_BANDS, DECISIONS_JUDGE_MODEL, decisionsQuestion } from './decisions'
+import {
+  ABSTENTION_BANDS,
+  DECISIONS_JUDGE_MODEL,
+  DECISIONS_URL,
+  decisionsQuestion,
+} from './decisions'
 import { FAILURES_DUE } from './decide'
-import { instructionsFingerprint } from './judge'
+import { instructionsFingerprint, modelScorerJudges } from './judge'
 import { recordOutcomeLabels } from './outcome-store'
 import { scorerOf, type ScorerKey } from './scorers'
 
@@ -1185,6 +1190,8 @@ describe("a native judge LoopTrace calibrated judges its scorer's passes instead
   })
 
   it('makes no judge call for a scorer whose native evaluator passes, and files its fail evaluations as a proposal', async () => {
+    // Until LoopTrace answered 14 days in a row, the factory's own calibration must pass too (#1746).
+    await calibrated(DECISIONS_JUDGE_MODEL)
     await nativeCalibration()
     const runIds = await nativeFailures()
     const fake = new Fake()
@@ -1271,6 +1278,166 @@ describe("a native judge LoopTrace calibrated judges its scorer's passes instead
     expect(unread).toHaveLength(1)
     expect(unread[0]!.reason).toContain('503')
     expect(fake.opened).toEqual([])
+  })
+})
+
+describe('a scorer LoopTrace judges leaves the factory judge and, after 14 days, its calibration (#1746)', () => {
+  const judge = {
+    judgeModel: DECISIONS_JUDGE_MODEL,
+    fingerprint: instructionsFingerprint('efficiency', DECISIONS_JUDGE_MODEL),
+  }
+  const NATIVE = nativeEvaluatorName('efficiency', judge)
+  const onDecisions = (fake: Fake, over: Partial<ScoringDeps> = {}) =>
+    fake.deps({
+      modelOf: (scorer) =>
+        scorer === 'efficiency' || scorer === 'task_compliance'
+          ? DECISIONS_JUDGE_MODEL
+          : 'judge-model',
+      rate: (scorer) => (scorer === 'efficiency' ? 100 : 0),
+      ...over,
+    })
+  /** The native evaluator answered once on each of the `days` UTC days ending on the day of `NOW`. */
+  async function answeredOn(days: number) {
+    for (let i = 0; i < days; i++) {
+      await getDb()
+        .insert(scorerLooptraceCalibration)
+        .values({
+          scorer: 'efficiency',
+          ...judge,
+          evaluatorName: NATIVE,
+          evaluatorId: `ev-${NATIVE}`,
+          fromAt: new Date(NOW.getTime() - 30 * 24 * HOUR),
+          toAt: NOW,
+          createdAt: new Date(NOW.getTime() - i * 24 * HOUR - 10 * 60_000),
+          outcome: 'answered',
+          reason: '',
+          looptraceId: `cal-native-${i}`,
+          judgeModelSeen: 'gpt-6-luna',
+          promptHashSeen: 'sha256:native',
+          n: 40,
+          abstained: 1,
+          agreement: 0.9,
+          kappa: 0.8,
+          kappaStandardError: 0.09,
+          falsePassRate: 0.11,
+          abstentionRate: 1 / 41,
+          truncated: false,
+        })
+    }
+  }
+  /** Merger passes LoopTrace's own judge failed, enough to be due. */
+  async function nativeFailures() {
+    const taskId = await aTask(4_343)
+    const runIds: number[] = []
+    for (let i = 0; i < FAILURES_DUE; i++) runIds.push(await aPass(taskId, 'merger'))
+    const failed = runIds.map((runId, i) => ({
+      traceId: traceIdOf(runId),
+      spanId: 'root',
+      label: 'severely_wasteful',
+      score: 0,
+      explanation: `looped natively ${i}`,
+      judgeModel: 'gpt-6-luna',
+      promptHash: 'sha256:native',
+      costUsd: 0.002,
+      evaluatedAt: new Date(NOW.getTime() - 30 * 60_000).toISOString(),
+    }))
+    evaluations = (name, label) => (name === NATIVE && label === 'severely_wasteful' ? failed : [])
+  }
+
+  it('makes no call to the OpenAI API in a whole cron pass for a scorer LoopTrace judges', async () => {
+    await answeredOn(1)
+    await nativeFailures()
+    // A calibration run of the Decisions judge waits: the factory leaves it unjudged.
+    const [run] = await getDb()
+      .insert(scorerCalibration)
+      .values({ ...judge, scorer: 'efficiency', requestedBy: 'owner' })
+      .returning({ id: scorerCalibration.id })
+    const passId = await aPass(await aTask(9_898), 'merger')
+    await getDb().insert(scorerCalibrationResult).values({
+      calibrationId: run!.id,
+      runId: passId,
+      role: 'merger',
+      humanLabel: 'severely_wasteful',
+    })
+    const sent = vi.spyOn(globalThis, 'fetch')
+    const fake = new Fake()
+    const result = await scorePasses(
+      onDecisions(fake, {
+        // The real judges, with a key: a scorer on Decisions would reach OpenAI through them.
+        judge: modelScorerJudges(
+          (scorer) =>
+            scorer === 'efficiency' || scorer === 'task_compliance'
+              ? DECISIONS_JUDGE_MODEL
+              : 'judge-model',
+          { OPENAI_DECISIONS_API_KEY: 'sk-test' },
+        ),
+      }),
+      'auto',
+    )
+    const urls = sent.mock.calls.map(([input]) =>
+      typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+    )
+    sent.mockRestore()
+    expect(urls.filter((url) => url.startsWith(DECISIONS_URL))).toEqual([])
+    expect(urls.some((url) => url.includes('/evaluations'))).toBe(true)
+    expect(result.calibrated).toBe(0)
+    const [entry] = await getDb()
+      .select()
+      .from(scorerCalibrationResult)
+      .where(eq(scorerCalibrationResult.calibrationId, run!.id))
+    expect(entry!.outcome).toBeNull()
+    const [open] = await getDb()
+      .select()
+      .from(scorerCalibration)
+      .where(eq(scorerCalibration.id, run!.id))
+    expect(open!.doneAt).toBeNull()
+  })
+
+  it("still requires the factory's calibration on day 13", async () => {
+    await answeredOn(13)
+    await nativeFailures()
+    const fake = new Fake()
+    await scorePasses(onDecisions(fake), 'auto')
+    // Never calibrated in the factory: LoopTrace's failures are proposed as in trial, and nothing is filed.
+    expect(fake.opened).toEqual([])
+    const [proposal] = await proposals()
+    expect(proposal).toMatchObject({ scorer: 'efficiency', mode: 'trial', issueNumber: null })
+  })
+
+  it("files on LoopTrace's calibration alone from day 14", async () => {
+    await answeredOn(14)
+    await nativeFailures()
+    const fake = new Fake()
+    await scorePasses(onDecisions(fake), 'auto')
+    expect(fake.opened).toHaveLength(1)
+    const [proposal] = await proposals()
+    expect(proposal).toMatchObject({ scorer: 'efficiency', mode: 'auto', issueNumber: 71 })
+  })
+
+  it('a scorer LoopTrace does not judge is judged and files exactly as before', async () => {
+    // Efficiency is handed to LoopTrace with 14 days of answers; task compliance is not, on a text judge.
+    await answeredOn(14)
+    const calls: ScorerKey[] = []
+    const fake = new Fake()
+    const deps = fake.deps({
+      modelOf: (scorer) => (scorer === 'efficiency' ? DECISIONS_JUDGE_MODEL : 'judge-model'),
+      rate: (scorer) => (scorer === 'efficiency' || scorer === 'task_compliance' ? 100 : 0),
+      judge: (scorer) => async () => {
+        calls.push(scorer)
+        return { response: '{"label":"fully_compliant","reason":"fine"}', cost: 0.01 }
+      },
+    })
+    await aPass(await aTask(5_151), 'builder')
+    await scorePasses(deps, 'auto')
+    expect(calls.length).toBeGreaterThan(0)
+    expect(calls.every((scorer) => scorer === 'task_compliance')).toBe(true)
+    const verdicts = await getDb().select().from(scorerVerdict)
+    expect(verdicts.filter((v) => v.scorer === 'task_compliance').length).toBeGreaterThan(0)
+    expect(
+      verdicts
+        .filter((v) => v.scorer === 'task_compliance')
+        .every((v) => v.judgeModel === 'judge-model'),
+    ).toBe(true)
   })
 })
 

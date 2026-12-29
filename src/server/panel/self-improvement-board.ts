@@ -37,11 +37,15 @@ import { RATE_WINDOW_MS, judgeable } from '../scoring/facts'
 import {
   ABSTENTION_MAX,
   KAPPA_MIN,
+  LOOPTRACE_ALONE_DAYS,
   MIN_PAIRS,
+  answeredStreak,
+  judgedByLoopTrace,
   loopTraceStatus,
 } from '../scoring/looptrace-calibration'
 import {
   answerOf,
+  answeredDays,
   loopTraceStandings,
   nativeStandings,
   type LoopTraceStanding,
@@ -209,12 +213,26 @@ export function calibrationsOf(input: {
   looptrace?: ReadonlyMap<string, LoopTraceStanding>
   /** The native evaluator LoopTrace runs by itself for each judge (#1744), shown beside the exported one. */
   native?: ReadonlyMap<string, LoopTraceStanding>
+  /** When LoopTrace answered for each native evaluator over the last `LOOPTRACE_ALONE_DAYS` days (#1746). */
+  answered?: ReadonlyMap<string, readonly Date[]>
+  /** Each scorer's sample, a percentage; a scorer turned off is judged nowhere, and is shown as the factory's. */
+  rate?: (scorer: ScorerKey) => number
+  now?: Date
   scorers?: readonly Scorer[]
 }): ScorerCalibrationView[] {
   return (input.scorers ?? SCORERS).map((scorer) => {
     const last = input.latest.get(scorer.key)
     const standing = input.looptrace?.get(scorer.key)
     const native = input.native?.get(scorer.key)
+    const nativeName = nativeEvaluatorName(scorer.key, input.current(scorer.key))
+    // Where the scorer is judged, decided as the cron decides it (#1746).
+    const looptraceJudges = judgedByLoopTrace(
+      scorer,
+      native && answerOf(native.newest),
+      input.falsePassMax,
+      nativeName,
+      input.rate?.(scorer.key) ?? 100,
+    )
     return {
       scorer: scorer.key,
       title: scorer.title,
@@ -230,13 +248,12 @@ export function calibrationsOf(input: {
           )
         : null,
       looptraceNative: native
-        ? loopTraceView(
-            native,
-            input.falsePassMax,
-            nativeEvaluatorName(scorer.key, input.current(scorer.key)),
-            { native: true },
-          )
+        ? loopTraceView(native, input.falsePassMax, nativeName, { native: true })
         : null,
+      judgedBy: looptraceJudges ? 'looptrace' : 'factory',
+      loopTraceDays: looptraceJudges
+        ? answeredStreak(input.answered?.get(scorer.key) ?? [], input.now ?? new Date())
+        : 0,
     }
   })
 }
@@ -324,6 +341,9 @@ export async function selfImprovementBoard(
     falsePassMax: set.settings.falsePassMax,
     looptrace: await loopTraceStandings(db, current),
     native: await nativeStandings(db, current),
+    answered: await answeredDays(db, current, now),
+    rate: rateOf(set.settings),
+    now,
   })
   return {
     mode: set.settings.mode,
@@ -386,7 +406,12 @@ export async function selfImprovementBoard(
     })),
     calibration: {
       falsePassMax: set.settings.falsePassMax,
-      looptrace: { kappaMin: KAPPA_MIN, abstentionMax: ABSTENTION_MAX, minPairs: MIN_PAIRS },
+      looptrace: {
+        kappaMin: KAPPA_MIN,
+        abstentionMax: ABSTENTION_MAX,
+        minPairs: MIN_PAIRS,
+        aloneDays: LOOPTRACE_ALONE_DAYS,
+      },
       scorers: calibration,
     },
   }

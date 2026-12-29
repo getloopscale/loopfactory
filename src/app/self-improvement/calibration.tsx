@@ -142,9 +142,11 @@ function LoopTraceCalibration({ board }: { board: SelfImprovementBoard }) {
 /** One scorer's last calibration: its agreement and false-pass rate, or that it was never calibrated. */
 function ScorerCalibration({
   view,
+  aloneDays,
   onQueued,
 }: {
   view: ScorerCalibrationView
+  aloneDays: number
   onQueued: () => Promise<void>
 }) {
   const { t } = useCopy()
@@ -182,6 +184,14 @@ function ScorerCalibration({
           <Dot tone={STATUS_TONE[view.status]} />
           {k.statuses[view.status] ?? view.status}
         </span>
+      </Table.Cell>
+      <Table.Cell>
+        {k.judgedBy[view.judgedBy]}
+        {view.judgedBy === 'looptrace' ? (
+          <p className="mt-1 text-xs text-muted-foreground">
+            {k.loopTraceDays(view.loopTraceDays, aloneDays)}
+          </p>
+        ) : null}
       </Table.Cell>
       <Table.Cell numeric>{view.labelled}</Table.Cell>
       <Table.Cell numeric>{last ? rate(last.exact, last.entries) : k.none}</Table.Cell>
@@ -415,6 +425,7 @@ export function Calibration({
               <Table.Row>
                 <Table.HeaderCell>{k.scorer}</Table.HeaderCell>
                 <Table.HeaderCell>{k.status}</Table.HeaderCell>
+                <Table.HeaderCell>{k.judgedHead}</Table.HeaderCell>
                 <Table.HeaderCell>{k.labelled}</Table.HeaderCell>
                 <Table.HeaderCell>{k.exact}</Table.HeaderCell>
                 <Table.HeaderCell>{k.passFail}</Table.HeaderCell>
@@ -425,7 +436,12 @@ export function Calibration({
             </Table.Header>
             <Table.Body>
               {board.calibration.scorers.map((view) => (
-                <ScorerCalibration key={view.scorer} view={view} onQueued={reload} />
+                <ScorerCalibration
+                  key={view.scorer}
+                  view={view}
+                  aloneDays={board.calibration.looptrace.aloneDays}
+                  onQueued={reload}
+                />
               ))}
             </Table.Body>
           </Table>

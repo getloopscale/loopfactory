@@ -80,7 +80,7 @@ const verdict = (over: Partial<ScorerVerdictView> = {}): ScorerVerdictView => ({
 })
 
 /** The limits a judge's calibration in LoopTrace is held to (#1670). */
-const LIMITS = { kappaMin: 0.4, abstentionMax: 0.1, minPairs: 10 }
+const LIMITS = { kappaMin: 0.4, abstentionMax: 0.1, minPairs: 10, aloneDays: 14 }
 
 const board = (over: Partial<SelfImprovementBoard> = {}): SelfImprovementBoard => ({
   mode: 'trial',
@@ -914,6 +914,8 @@ describe('the calibration of the judges (#1235)', () => {
     },
     looptrace: null,
     looptraceNative: null,
+    judgedBy: 'factory',
+    loopTraceDays: 0,
     ...over,
   })
   const candidate: CalibrationCandidate = {
@@ -1085,6 +1087,37 @@ describe('the calibration of the judges (#1235)', () => {
     expect(within(native!).getByText(k.looptrace.kappa(0.55, null))).toBeDefined()
     expect(within(verbosity!).getByText(k.looptrace.statuses.never)).toBeDefined()
     expect(screen.getByText(k.looptrace.nativeAbout)).toBeDefined()
+  })
+
+  it('says for each scorer where it is judged, and whether its calibration still counts (#1746)', async () => {
+    calibrationPanel(
+      board({
+        calibration: {
+          falsePassMax: 0.2,
+          looptrace: LIMITS,
+          scorers: [
+            calibration({ judgedBy: 'looptrace', loopTraceDays: 13 }),
+            calibration({
+              scorer: 'task_compliance',
+              title: 'Task',
+              judgedBy: 'looptrace',
+              loopTraceDays: 14,
+            }),
+            calibration({ scorer: 'verbosity', title: 'Verbosity' }),
+          ],
+        },
+      }),
+    )
+    render(<Page />)
+    await open()
+    const table = within(screen.getByRole('table', { name: k.title }))
+    const [, efficiency, compliance, verbosity] = table.getAllByRole('row')
+    expect(within(efficiency!).getByText(k.judgedBy.looptrace)).toBeDefined()
+    expect(within(efficiency!).getByText(k.loopTraceDays(13, 14))).toBeDefined()
+    expect(within(compliance!).getByText(k.judgedBy.looptrace)).toBeDefined()
+    expect(within(compliance!).getByText(k.loopTraceDays(14, 14))).toBeDefined()
+    expect(within(verbosity!).getByText(k.judgedBy.factory)).toBeDefined()
+    expect(within(verbosity!).queryByText(k.loopTraceDays(0, 14))).toBeNull()
   })
 
   it('marks a scorer above the threshold, stale or without enough evidence as not calibrated', async () => {
