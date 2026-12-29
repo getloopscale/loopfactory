@@ -29,6 +29,8 @@ export function actionsOf(detail: TaskDetail) {
   return {
     hasPullRequest,
     canResolve,
+    // A handed-over or failed task the owner decides will not be done ends cancelled (#1732).
+    canCancel: canResolve,
     // Done but never merged (GitHub refused the pull request): the work is not delivered.
     canRetry: canResolve || (task.stage === 'done' && !task.integrated && !task.resolved),
     canWithdraw: task.stage === 'intake' && detail.sendBackPending === true,
@@ -79,15 +81,17 @@ function ActionForms({ detail, onDone }: { detail: TaskDetail; onDone: () => voi
   const [note, setNote] = useState('')
   const [waive, setWaive] = useState<string[]>([])
   const [resolution, setResolution] = useState('')
+  const [cancelReason, setCancelReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string>()
   const [bump, setBump] = useState<'patch' | 'minor' | 'major'>('patch')
   // One form at a time, and only once asked for: the buttons stay one row and the conversation keeps the height.
-  const [form, setForm] = useState<'changes' | 'resolve'>()
+  const [form, setForm] = useState<'changes' | 'resolve' | 'cancel'>()
 
   const {
     hasPullRequest,
     canResolve,
+    canCancel,
     canRetry,
     canWithdraw,
     canSendBack: canSendNotes,
@@ -106,6 +110,7 @@ function ActionForms({ detail, onDone }: { detail: TaskDetail; onDone: () => voi
       setNote('')
       setWaive([])
       setResolution('')
+      setCancelReason('')
       setForm(undefined)
       onDone()
     } catch (e) {
@@ -278,6 +283,16 @@ function ActionForms({ detail, onDone }: { detail: TaskDetail; onDone: () => voi
             {t.taskActions.resolvedAnotherWay}
           </Button>
         ) : null}
+        {canCancel ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-expanded={form === 'cancel'}
+            onClick={() => setForm(form === 'cancel' ? undefined : 'cancel')}
+          >
+            {t.taskActions.cancelTask}
+          </Button>
+        ) : null}
       </div>
       {canSendBack && form === 'changes' ? (
         <div className={`border-t border-border pt-3 ${READABLE}`}>
@@ -357,6 +372,36 @@ function ActionForms({ detail, onDone }: { detail: TaskDetail; onDone: () => voi
             onClick={() => void run('resolve', { note: resolution }, t.taskActions.resolvedMessage)}
           >
             {t.taskActions.markResolved}
+          </Button>
+        </div>
+      ) : null}
+      {canCancel && form === 'cancel' ? (
+        <div className={`border-t border-border pt-3 ${READABLE}`}>
+          <label className="block text-sm">
+            <span className="sr-only">{t.taskActions.cancelTask}</span>
+            <Textarea
+              autoFocus
+              value={cancelReason}
+              onChange={(e) => setCancelReason(e.target.value)}
+              onKeyDown={enterSends(() => {
+                if (!busy && cancelReason.trim() !== '')
+                  void run('cancel', { note: cancelReason }, t.taskActions.cancelledMessage)
+              })}
+              rows={2}
+              placeholder={t.taskActions.cancelPlaceholder}
+              className="mt-1 w-full"
+            />
+          </label>
+          <Button
+            size="sm"
+            variant="secondary"
+            className="mt-2"
+            disabled={busy || cancelReason.trim() === ''}
+            onClick={() =>
+              void run('cancel', { note: cancelReason }, t.taskActions.cancelledMessage)
+            }
+          >
+            {t.taskActions.confirmCancel}
           </Button>
         </div>
       ) : null}
