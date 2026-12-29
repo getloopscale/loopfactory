@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { parseEnv } from 'node:util'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { z } from 'zod'
-import { stagingCookie, type StagingAccess } from '../release-check/session'
+import { stagingHeaders, type StagingAccess } from '../release-check/session'
 import {
   deployStaging,
   StagingReadError,
@@ -132,10 +132,15 @@ async function check(
     await sleep(2000, undefined, { signal })
   }
   await deployment.prune()
-  const cookie = await stagingCookie(access, request, signal)
   let id = 0
   for (const journey of GATE_JOURNEYS) {
-    const response = await request(new URL(journey.path(id), access.url), { headers: { cookie } })
+    const response = await request(new URL(journey.path(id), access.url), {
+      headers: stagingHeaders(access),
+    })
+    if (response.status === 401 || response.status === 403)
+      throw new Error(
+        `${journey.name} answered ${response.status}: staging refused FACTORY_SELF_DEPLOY_STAGING_KEY (revoked, expired or not of scope self_deploy_gate)`,
+      )
     if (!response.ok) throw new Error(journey.name + ' answered ' + response.status)
     try {
       id = journey.oracle(await response.json(), id)
@@ -187,22 +192,28 @@ export async function runGate(version: Version, access: StagingAccess, deps: Gat
   }
 }
 
+/** Why the gate refuses without its key: it reaches staging only with a key of its own scope (#1756). */
+export const GATE_KEY_MISSING =
+  'The gate needs FACTORY_SELF_DEPLOY_STAGING_KEY, a machine key of scope self_deploy_gate created on the staging panel'
+
 export function gateSettings(env: NodeJS.ProcessEnv) {
   const staging = { ...env }
   const dedicated = env.FACTORY_SELF_DEPLOY_STAGING_DIR?.trim()
   const long =
     env.FACTORY_RELEASE_CHECK_MODE !== 'off' &&
     env.FACTORY_RELEASE_CHECK_STAGING_URL?.trim() &&
-    env.FACTORY_RELEASE_CHECK_STAGING_TOKEN?.trim()
+    env.FACTORY_RELEASE_CHECK_STAGING_KEY?.trim()
   if (dedicated) {
-    for (const key of ['DIR', 'URL', 'TOKEN', 'SERVICE', 'REMOTE'])
+    for (const key of ['DIR', 'URL', 'SERVICE', 'REMOTE'])
       staging['FACTORY_RELEASE_CHECK_STAGING_' + key] = env['FACTORY_SELF_DEPLOY_STAGING_' + key]
   }
+  // The gate's key is its own whichever staging it uses: the release check's key never stands in for it.
+  const key = env.FACTORY_SELF_DEPLOY_STAGING_KEY?.trim()
+  if (!key) throw new StagingReadError(GATE_KEY_MISSING)
   const url = staging.FACTORY_RELEASE_CHECK_STAGING_URL?.trim()
-  const token = staging.FACTORY_RELEASE_CHECK_STAGING_TOKEN?.trim()
   const service = staging.FACTORY_RELEASE_CHECK_STAGING_SERVICE?.trim()
-  if (!url || !token || !service || !staging.FACTORY_RELEASE_CHECK_STAGING_DIR?.trim())
-    throw new StagingReadError('The gate needs a staging checkout, service, URL and owner token')
+  if (!url || !service || !staging.FACTORY_RELEASE_CHECK_STAGING_DIR?.trim())
+    throw new StagingReadError('The gate needs a staging checkout, service and URL')
   if (long) {
     const other = env.FACTORY_RELEASE_CHECK_STAGING_DIR?.trim()
     if (
@@ -212,7 +223,7 @@ export function gateSettings(env: NodeJS.ProcessEnv) {
         env.FACTORY_RELEASE_CHECK_STAGING_SERVICE?.trim().replace(/\.service$/, '')
     )
       throw new StagingReadError(
-        'Configure FACTORY_SELF_DEPLOY_STAGING_DIR, SERVICE, URL and TOKEN for a separate gate instance',
+        'Configure FACTORY_SELF_DEPLOY_STAGING_DIR, SERVICE, URL and KEY for a separate gate instance',
       )
     if (other) {
       const database = (dir: string) =>
@@ -226,7 +237,7 @@ export function gateSettings(env: NodeJS.ProcessEnv) {
         )
     }
   }
-  return { staging, url, token }
+  return { staging, url, key }
 }
 
 function readSettings(env: NodeJS.ProcessEnv) {
@@ -239,10 +250,10 @@ function readSettings(env: NodeJS.ProcessEnv) {
 }
 
 export async function gateFromEnv(version: Version, env: NodeJS.ProcessEnv) {
-  const { staging, url, token } = readSettings(env)
+  const { staging, url, key } = readSettings(env)
   return runGate(
     version,
-    { url, token },
+    { url, key },
     {
       fetch,
       deploy: ({ tag, commit }, _signal, run) =>

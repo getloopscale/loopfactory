@@ -416,7 +416,7 @@ describe('settling a round', () => {
         const real = roundDeps(
           {
             FACTORY_RELEASE_CHECK_STAGING_URL: 'https://staging.example',
-            FACTORY_RELEASE_CHECK_STAGING_TOKEN: 'test',
+            FACTORY_RELEASE_CHECK_STAGING_KEY: 'test',
             GITHUB_APP_BOT_USER_ID: '42',
           },
           id,

@@ -372,7 +372,7 @@ it.each(['fetch', 'checkout', 'rev-parse'])(
       FACTORY_RELEASE_CHECK_STAGING_DIR: dir,
       FACTORY_RELEASE_CHECK_STAGING_SERVICE: 'gate.service',
       FACTORY_RELEASE_CHECK_STAGING_URL: 'https://gate.example',
-      FACTORY_RELEASE_CHECK_STAGING_TOKEN: 'owner',
+      FACTORY_SELF_DEPLOY_STAGING_KEY: 'lfk_gate',
     }
     const d = deps()
     const calls: string[] = []

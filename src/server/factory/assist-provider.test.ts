@@ -492,7 +492,10 @@ it('resolves current credentials for the next owner turn and a previously built 
   const model = 'openrouter/openai/gpt-4.1-mini'
   try {
     const headers = new Headers()
-    await panelSessions(secret).createSessionWeb?.(headers, { kind: 'owner', via: 'token' })
+    await panelSessions(secret).createSessionWeb?.(headers, {
+      kind: 'owner',
+      via: 'github:6766298',
+    })
     const cookie = headers.get('set-cookie')?.split(';')[0]
     const run = vi
       .spyOn(AgentRunner.prototype, 'run')

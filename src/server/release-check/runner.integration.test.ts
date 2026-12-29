@@ -172,8 +172,6 @@ describe('running a release check round', () => {
     const repository = 'o/playground'
     const fetcher: typeof fetch = async (url) => {
       const path = new URL(String(url)).pathname
-      if (path.endsWith('/login'))
-        return new Response('', { headers: { 'set-cookie': 'panel=test' } })
       if (path.endsWith('/jobs'))
         return Response.json({ repository, number: ++number, started: true })
       const task = { repository, id: number, issueNumber: number }
@@ -200,7 +198,7 @@ describe('running a release check round', () => {
           }),
           testRepositories: [repository],
           canary: (repo) =>
-            runCanary({ url: d.staging.url, token: 'test' }, repo, number + 1, {
+            runCanary({ url: d.staging.url, key: 'lfk_test' }, repo, number + 1, {
               fetcher,
               now: () => time,
               sleep: async (ms) => void (time += ms),

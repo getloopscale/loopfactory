@@ -96,6 +96,9 @@ export default function SetupPage() {
               <Button asChild size="sm" variant="secondary">
                 <Link to="/setup/people">{t.setup.openPeople}</Link>
               </Button>
+              <Button asChild size="sm" variant="secondary">
+                <Link to="/setup/machine-keys">{t.setup.openMachineKeys}</Link>
+              </Button>
               <Button size="sm" variant="secondary" onClick={report.reload}>
                 {t.setup.checkAgain}
               </Button>

@@ -16,8 +16,8 @@ import { actionDeps } from '../panel/deps'
  * Opens a release check round for the newest release of the factory's own repository that has none, whoever made
  * it: the releases are read from GitHub, not from what tasks delivered (#1190) (`release-check/`;
  * `FACTORY_RELEASE_CHECK_MODE`: `off`, `trial` by default, `auto`) and queues the `release-check-round` job that
- * runs it. A round is opened only when `FACTORY_RELEASE_CHECK_STAGING_URL` and `FACTORY_RELEASE_CHECK_STAGING_TOKEN` are
- * set: without a staging there is nowhere to run it. A round past its limit is ended first.
+ * runs it. A round is opened only when `FACTORY_RELEASE_CHECK_STAGING_URL` and `FACTORY_RELEASE_CHECK_STAGING_KEY` (a
+ * machine key of scope `release_check`, #1756) are set: without a staging there is nowhere to run it. A round past its limit is ended first.
  */
 export default defineCron('release-check', {
   schedule: '*/5 * * * *',

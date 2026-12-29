@@ -4,7 +4,7 @@ import { evaluateRoutePolicy, route, type RoutePolicy } from 'loopzero/server/de
 import { scanServerRoutes } from 'loopzero/server/scan'
 import { describe, expect, it } from 'vitest'
 
-import { creatorScope, maySee, ownerOnly, roleOf, roles } from './policy'
+import { creatorScope, maySee, ownerOnly, ownerSession, roleOf, roles } from './policy'
 
 const OWNER = { id: 'owner', role: 'owner' }
 const PM = { id: 'person:7', role: 'pm', person: 7 }
@@ -27,6 +27,30 @@ describe('ownerOnly, which guards the artifact route', () => {
     expect(ownerOnly(input(PM))).toMatchObject({ allowed: false })
     expect(ownerOnly(input(ALICE))).toMatchObject({ allowed: false })
     expect(ownerOnly(input(VIEWER))).toMatchObject({ allowed: false })
+  })
+})
+
+describe('a machine key (#1756)', () => {
+  const machine = { id: 3, name: 'round', scope: 'release_check' }
+  const inside = { id: 'owner', role: 'owner', actor: 'key:round', machine }
+  const outside = {
+    id: 'key:3',
+    role: 'machine',
+    actor: 'key:round',
+    machine,
+    refusal: 'the key round has the scope release_check and lacks the scope operator',
+  }
+  it('is the owner inside its scope, and refused naming the scope it lacks outside it', () => {
+    expect(ownerOnly(input(inside))).toBe(true)
+    expect(ownerOnly(input(outside))).toEqual({ allowed: false, reason: outside.refusal })
+    expect(roles('pm')(input(outside))).toEqual({ allowed: false, reason: outside.refusal })
+    expect(roleOf(outside as never)).toBeNull()
+  })
+  it('never manages keys: only the owner signed in with an account does', () => {
+    expect(ownerSession(input(OWNER))).toBe(true)
+    expect(ownerSession(input(inside))).toMatchObject({ allowed: false })
+    expect(ownerSession(input(outside))).toEqual({ allowed: false, reason: outside.refusal })
+    expect(ownerSession(input(PM))).toMatchObject({ allowed: false })
   })
 })
 
