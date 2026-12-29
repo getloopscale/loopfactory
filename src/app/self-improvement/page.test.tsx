@@ -110,8 +110,9 @@ const board = (over: Partial<SelfImprovementBoard> = {}): SelfImprovementBoard =
       })),
       enabled: true,
       sample: 10,
-      model: 'judge/model',
+      model: 'decisions/model',
       modelChosen: false,
+      defaultModel: 'decisions/model',
     },
     {
       scorer: 'verbosity',
@@ -123,6 +124,7 @@ const board = (over: Partial<SelfImprovementBoard> = {}): SelfImprovementBoard =
       sample: 25,
       model: 'other/judge',
       modelChosen: true,
+      defaultModel: 'judge/model',
     },
   ],
   rates: [
@@ -306,6 +308,7 @@ describe('the self-improvement page', () => {
             sample: 10,
             model: 'judge/model',
             modelChosen: false,
+            defaultModel: 'judge/model',
           },
         ],
         rates: [rate(), rate({ scorer: 'rework', title: 'Rework' })],
@@ -352,6 +355,7 @@ describe('the self-improvement page', () => {
             sample: 10,
             model: 'judge/model',
             modelChosen: false,
+            defaultModel: 'judge/model',
           },
         ],
         rates: [rate({ scorer: 'later', title: 'Later Scorer' })],
@@ -451,7 +455,7 @@ describe('the self-improvement page', () => {
     fireEvent.click(await screen.findByRole('tab', { name: c.tabs.rules }))
     fireEvent.click(card(c.scorers.efficiency ?? '').button)
     expect(screen.getByText(c.rules.sampleText(10))).toBeDefined()
-    expect(screen.getByText('judge/model')).toBeDefined()
+    expect(screen.getByText('decisions/model')).toBeDefined()
     expect(card(c.scorers.efficiency ?? '').all.queryByText(c.scorerOff)).toBeNull()
     expect(card(c.scorers.verbosity ?? '').all.getByText(c.scorerOff)).toBeDefined()
   })
@@ -547,7 +551,8 @@ describe('the settings of the self-improvement page', () => {
       s.modelOf(c.scorers.efficiency ?? ''),
     ) as HTMLInputElement
     expect(efficiency.value).toBe('')
-    expect(efficiency.placeholder).toBe(s.modelDefault('judge/model'))
+    // Each scorer names its own default: efficiency's is not the board's.
+    expect(efficiency.placeholder).toBe(s.modelDefault('decisions/model'))
   })
 
   it('saves the mode the owner picks, and asks for nothing when it is the one in force', async () => {

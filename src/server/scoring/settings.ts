@@ -4,7 +4,7 @@ import { modeFromEnv, type CoordinatorMode } from '../coordinator/mode'
 
 import { DEFAULT_FALSE_PASS_MAX } from './calibration'
 import { sampleRate } from './decide'
-import { scorerModel } from './judge-model'
+import { defaultJudgeModel } from './judge-model'
 import { SCORERS, SCORER_KEYS, type ScorerKey } from './scorers'
 
 /**
@@ -111,6 +111,8 @@ export type ScorerSetting = {
   model: string
   /** Whether the owner chose the model, or it is the default. */
   modelChosen: boolean
+  /** The model it runs on when the owner chose none. */
+  defaultModel: string
 }
 
 export type Settings = {
@@ -123,17 +125,18 @@ export type Settings = {
 /** The settings in force: what was saved over what the environment says. */
 export function resolve(saved: SavedSettings, env: NodeJS.ProcessEnv): Settings {
   const sample = sampleRate(env)
-  const model = scorerModel(env)
   return {
     mode: saved.mode ?? modeFromEnv(env, 'FACTORY_SELF_IMPROVEMENT_MODE'),
     scorers: SCORERS.map((scorer) => {
       const own = saved.scorers?.[scorer.key]
+      const defaultModel = defaultJudgeModel(scorer.key, env)
       return {
         scorer: scorer.key,
         enabled: own?.enabled ?? true,
         sample: own?.sample ?? sample,
-        model: own?.model ?? model,
+        model: own?.model ?? defaultModel,
         modelChosen: own?.model !== undefined,
+        defaultModel,
       }
     }),
     falsePassMax: saved.falsePassMax ?? DEFAULT_FALSE_PASS_MAX,
@@ -155,4 +158,4 @@ export const rateOf =
 export const modelOf =
   (settings: Settings, env: NodeJS.ProcessEnv) =>
   (scorer: ScorerKey): string =>
-    of(settings, scorer)?.model ?? scorerModel(env)
+    of(settings, scorer)?.model ?? defaultJudgeModel(scorer, env)

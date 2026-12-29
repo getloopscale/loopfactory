@@ -401,11 +401,20 @@ reads that file, not a convention.
   the roles it judges and its labels); `facts.ts` reads and decides nothing, `decide.ts` is pure and `apply.ts` is the
   only module with side effects. A scorer judges a pass of a task (never an answer to the owner or a quota stop) when
   `sampled` picks it at `FACTORY_SCORER_SAMPLE` percent (10 by default, by a hash of the pass and the scorer), once it
-  is `SETTLE_MS` old and inside `JUDGE_WINDOW_MS`, at most `PER_PASS` verdicts a pass. The judge is a one-round
-  assistant with no tools and no knowledge (`SCORER_SPECS` in `scoring/judge.ts`, on `FACTORY_SCORER_MODEL` or the
-  coordinator's model): it reads the numbers of the pass and its stored steps (`evidence.ts`, the start and the end of
-  a long one), and the issue only for a scorer with `needsIssue`. `parseVerdict` reads `{"label","reason","cause"}`
-  with a label of the scorer's own; anything else is an `error` verdict. Every verdict is a `scorer_verdict` row, one
+  is `SETTLE_MS` old and inside `JUDGE_WINDOW_MS`, at most `PER_PASS` verdicts a pass. The judge reads the
+  numbers of the pass and its stored steps (`evidence.ts`, the start and the end of a long one), and the issue only for
+  a scorer with `needsIssue`. A judge on a text model is a one-round assistant with no tools and no knowledge
+  (`SCORER_SPECS` in `scoring/judge.ts`, on `FACTORY_SCORER_MODEL` or the coordinator's model), and `parseVerdict`
+  reads `{"label","reason","cause"}` with a label of the scorer's own; anything else is an `error` verdict. A judge
+  on `openai/gpt-6-luna` (`DECISIONS_JUDGE_MODEL`, the default for `efficiency` and `task_compliance`, over
+  `FACTORY_SCORER_MODEL`; `defaultJudgeModel` in `judge-model.ts`) is OpenAI's Decisions API (`scoring/decisions.ts`,
+  #1706) with `OPENAI_DECISIONS_API_KEY`: one `choice` question built from `scorerInstructions` (its label list turned
+  into the choices, the could-not-tell sentence and the JSON format dropped), and `readDecision` turns the answer into
+  the verdict. A refusal, or a probability of the passing labels inside the scorer's `ABSTENTION_BANDS`, is the label
+  that could not tell; under the band the most probable failing label, at or above it the most probable passing one.
+  Its reason only states the choice, the probabilities and the band, since Decisions gives none, and the verdict
+  keeps `pass_probability` and `confidence`. A scorer with no band gets no Decisions judge. Its fingerprint covers the
+  question and the band (`decisionsFingerprint`), so its calibrations and LoopTrace evaluator are never a text judge's. Every verdict is a `scorer_verdict` row, one
   per pass and scorer. A scorer with `subject: 'task'` (`rework`, #1236) judges a whole task instead of
   one pass: a task in `done` or `released` that waits for no check or integration (`awaiting_ci_sha`), whose last stage
   is in the period and `SETTLE_MS` old (`FINISHED_STAGES`, `finishedTaskPasses` in `facts.ts`), once, with its verdict on
@@ -464,7 +473,9 @@ reads that file, not a convention.
   candidates keep only a person's labels.
   With tracing on, LoopTrace calibrates each judge too (#1670). `recordVerdict` (`trace/verdict-store.ts`) queues an
   `export-trace` with `verdict` in the transaction that records a judged verdict, and the job sends one new span on
-  the pass's trace with `eval.<evaluator>.label`, `abstain` for the label that could not tell (`trace/verdict.ts`).
+  the pass's trace with `eval.<evaluator>.label`, `abstain` for the label that could not tell (`trace/verdict.ts`),
+  and `.score`, the verdict's `pass_probability` when its judge gave one (an abstention's too), or else the label's
+  score; LoopTrace calibrates from the label alone.
   The evaluator is the judge's own (#1706): `judgeEvaluatorName` in `trace/evaluators.ts` names it after the scorer
   and the first 8 hex digits of a sha256 of the verdict's `judge_model` and `fingerprint`, inside LoopTrace's
   `^[a-z0-9_-]{1,64}$`, the span id is keyed by that name, and a verdict with no fingerprint is not sent. Each

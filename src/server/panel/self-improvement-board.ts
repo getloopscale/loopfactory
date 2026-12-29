@@ -66,6 +66,7 @@ function settingOf(settings: Settings, key: string) {
     sample: own.sample,
     model: own.model,
     modelChosen: own.modelChosen,
+    defaultModel: own.defaultModel,
   }
 }
 
@@ -296,7 +297,7 @@ export async function selfImprovementBoard(
   const model = modelOf(set.settings, process.env)
   const current = (scorer: ScorerKey) => ({
     judgeModel: model(scorer),
-    fingerprint: instructionsFingerprint(scorer),
+    fingerprint: instructionsFingerprint(scorer, model(scorer)),
   })
   const calibration = calibrationsOf({
     latest: await latestCalibrations(db),
