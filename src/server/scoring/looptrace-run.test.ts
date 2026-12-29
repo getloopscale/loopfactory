@@ -274,6 +274,17 @@ describe('a native evaluator runs once over the passes that already have a truth
     expect(lt.calls).toHaveLength(1)
   })
 
+  it('asks no run, and records none, for an evaluator that is not a native one', async () => {
+    const store = new MemoryStore(seeded())
+    const lt = looptrace()
+    await runNativeOnce({ store, looptrace: lt.judges, now: NOW }, efficiency, judge, {
+      id: 'ev-exported',
+      name: 'efficiency_594ebba4',
+    })
+    expect(lt.calls).toEqual([])
+    expect(store.runs.size).toBe(0)
+  })
+
   it('records a run over no pass when none of the period holds a truth', async () => {
     const store = new MemoryStore([])
     const lt = looptrace()

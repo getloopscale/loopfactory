@@ -81,6 +81,14 @@ export function evaluatorsToAsk(
   return out
 }
 
+/**
+ * Whether an evaluator gets its one run over the passes that already have a truth (#1754): only a native evaluator
+ * LoopTrace answered as the one the factory asked for. The exported one holds the factory's verdicts and never runs,
+ * and a refused one may not be the judge's, so the factory would pay for verdicts it cannot read as the judge's.
+ */
+export const runsOnce = (asked: EvaluatorToAsk, refused: string | undefined): boolean =>
+  asked.kind === 'native' && refused === undefined
+
 async function askOne(
   deps: { db: Database; looptrace: LoopTraceJudges; now: Date },
   scorer: Scorer,
@@ -114,7 +122,7 @@ async function askOne(
       })
       return
     }
-    if (asked.kind === 'native') {
+    if (runsOnce(asked, refused)) {
       // The first time under this name, LoopTrace judges the passes that already have a truth (#1754).
       await runNativeOnce(
         { store: dbNativeRunStore(deps.db), looptrace: deps.looptrace, now: deps.now },

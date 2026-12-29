@@ -340,6 +340,23 @@ class Fake {
 const rows = () =>
   getDb().select().from(scorerLooptraceCalibration).orderBy(scorerLooptraceCalibration.id)
 const proposals = () => getDb().select().from(improvementProposal).orderBy(improvementProposal.id)
+/** Every run request the stub received (#1754), and the run rows the factory keeps. */
+const runRequests = () =>
+  seen.filter((s) => s.method === 'POST' && /^\/v1\/lens\/evaluators\/[^/]+\/run$/.test(s.path))
+const runRows = () => getDb().select().from(scorerLooptraceRun)
+/** A pass of efficiency's and task_compliance's roles with an outcome truth of each, so a run would have work. */
+async function truthPass() {
+  const runId = await aPass(await aTask(17_540), 'builder')
+  for (const [scorer, label] of [
+    ['efficiency', 'efficient'],
+    ['task_compliance', 'fully_compliant'],
+  ] as const) {
+    await getDb()
+      .insert(scorerCalibrationLabel)
+      .values({ runId, scorer, label, labelledBy: 'outcome', source: 'outcome', labelledAt: NOW })
+  }
+  return runId
+}
 
 describe('verdicts reach LoopTrace (#1670)', () => {
   it('queues one span per verdict, once, and sends a judge that could not tell as abstain', async () => {
@@ -610,6 +627,7 @@ describe('only a judge LoopTrace calibrates against its own truth files in auto 
   })
 
   it('files nothing when the LoopTrace evaluator runs on its own, since its verdicts are not the judge’s', async () => {
+    await truthPass()
     evaluator = (name) => evaluatorRecord(name, { autoEnabled: true })
     const fake = new Fake()
     await scorePasses(fake.deps(), 'auto')
@@ -617,6 +635,9 @@ describe('only a judge LoopTrace calibrates against its own truth files in auto 
     const [row] = (await rows()).filter((r) => r.scorer === 'efficiency')
     expect(row).toMatchObject({ outcome: 'refused' })
     expect(row!.reason).toContain('autoEnabled')
+    // An exported evaluator, refused or not, is never run (#1754).
+    expect(runRequests()).toEqual([])
+    expect(await runRows()).toEqual([])
   })
 
   it("falls back to the factory's own calibration when LoopTrace is unreached, and records why", async () => {
@@ -721,6 +742,7 @@ describe('only a judge LoopTrace calibrates against its own truth files in auto 
   })
 
   it('refuses an evaluator LoopTrace answers under another name', async () => {
+    await truthPass()
     evaluator = () => evaluatorRecord('efficiency')
     const fake = new Fake()
     await scorePasses(fake.deps(), 'auto')
@@ -728,6 +750,20 @@ describe('only a judge LoopTrace calibrates against its own truth files in auto 
     const [row] = (await rows()).filter((r) => r.scorer === 'efficiency')
     expect(row).toMatchObject({ outcome: 'refused', evaluatorName: EFFICIENCY })
     expect(row!.reason).toContain('efficiency')
+    expect(runRequests()).toEqual([])
+    expect(await runRows()).toEqual([])
+  })
+
+  it('asks no run for the exported evaluator it accepts, with passes that hold a truth (#1754)', async () => {
+    await truthPass()
+    const fake = new Fake()
+    await scorePasses(fake.deps(), 'trial')
+    expect((await rows()).filter((r) => r.scorer === 'efficiency')[0]).toMatchObject({
+      outcome: 'answered',
+      evaluatorName: EFFICIENCY,
+    })
+    expect(runRequests()).toEqual([])
+    expect(await runRows()).toEqual([])
   })
 })
 
@@ -821,6 +857,7 @@ describe('LoopTrace runs each Decisions judge by itself too, side by side, and f
   })
 
   it('creates no native evaluator, and asks only the exported one, when no key variable is configured', async () => {
+    await truthPass()
     delete process.env.FACTORY_LOOPTRACE_JUDGE_KEY_ENV
     const fake = new Fake()
     await scorePasses(onDecisions(fake), 'trial')
@@ -830,6 +867,29 @@ describe('LoopTrace runs each Decisions judge by itself too, side by side, and f
     expect(
       (await rows()).filter((r) => r.scorer === 'efficiency').map((r) => r.evaluatorName),
     ).toEqual([EXPORTED])
+    // Nor any run over the passes that hold a truth (#1754).
+    expect(runRequests()).toEqual([])
+    expect(await runRows()).toEqual([])
+  })
+
+  it('asks no run for a native evaluator it refuses, though passes hold a truth (#1754)', async () => {
+    await truthPass()
+    evaluator = (name) =>
+      name.includes('_native_')
+        ? evaluatorRecord(name, { kind: 'rule', enabled: true, autoEnabled: true })
+        : evaluatorRecord(name)
+    const fake = new Fake()
+    await scorePasses(onDecisions(fake), 'trial')
+    expect((await rows()).filter((r) => r.evaluatorName === NATIVE).map((r) => r.outcome)).toEqual([
+      'refused',
+    ])
+    expect(runRequests()).toEqual([])
+    expect(await runRows()).toEqual([])
+
+    // Not on a later pass either, and none for the exported evaluator, which is accepted.
+    fake.at = new Date(NOW.getTime() + 2 * HOUR)
+    await scorePasses(onDecisions(fake), 'trial')
+    expect(runRequests()).toEqual([])
   })
 
   it("stores the calibration of the native evaluator under its own name and never in place of the exported one's", async () => {
@@ -975,6 +1035,8 @@ describe('a new native evaluator runs once over the passes that already have a t
       { traceIds: [traceIdOf(builder), traceIdOf(merger)] },
     ])
     expect(runs(COMPLIANCE_NATIVE).map((s) => s.body)).toEqual([{ traceIds: [traceIdOf(builder)] }])
+    // Only the two native evaluators were run, never an exported one.
+    expect(runRequests()).toHaveLength(2)
     const [row] = await getDb()
       .select()
       .from(scorerLooptraceRun)

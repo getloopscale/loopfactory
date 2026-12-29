@@ -1,4 +1,5 @@
 import {
+  isNativeEvaluatorName,
   LoopTraceRateLimited,
   LoopTraceUnreached,
   type JudgeIdentity,
@@ -188,6 +189,8 @@ export async function runNativeOnce(
   judge: JudgeIdentity,
   evaluator: { id: string; name: string },
 ): Promise<void> {
+  // Only LoopTrace's own judge is run: an exported evaluator holds the factory's verdicts and judges nothing.
+  if (!isNativeEvaluatorName(evaluator.name)) return
   const run = await deps.store.get(evaluator.name)
   if (!run) {
     const period = calibrationPeriod(deps.now)
