@@ -48,16 +48,18 @@ describe('the login page', () => {
     expect(screen.queryByRole('button')).toBeNull()
   })
 
-  it('says the status could not be read', async () => {
+  it('says the status could not be read, with no token field to fall back on', async () => {
     serveStatus(500)
-    render(<Page />)
+    const { container } = render(<Page />)
     expect((await screen.findByRole('status')).textContent).toBe(en.login.statusFailed)
+    expect(container.querySelector('input')).toBeNull()
+    expect(screen.queryByRole('button')).toBeNull()
   })
 })
 
 describe('the login page in Portuguese', () => {
-  it('labels its account buttons in Portuguese', async () => {
-    serveStatus({ configured: true, providers: ['google'] })
+  it('names each account it offers in Portuguese', async () => {
+    serveStatus({ configured: true, providers: ['github', 'google'] })
     window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
     render(
       <CopyProvider>
@@ -65,6 +67,7 @@ describe('the login page in Portuguese', () => {
       </CopyProvider>,
     )
     expect(await screen.findByRole('link', { name: ptBR.login.withGoogle })).toBeTruthy()
+    expect(screen.getByRole('link', { name: ptBR.login.withGithub })).toBeTruthy()
   })
 
   it('explains the missing configuration in Portuguese', async () => {
@@ -95,7 +98,7 @@ describe('the login page in Portuguese', () => {
     expect(screen.queryByRole('link', { name: en.login.withGithub })).toBeNull()
   })
 
-  it('lets the owner in with a provider', async () => {
+  it('lets the owner in with a provider even when no token is configured', async () => {
     serveStatus({ configured: false, providers: ['github'] })
     render(<Page />)
     expect(await screen.findByRole('link', { name: en.login.withGithub })).toBeTruthy()
@@ -115,4 +118,14 @@ describe('the login page in Portuguese', () => {
     render(<Page />)
     expect((await screen.findByRole('alert')).textContent).toBe(en.login.providerFailed)
   })
+})
+
+it('sends nothing but the status read: each account starts its sign-in as a link', async () => {
+  serveStatus({ configured: true, providers: ['github'] })
+  render(<Page />)
+  const github = await screen.findByRole('link', { name: en.login.withGithub })
+  expect(github.getAttribute('href')).toBe('/api/panel/auth/github/start')
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(vi.mocked(fetch).mock.calls[0]?.[0]).toBe('/api/panel/login')
+  expect(vi.mocked(fetch).mock.calls[0]?.[1]?.method ?? 'GET').toBe('GET')
 })

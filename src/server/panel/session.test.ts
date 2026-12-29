@@ -1,6 +1,9 @@
 import { createSessionManagerWeb } from 'loopzero/server/auth'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { mintKey } from './machine-keys'
+import { panelSessions } from './oauth'
+import * as session from './session'
 import {
   logoutHeaders,
   namesAccount,
@@ -12,6 +15,7 @@ import {
 const SECRET = 's'.repeat(40)
 const env = { FACTORY_PANEL_SECRET: SECRET }
 
+const cookieOf = (headers: Headers) => (headers.get('set-cookie') ?? '').split(';')[0]
 const nodeRequest = (cookie: string) => ({ headers: { cookie } }) as never
 
 /** A panel cookie sealed with the secret, holding whatever shape a sign-in once wrote. */
@@ -25,13 +29,76 @@ async function cookieWith(session: object, secret = SECRET): Promise<string> {
   return (headers.get('set-cookie') ?? '').split(';')[0] as string
 }
 
+/** The headers of an owner sign-in with an account, as the OAuth callback writes them. */
+async function accountSignIn(via = 'github:6766298', secret = SECRET): Promise<Headers> {
+  const headers = new Headers()
+  await panelSessions(secret).createSessionWeb?.(headers, { kind: 'owner', via })
+  return headers
+}
+
+describe('the token login is gone (#1756)', () => {
+  it('exports no token comparison and no token sign-in', () => {
+    expect(session).not.toHaveProperty('tokenMatches')
+    expect(session).not.toHaveProperty('login')
+    expect(session).not.toHaveProperty('loginConfigured')
+    expect(session).not.toHaveProperty('NOT_CONFIGURED')
+  })
+
+  it('never takes a machine key sent as the panel cookie', async () => {
+    const { key } = mintKey({ name: 'gate', scope: 'self_deploy_gate', days: 30 }, 'owner:github:1')
+    expect(await sessionFromNodeRequest(nodeRequest(`loopfactory_panel=${key}`), env)).toBeNull()
+    expect(await ownerFromNodeRequest(nodeRequest(`loopfactory_panel=${key}`), env)).toBe(false)
+  })
+})
+
+describe('an account sign-in', () => {
+  it('issues an HttpOnly session cookie, and that cookie signs the owner in', async () => {
+    const headers = await accountSignIn()
+    const cookie = cookieOf(headers)
+    expect(cookie).toMatch(/^loopfactory_panel=/)
+    expect(headers.get('set-cookie')).toMatch(/HttpOnly/i)
+    expect(await ownerFromNodeRequest(nodeRequest(cookie), env)).toBe(true)
+  })
+
+  it('issues an account cookie that lasts one week', async () => {
+    const headers = await accountSignIn()
+    expect(headers.get('set-cookie')).toMatch(/(^|;\s*)Max-Age=604800(;|$)/i)
+  })
+
+  it('signs nobody in while the secret is missing or too short, instead of letting anyone in', async () => {
+    const cookie = cookieOf(await accountSignIn())
+    expect(await sessionFromNodeRequest(nodeRequest(cookie), {})).toBeNull()
+    expect(
+      await sessionFromNodeRequest(nodeRequest(cookie), { FACTORY_PANEL_SECRET: 'short' }),
+    ).toBeNull()
+    expect(await sessionFromNodeRequest(nodeRequest(cookie), env)).toEqual({
+      owner: true,
+      via: 'github:6766298',
+    })
+  })
+
+  describe('in production', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs()
+    })
+
+    it('issues the account cookie with Secure', async () => {
+      vi.stubEnv('NODE_ENV', 'production')
+      // In production LoopZero refuses a secret that does not look generated.
+      const secret = '3f9a1c7e5b2d8046af13ce97b5d20e8c4a6f1b3d9e7c5a20'
+      const headers = await accountSignIn('google:boss@example.com', secret)
+      expect(headers.get('set-cookie')).toMatch(/(^|;\s*)Secure(;|$)/i)
+    })
+  })
+})
+
 describe('the owner session', () => {
   it('signs in the owner whose cookie names the account that proved it', async () => {
     const cookie = await cookieWith({ owner: true, via: 'github:6766298' })
     expect(await ownerFromNodeRequest(nodeRequest(cookie), env)).toBe(true)
   })
 
-  it('is nobody for a cookie the token login wrote, or one that names no account (#1756)', async () => {
+  it('is nobody for a cookie the token login wrote, or one that names no account', async () => {
     for (const session of [
       { owner: true, via: 'token' },
       { owner: true },
@@ -58,7 +125,10 @@ describe('the owner session', () => {
     expect(await ownerFromNodeRequest(nodeRequest('loopfactory_panel=forged'), env)).toBe(false)
     const cookie = await cookieWith({ owner: true, via: 'google:boss@example.com' })
     expect(
-      await ownerFromNodeRequest(nodeRequest(cookie), { FACTORY_PANEL_SECRET: 'x'.repeat(40) }),
+      await ownerFromNodeRequest(nodeRequest(cookie), {
+        ...env,
+        FACTORY_PANEL_SECRET: 'x'.repeat(40),
+      }),
     ).toBe(false)
     expect(await ownerFromNodeRequest(nodeRequest(cookie), {})).toBe(false)
   })

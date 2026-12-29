@@ -92,6 +92,22 @@ describe('reaching the staging panel (#1756)', () => {
     },
   )
 
+  it('keeps no cookie the panel sets: a pass carries only its key', async () => {
+    const { deps, specs } = world(
+      {},
+      () =>
+        new Response('{}', {
+          headers: { 'set-cookie': 'loopfactory_panel=sealed; Path=/; HttpOnly' },
+        }),
+    )
+
+    await agentWith(deps, ACCESS)('Do the journey.', 'explorer')
+
+    const staging = specs[0].egress?.find((rule) => rule.domain === 'staging.example')
+    expect(staging?.headers).toEqual({ authorization: `Bearer ${KEY}` })
+    expect(JSON.stringify(specs[0].egress)).not.toContain('sealed')
+  })
+
   it('cancels the check when its signal is aborted', async () => {
     const controller = new AbortController()
     controller.abort()
@@ -109,7 +125,7 @@ describe('reaching the staging panel (#1756)', () => {
 })
 
 describe('what a pass may reach', () => {
-  it('signs only the staging host, with its key as a bearer, and leaves GitHub and npm unsigned', () => {
+  it('signs only the staging host, and leaves GitHub and npm unsigned', () => {
     const agent = [{ domain: 'api.provider.example', headers: { 'x-api-key': 'k' } }]
 
     expect(passEgress(ACCESS, agent)).toEqual([
@@ -240,11 +256,12 @@ describe('one agent pass', () => {
     expect(stops()).toBe(1)
   })
 
-  it('keeps the key out of the prompt and puts it only on the firewall', async () => {
+  it('keeps the token and the cookie out of the prompt', async () => {
     const { deps, inputs, specs } = world()
 
     await agentWith(deps, ACCESS)('Do the journey.', 'explorer')
 
+    expect(JSON.stringify(inputs)).not.toMatch(/the-owner-token|sealed/)
     expect(JSON.stringify(inputs)).not.toContain(KEY)
     expect(JSON.stringify(specs[0].egress)).toContain(`Bearer ${KEY}`)
   })
