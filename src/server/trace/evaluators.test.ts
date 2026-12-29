@@ -11,7 +11,7 @@ import { EVALUATOR_NAME, judgeEvaluatorName } from './evaluators'
 
 const recorded = JSON.parse(
   readFileSync(
-    join(__dirname, '../../test/recorded/looptrace-31f18d9-2026-12-28-openapi.json'),
+    join(__dirname, '../../test/recorded/looptrace-v0.72.1-openapi.json'),
     'utf8',
   ),
 ) as {
