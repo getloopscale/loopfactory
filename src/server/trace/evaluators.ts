@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 
 import { traceBase, traceHeaders, traceUrl, TRACE_ROUTES, type TraceEnv } from './contract'
+import { OPERATION_ATTRIBUTE } from './spans'
 
 /** The names LoopTrace accepts for an evaluator (`EvaluatorRecord.name`); none holds a dot, which `eval.<name>.*` needs. */
 export const EVALUATOR_NAME = /^[a-z0-9_-]{1,64}$/
@@ -36,6 +37,74 @@ export function judgeEvaluatorName(scorer: string, judge: JudgeIdentity): string
   }
   return name
 }
+
+/** What sets a native evaluator's name apart from the exported one's (#1744). */
+const NATIVE = '_native_'
+
+/**
+ * The evaluator LoopTrace runs by itself for a judge (#1744), beside the one that holds the verdicts the factory
+ * sends: the scorer, `_native_` and the same hash as `judgeEvaluatorName`, so it changes when the judge does.
+ */
+export function nativeEvaluatorName(scorer: string, judge: JudgeIdentity): string {
+  const exported = judgeEvaluatorName(scorer, judge)
+  const name = `${scorer}${NATIVE}${exported.slice(scorer.length + 1)}`
+  if (!EVALUATOR_NAME.test(name)) {
+    throw new Error(
+      `the evaluator name ${name} is not one LoopTrace accepts (${EVALUATOR_NAME.source})`,
+    )
+  }
+  return name
+}
+
+/** Whether an evaluator is one LoopTrace runs by itself (#1744), never one that holds the factory's verdicts. */
+export const isNativeEvaluatorName = (name: string | null): boolean =>
+  name !== null && name.includes(NATIVE)
+
+/** What a native `decisions` evaluator judges with: the scorer's own question, labels, band, roles and sample. */
+export type NativeEvaluatorInput = {
+  name: string
+  /** The model the Decisions API takes. */
+  model: string
+  question: {
+    name: string
+    type: 'choice'
+    instructions: string
+    choices: { value: string; description: string }[]
+  }
+  labels: { pass: string[]; fail: string[] }
+  /** The label of a verdict whose passing probability falls inside the band, or a refusal. */
+  abstainLabel: string
+  abstentionBand: { from: number; to: number }
+  /** The agent roles the scorer judges: only their passes are judged. */
+  roles: readonly string[]
+  /** The share of the passes judged, from 0 to 1. */
+  sampling: number
+}
+
+/**
+ * The body of the native evaluator (#1744, loop-trace #102): a `decisions` evaluator that runs on its own over the
+ * pass spans of the scorer's roles, at the scorer's sample. Nothing in it depends on time, so a pass with nothing
+ * changed sends the same body and LoopTrace's upsert by name changes nothing.
+ */
+export const nativeEvaluatorBody = (input: NativeEvaluatorInput) => ({
+  name: input.name,
+  kind: 'decisions',
+  config: {
+    model: input.model,
+    question: input.question,
+    labels: { pass: [...input.labels.pass], fail: [...input.labels.fail] },
+    abstainLabel: input.abstainLabel,
+    abstentionBand: { from: input.abstentionBand.from, to: input.abstentionBand.to },
+  },
+  target: '',
+  enabled: true,
+  autoEnabled: true,
+  sampling: input.sampling,
+  filter: [
+    { attribute: OPERATION_ATTRIBUTE, op: 'eq', value: 'invoke_agent' },
+    { attribute: 'factory.role', op: 'in', values: [...input.roles] },
+  ],
+})
 
 /** What the factory reads of an `EvaluatorRecord`. */
 export const evaluatorAnswerSchema = z.object({
@@ -94,6 +163,8 @@ export class LoopTraceUnreached extends Error {
 export type LoopTraceJudges = {
   /** The evaluator that holds a judge's verdicts, created or put back as the factory keeps it. */
   evaluator(name: string): Promise<EvaluatorAnswer>
+  /** The evaluator LoopTrace runs by itself for a judge (#1744), created or put back as the body says. */
+  nativeEvaluator(input: NativeEvaluatorInput): Promise<EvaluatorAnswer>
   calibrate(evaluatorId: string, ask: CalibrationAsk): Promise<CalibrationAnswer>
 }
 
@@ -165,6 +236,13 @@ export function loopTraceJudges(
         evaluatorBody(name),
         evaluatorAnswerSchema,
         `the evaluator ${name}`,
+      ),
+    nativeEvaluator: (input) =>
+      post(
+        traceUrl(base, TRACE_ROUTES.evaluator),
+        nativeEvaluatorBody(input),
+        evaluatorAnswerSchema,
+        `the evaluator ${input.name}`,
       ),
     calibrate: (evaluatorId, ask) =>
       post(

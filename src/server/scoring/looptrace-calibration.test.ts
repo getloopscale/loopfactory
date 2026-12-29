@@ -77,6 +77,18 @@ describe('loopTraceStatus', () => {
     )
   })
 
+  it('lets a native evaluator name the model and prompt it calls itself (#1744)', () => {
+    const named = { ...good, judgeModelSeen: 'gpt-6-luna', promptHashSeen: 'sha256:abc' }
+    expect(loopTraceStatus(named, 0.2, evaluator, { native: true })).toBe('calibrated')
+    expect(loopTraceStatus({ ...named, kappa: 0.1 }, 0.2, evaluator, { native: true })).toBe(
+      'low_agreement',
+    )
+    expect(loopTraceStatus(named, 0.2, 'efficiency_native_0a1b2c3d', { native: true })).toBe(
+      'other_judge',
+    )
+    expect(loopTraceStatus(named, 0.2, evaluator)).toBe('other_judge')
+  })
+
   it("counts no answer LoopTrace gave about another judge's evaluator, nor one that names none", () => {
     // An answer for the evaluator of another model or other instructions is not this judge's.
     expect(loopTraceStatus({ ...good, evaluatorName: 'efficiency_ffffffff' }, 0.2, evaluator)).toBe(

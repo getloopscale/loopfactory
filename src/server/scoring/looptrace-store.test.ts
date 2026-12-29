@@ -1,0 +1,63 @@
+import { describe, expect, it } from 'vitest'
+
+import { judgeEvaluatorName, nativeEvaluatorName } from '../trace/evaluators'
+
+import { DECISIONS_JUDGE_MODEL } from './decisions'
+import { instructionsFingerprint } from './judge'
+import { evaluatorsToAsk, nativeNotOurs } from './looptrace-store'
+import { SCORERS, scorerOf } from './scorers'
+
+const decisions = (scorer: Parameters<typeof instructionsFingerprint>[0]) => ({
+  judgeModel: DECISIONS_JUDGE_MODEL,
+  fingerprint: instructionsFingerprint(scorer, DECISIONS_JUDGE_MODEL),
+})
+
+describe('the evaluators a pass asks LoopTrace about (#1744)', () => {
+  it('asks the exported and the native evaluator of a judge on Decisions', () => {
+    for (const key of ['efficiency', 'task_compliance'] as const) {
+      const judge = decisions(key)
+      const asked = evaluatorsToAsk(scorerOf(key)!, judge, 40)
+      expect(asked.map((a) => [a.kind, a.name])).toEqual([
+        ['exported', judgeEvaluatorName(key, judge)],
+        ['native', nativeEvaluatorName(key, judge)],
+      ])
+      const native = asked[1]!
+      expect(native.kind === 'native' && native.input.sampling).toBe(0.4)
+    }
+  })
+
+  it('asks only the exported evaluator of a text judge, or of a scorer with no band measured', () => {
+    const text = { judgeModel: 'anthropic/claude-haiku-5.5', fingerprint: 'a1b2c3d4e5f60718' }
+    for (const scorer of SCORERS) {
+      expect(evaluatorsToAsk(scorer, text, 40).map((a) => a.kind)).toEqual(['exported'])
+    }
+    for (const key of ['verbosity', 'rework'] as const) {
+      expect(evaluatorsToAsk(scorerOf(key)!, decisions(key), 40).map((a) => a.kind)).toEqual([
+        'exported',
+      ])
+    }
+  })
+})
+
+describe('nativeNotOurs', () => {
+  it('takes a decisions evaluator under its own name, though it runs on its own', () => {
+    expect(
+      nativeNotOurs(
+        { name: 'efficiency_native_0a1b2c3d', kind: 'decisions' },
+        'efficiency_native_0a1b2c3d',
+      ),
+    ).toBeUndefined()
+  })
+
+  it('refuses another name or another kind', () => {
+    expect(
+      nativeNotOurs({ name: 'efficiency', kind: 'decisions' }, 'efficiency_native_0a1b2c3d'),
+    ).toContain('efficiency')
+    expect(
+      nativeNotOurs(
+        { name: 'efficiency_native_0a1b2c3d', kind: 'rule' },
+        'efficiency_native_0a1b2c3d',
+      ),
+    ).toContain('rule')
+  })
+})

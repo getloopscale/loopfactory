@@ -4,10 +4,17 @@ import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
+import { ABSTENTION_BANDS, DECISIONS_JUDGE_MODEL, nativeEvaluatorOf } from '../scoring/decisions'
 import { instructionsFingerprint } from '../scoring/judge'
-import { SCORERS } from '../scoring/scorers'
+import { SCORERS, scorerOf } from '../scoring/scorers'
 
-import { EVALUATOR_NAME, judgeEvaluatorName } from './evaluators'
+import {
+  EVALUATOR_NAME,
+  isNativeEvaluatorName,
+  judgeEvaluatorName,
+  nativeEvaluatorBody,
+  nativeEvaluatorName,
+} from './evaluators'
 
 const recorded = JSON.parse(
   readFileSync(join(__dirname, '../../test/recorded/looptrace-v0.72.1-openapi.json'), 'utf8'),
@@ -65,5 +72,79 @@ describe("a judge's evaluator in LoopTrace (#1706)", () => {
 
   it('refuses a scorer whose name LoopTrace would refuse', () => {
     expect(() => judgeEvaluatorName('Not.A.Scorer', judge)).toThrow(/LoopTrace/)
+  })
+})
+
+describe('the native Decisions evaluator of a scorer (#1744)', () => {
+  const efficiency = scorerOf('efficiency')!
+  const decisions = {
+    judgeModel: DECISIONS_JUDGE_MODEL,
+    fingerprint: instructionsFingerprint('efficiency', DECISIONS_JUDGE_MODEL),
+  }
+
+  it('is named apart from the exported evaluator, with the same hash, and LoopTrace accepts the name', () => {
+    const exported = judgeEvaluatorName('efficiency', decisions)
+    const native = nativeEvaluatorName('efficiency', decisions)
+    expect(native).toBe(`efficiency_native_${exported.slice('efficiency_'.length)}`)
+    expect(native).not.toBe(exported)
+    expect(native).toMatch(EVALUATOR_NAME)
+    for (const scorer of SCORERS) {
+      expect(nativeEvaluatorName(scorer.key, decisions)).toMatch(EVALUATOR_NAME)
+      expect(isNativeEvaluatorName(nativeEvaluatorName(scorer.key, decisions))).toBe(true)
+      expect(isNativeEvaluatorName(judgeEvaluatorName(scorer.key, decisions))).toBe(false)
+      expect(isNativeEvaluatorName(scorer.key)).toBe(false)
+    }
+    expect(isNativeEvaluatorName(null)).toBe(false)
+  })
+
+  it("runs the scorer's own question, labels, pass label and band on its roles, at its sample", () => {
+    const input = nativeEvaluatorOf(efficiency, decisions, 30)!
+    const body = nativeEvaluatorBody(input)
+    expect(body).toMatchObject({
+      name: nativeEvaluatorName('efficiency', decisions),
+      kind: 'decisions',
+      enabled: true,
+      autoEnabled: true,
+      sampling: 0.3,
+      config: {
+        model: 'gpt-6-luna',
+        labels: {
+          pass: ['efficient', 'minor_waste'],
+          fail: ['significant_waste', 'severely_wasteful'],
+        },
+        abstainLabel: 'insufficient_evidence',
+        abstentionBand: ABSTENTION_BANDS.efficiency,
+      },
+      filter: [
+        { attribute: 'gen_ai.operation.name', op: 'eq', value: 'invoke_agent' },
+        { attribute: 'factory.role', op: 'in', values: ['builder', 'merger'] },
+      ],
+    })
+    expect(body.config.question.type).toBe('choice')
+    expect(body.config.question.choices.map((c) => c.value)).toEqual([
+      'efficient',
+      'minor_waste',
+      'significant_waste',
+      'severely_wasteful',
+    ])
+    expect(body.config.question.instructions).not.toContain('insufficient_evidence')
+  })
+
+  it('sends the same body on a second pass with nothing changed', () => {
+    const first = JSON.stringify(nativeEvaluatorBody(nativeEvaluatorOf(efficiency, decisions, 30)!))
+    const again = JSON.stringify(nativeEvaluatorBody(nativeEvaluatorOf(efficiency, decisions, 30)!))
+    expect(again).toBe(first)
+    expect(
+      JSON.stringify(nativeEvaluatorBody(nativeEvaluatorOf(efficiency, decisions, 50)!)),
+    ).not.toBe(first)
+  })
+
+  it('is none for a judge that is not on Decisions, or a scorer with no band measured', () => {
+    const text = { judgeModel: 'anthropic/claude-haiku-5.5', fingerprint: 'a1b2c3d4e5f60718' }
+    expect(nativeEvaluatorOf(efficiency, text, 30)).toBeUndefined()
+    expect(nativeEvaluatorOf(scorerOf('verbosity')!, decisions, 30)).toBeUndefined()
+    expect(nativeEvaluatorOf(scorerOf('task_compliance')!, decisions, 100)?.roles).toEqual(
+      scorerOf('task_compliance')!.roles,
+    )
   })
 })

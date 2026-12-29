@@ -26,16 +26,18 @@ import {
 } from '../db/schema'
 import type { NewIssue } from '../github/issues-api'
 import type { CalibrationAnswer, EvaluatorAnswer } from '../trace/evaluators'
-import { judgeEvaluatorName, loopTraceJudges } from '../trace/evaluators'
+import { judgeEvaluatorName, loopTraceJudges, nativeEvaluatorName } from '../trace/evaluators'
 import { truthKey, truthPayloadOf, type TruthInput } from '../trace/truth-store'
 import { verdictPayloadOf } from '../trace/verdict-store'
 
 import { scorePasses, type ScoringDeps } from './apply'
+import { loopTraceStandings, nativeStandings } from './looptrace-store'
 import { saveLabel } from './calibration-store'
+import { ABSTENTION_BANDS, DECISIONS_JUDGE_MODEL, decisionsQuestion } from './decisions'
 import { FAILURES_DUE } from './decide'
 import { instructionsFingerprint } from './judge'
 import { recordOutcomeLabels } from './outcome-store'
-import type { ScorerKey } from './scorers'
+import { scorerOf, type ScorerKey } from './scorers'
 
 type Queued = {
   name: string
@@ -138,7 +140,10 @@ beforeEach(async () => {
   enqueueInTransaction.mockClear()
   seen = []
   calibration = () => record()
-  evaluator = (name) => evaluatorRecord(name)
+  evaluator = (name) =>
+    name.includes('_native_')
+      ? evaluatorRecord(name, { kind: 'decisions', enabled: true, autoEnabled: true })
+      : evaluatorRecord(name)
   await getPool().query(
     'truncate table setting, scorer_looptrace_calibration, scorer_calibration_result, scorer_calibration, scorer_calibration_label, scorer_backfill, improvement_proposal, scorer_verdict, failure_signature, agent_event, agent_run, review, stage_event, task, ingress restart identity cascade',
   )
@@ -230,7 +235,7 @@ async function aPass(taskId: number, role: 'builder' | 'reviewer' | 'merger' = '
 }
 
 /** Failed efficiency verdicts of the merger by the judge as it is now, enough to be due. */
-async function failures(n = FAILURES_DUE) {
+async function failures(n = FAILURES_DUE, judgeModel = 'judge-model') {
   const taskId = await aTask(100 + Math.floor(Math.random() * 1e6))
   for (let i = 0; i < n; i++) {
     const runId = await aPass(taskId, 'merger')
@@ -248,21 +253,21 @@ async function failures(n = FAILURES_DUE) {
         failed: true,
         reason: `looped ${i}`,
         cause: 'no stop rule',
-        judgeModel: 'judge-model',
-        fingerprint: instructionsFingerprint('efficiency', 'judge-model'),
+        judgeModel,
+        fingerprint: instructionsFingerprint('efficiency', judgeModel),
         createdAt: new Date(NOW.getTime() - HOUR),
       })
   }
 }
 
 /** The factory's own calibration of efficiency (#1235), passed: a person failed a pass and the judge failed it. */
-async function calibrated() {
+async function calibrated(judgeModel = 'judge-model') {
   const [run] = await getDb()
     .insert(scorerCalibration)
     .values({
       scorer: 'efficiency',
-      judgeModel: 'judge-model',
-      fingerprint: instructionsFingerprint('efficiency', 'judge-model'),
+      judgeModel,
+      fingerprint: instructionsFingerprint('efficiency', judgeModel),
       requestedBy: 'owner',
       doneAt: NOW,
     })
@@ -695,6 +700,185 @@ describe('only a judge LoopTrace calibrates against its own truth files in auto 
     const [row] = (await rows()).filter((r) => r.scorer === 'efficiency')
     expect(row).toMatchObject({ outcome: 'refused', evaluatorName: EFFICIENCY })
     expect(row!.reason).toContain('efficiency')
+  })
+})
+
+describe('LoopTrace runs each Decisions judge by itself too, side by side, and files nothing from it (#1744)', () => {
+  const judge = {
+    judgeModel: DECISIONS_JUDGE_MODEL,
+    fingerprint: instructionsFingerprint('efficiency', DECISIONS_JUDGE_MODEL),
+  }
+  const EXPORTED = judgeEvaluatorName('efficiency', judge)
+  const NATIVE = nativeEvaluatorName('efficiency', judge)
+  const COMPLIANCE_NATIVE = nativeEvaluatorName('task_compliance', {
+    judgeModel: DECISIONS_JUDGE_MODEL,
+    fingerprint: instructionsFingerprint('task_compliance', DECISIONS_JUDGE_MODEL),
+  })
+  const onDecisions = (fake: Fake, over: Partial<ScoringDeps> = {}) =>
+    fake.deps({
+      modelOf: (scorer) =>
+        scorer === 'efficiency' || scorer === 'task_compliance'
+          ? DECISIONS_JUDGE_MODEL
+          : 'judge-model',
+      ...over,
+    })
+  const upserts = (name: string) =>
+    seen.filter(
+      (s) =>
+        s.method === 'POST' &&
+        s.path === '/v1/lens/evaluators' &&
+        (s.body as { name: string }).name === name,
+    )
+  /** LoopTrace's own judge calls a model, and names it and its prompt in the calibration. */
+  const nativeRecord = (over: Parameters<typeof record>[0] = {}) =>
+    record({ judgeModel: 'gpt-6-luna', promptHash: 'sha256:native', ...over })
+
+  it("upserts the native evaluator with the scorer's labels, band, role filter and sample, and the same body on the next pass", async () => {
+    const fake = new Fake()
+    await scorePasses(
+      onDecisions(fake, { rate: (scorer) => (scorer === 'efficiency' ? 30 : 0) }),
+      'trial',
+    )
+    const [first] = upserts(NATIVE)
+    expect(first?.auth).toBe('Bearer loopscale_live_test')
+    expect(first?.body).toEqual({
+      name: NATIVE,
+      kind: 'decisions',
+      config: {
+        model: 'gpt-6-luna',
+        question: decisionsQuestion(scorerOf('efficiency')!),
+        labels: {
+          pass: ['efficient', 'minor_waste'],
+          fail: ['significant_waste', 'severely_wasteful'],
+        },
+        abstainLabel: 'insufficient_evidence',
+        abstentionBand: ABSTENTION_BANDS.efficiency,
+      },
+      target: '',
+      enabled: true,
+      autoEnabled: true,
+      sampling: 0.3,
+      filter: [
+        { attribute: 'gen_ai.operation.name', op: 'eq', value: 'invoke_agent' },
+        { attribute: 'factory.role', op: 'in', values: ['builder', 'merger'] },
+      ],
+    })
+    // The exported evaluator is still the rule that holds the factory's verdicts.
+    expect(upserts(EXPORTED)[0]?.body).toMatchObject({ kind: 'rule', enabled: false })
+    expect(upserts(COMPLIANCE_NATIVE)[0]?.body).toMatchObject({
+      sampling: 0,
+      filter: [expect.anything(), { attribute: 'factory.role', op: 'in', values: ['builder'] }],
+    })
+    // No native evaluator for a scorer whose judge is not on Decisions.
+    expect(
+      upserts(
+        nativeEvaluatorName('verbosity', {
+          judgeModel: 'judge-model',
+          fingerprint: instructionsFingerprint('verbosity', 'judge-model'),
+        }),
+      ),
+    ).toEqual([])
+
+    fake.at = new Date(NOW.getTime() + 2 * HOUR)
+    await scorePasses(
+      onDecisions(fake, { rate: (scorer) => (scorer === 'efficiency' ? 30 : 0) }),
+      'trial',
+    )
+    const bodies = upserts(NATIVE).map((s) => JSON.stringify(s.body))
+    expect(bodies).toHaveLength(2)
+    expect(bodies[1]).toBe(bodies[0])
+  })
+
+  it("stores the calibration of the native evaluator under its own name and never in place of the exported one's", async () => {
+    calibration = (name) =>
+      name === NATIVE ? nativeRecord({ id: 'cal-native', kappa: 0.55 }) : record()
+    const fake = new Fake()
+    await scorePasses(onDecisions(fake), 'trial')
+    const efficiency = (await rows()).filter((r) => r.scorer === 'efficiency')
+    expect(efficiency.map((r) => [r.evaluatorName, r.outcome, r.looptraceId])).toEqual([
+      [EXPORTED, 'answered', 'cal-1'],
+      [NATIVE, 'answered', 'cal-native'],
+    ])
+    expect(efficiency[1]).toMatchObject({
+      judgeModel: DECISIONS_JUDGE_MODEL,
+      fingerprint: judge.fingerprint,
+      evaluatorId: `ev-${NATIVE}`,
+      judgeModelSeen: 'gpt-6-luna',
+      kappa: 0.55,
+    })
+    // Asked with the same request as the exported one, so the two read side by side.
+    const ask = (name: string) =>
+      seen.find((s) => s.path === `/v1/lens/evaluators/ev-${name}/calibrations`)?.body
+    expect(ask(NATIVE)).toEqual(ask(EXPORTED))
+
+    // Within the hour neither is asked again; a newer native answer never replaces the exported one.
+    fake.at = new Date(NOW.getTime() + 10 * 60_000)
+    await scorePasses(onDecisions(fake), 'trial')
+    expect(
+      seen.filter((s) => s.path.endsWith('/calibrations') && s.path.includes(NATIVE)),
+    ).toHaveLength(1)
+    calibration = (name) => (name === NATIVE ? nativeRecord({ id: 'cal-native-2' }) : 503)
+    fake.at = new Date(NOW.getTime() + 2 * HOUR)
+    await scorePasses(onDecisions(fake), 'trial')
+    const later = (await rows()).filter((r) => r.scorer === 'efficiency')
+    expect(later.slice(2).map((r) => [r.evaluatorName, r.outcome])).toEqual([
+      [EXPORTED, 'unreached'],
+      [NATIVE, 'answered'],
+    ])
+    const current = (scorer: ScorerKey) => {
+      const judgeModel =
+        scorer === 'efficiency' || scorer === 'task_compliance'
+          ? DECISIONS_JUDGE_MODEL
+          : 'judge-model'
+      return { judgeModel, fingerprint: instructionsFingerprint(scorer, judgeModel) }
+    }
+    const exported = (await loopTraceStandings(getDb(), current)).get('efficiency')!
+    expect([exported.deciding.evaluatorName, exported.deciding.looptraceId]).toEqual([
+      EXPORTED,
+      'cal-1',
+    ])
+    expect([exported.newest.evaluatorName, exported.newest.outcome]).toEqual([
+      EXPORTED,
+      'unreached',
+    ])
+    const native = (await nativeStandings(getDb(), current)).get('efficiency')!
+    expect([native.deciding.evaluatorName, native.deciding.looptraceId]).toEqual([
+      NATIVE,
+      'cal-native-2',
+    ])
+  })
+
+  it('files no proposal from a native verdict in auto: the exported calibration alone decides, as today', async () => {
+    await calibrated(DECISIONS_JUDGE_MODEL)
+    await failures(FAILURES_DUE, DECISIONS_JUDGE_MODEL)
+    // The native judge is calibrated, the exported one above the limit: nothing files.
+    calibration = (name) => (name === NATIVE ? nativeRecord() : record({ falsePassRate: 0.5 }))
+    const fake = new Fake()
+    await scorePasses(onDecisions(fake), 'auto')
+    expect(fake.opened).toEqual([])
+    expect((await proposals()).map((p) => [p.mode, p.issueNumber])).toEqual([['trial', null]])
+  })
+
+  it('lets the factory judge file exactly as today in auto, whatever the native calibration says', async () => {
+    await calibrated(DECISIONS_JUDGE_MODEL)
+    await failures(FAILURES_DUE, DECISIONS_JUDGE_MODEL)
+    // The exported judge calibrated, the native one far off: the factory's judge files exactly as it did.
+    calibration = (name) =>
+      name === NATIVE
+        ? nativeRecord({ falsePassRate: 0.9, kappa: 0, abstentionRate: 0.5 })
+        : record()
+    const fake = new Fake()
+    await scorePasses(onDecisions(fake), 'auto')
+    expect(fake.opened).toHaveLength(1)
+    const verdicts = await getDb().select().from(scorerVerdict)
+    // Every verdict is the factory's own judge's: nothing of the native evaluator is read back or filed.
+    expect(
+      verdicts.every(
+        (v) => v.judgeModel === DECISIONS_JUDGE_MODEL && v.reason.startsWith('looped'),
+      ),
+    ).toBe(true)
+    const [proposal] = await proposals()
+    expect(proposal).toMatchObject({ mode: 'auto', issueNumber: 71 })
   })
 })
 
