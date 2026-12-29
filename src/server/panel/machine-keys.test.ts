@@ -120,6 +120,37 @@ describe('what each scope reaches', () => {
       { self_deploy_gate: false, release_check: true, operator: true },
     ],
     [
+      'PUT',
+      '/api/panel/repositories/o/r',
+      { self_deploy_gate: false, release_check: true, operator: true },
+    ],
+    // A round's journeys and canary save a repository and prove its checks, nothing else of it.
+    [
+      'POST',
+      '/api/panel/repositories/o/r/recipe',
+      { self_deploy_gate: false, release_check: false, operator: true },
+    ],
+    [
+      'POST',
+      '/api/panel/repositories/o/r/doctor/repair',
+      { self_deploy_gate: false, release_check: false, operator: true },
+    ],
+    [
+      'POST',
+      '/api/panel/repositories/o/r/adjustments/3/undo',
+      { self_deploy_gate: false, release_check: false, operator: true },
+    ],
+    [
+      'DELETE',
+      '/api/panel/repositories/o/r',
+      { self_deploy_gate: false, release_check: false, operator: true },
+    ],
+    [
+      'GET',
+      '/api/panel/repositories/o/r/doctor',
+      { self_deploy_gate: false, release_check: true, operator: true },
+    ],
+    [
       'POST',
       '/api/agents/assist-setup',
       { self_deploy_gate: false, release_check: true, operator: false },

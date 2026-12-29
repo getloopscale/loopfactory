@@ -30,6 +30,7 @@ export const BROWSER = `${WORK_DIR}/chromium`
 /** Where the agent leaves the screenshots it keeps as evidence. */
 export const SHOTS_DIR = `${WORK_DIR}/shots`
 const PASS_MS = 45 * 60_000
+const KEY_CHECK_MS = 15_000
 
 export type StagingAccess = {
   /** The address of the staging panel, as the sandbox reaches it. */
@@ -44,6 +45,7 @@ export type SessionDeps = {
   harness: () => CodingHarness
   roundId: number
   passMs?: number
+  fetch?: typeof fetch
 }
 
 /**
@@ -117,6 +119,29 @@ export async function collectShots(backend: SandboxBackend): Promise<Shot[]> {
   return shots
 }
 
+/**
+ * Reads the staging panel once with the key, so a pass whose key staging refuses (revoked, expired, of another
+ * scope) starts no sandbox. Throws with what the panel answered, never with the key or the body of the answer.
+ */
+export async function stagingKeyCheck(
+  access: StagingAccess,
+  fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
+): Promise<void> {
+  const response = await fetchImpl(new URL('/api/panel/setup', access.url), {
+    headers: stagingHeaders(access),
+    redirect: 'error',
+    signal: signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(KEY_CHECK_MS)])
+      : AbortSignal.timeout(KEY_CHECK_MS),
+  })
+  await response.body?.cancel().catch(() => {})
+  if (!response.ok)
+    throw new Error(
+      `the staging panel answered ${response.status} to FACTORY_RELEASE_CHECK_STAGING_KEY`,
+    )
+}
+
 /** The only destinations a pass reaches: staging with its key, GitHub and npm unsigned, and the agent's provider. */
 export function passEgress(access: StagingAccess, agent: EgressRule[]): EgressRule[] {
   return mergeEgress([
@@ -135,6 +160,7 @@ export function agentWith(deps: SessionDeps, access: StagingAccess) {
     const timeoutMs = deps.passMs ?? PASS_MS
     let stop: (() => Promise<void>) | undefined
     try {
+      await stagingKeyCheck(access, deps.fetch)
       const agent = deps.harness()
       const sandbox = await createIsolatedSandbox(deps.sandbox, {
         owner: { owner: 'release-check', roundId: deps.roundId, pass: label },

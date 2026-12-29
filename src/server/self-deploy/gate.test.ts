@@ -94,11 +94,18 @@ it.each([
   })
   await expect(run()).rejects.toThrow(reason)
 })
-it('names the key when staging refuses it', async () => {
-  const { run, responses } = setup()
-  responses[1] = new Response(null, { status: 401 })
-  await expect(run()).rejects.toThrow('board answered 401')
-})
+it.each([401, 403])(
+  'names the variable whose key staging refuses (%i), and never the key',
+  async (status) => {
+    const { run, responses } = setup()
+    responses[1] = new Response(KEY, { status })
+    const error = await run().catch((e: Error) => e)
+    expect((error as Error).message).toContain(
+      `board answered ${status}: staging refused FACTORY_SELF_DEPLOY_STAGING_KEY`,
+    )
+    expect((error as Error).message).not.toContain(KEY)
+  },
+)
 it('stops before reading the panel when migrations fail', async () => {
   const { deploy, fetcher, run } = setup()
   deploy.mockRejectedValue(new Error('migrations failed'))

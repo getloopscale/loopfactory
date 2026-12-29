@@ -133,7 +133,8 @@ const path = (pattern: string) => new RegExp(`^${pattern}$`)
 /**
  * The closed list of what each scope reaches, as methods and paths. `self_deploy_gate` reads the board and a task.
  * `release_check` reads the panel and makes the changes a round's journeys and canary make: a job, a repository's
- * setup and proof, the actions on a task, a finding, and the setup assistants. `operator` reaches the whole panel API.
+ * settings and the proof of its checks, the actions on a task, a finding, and the setup assistants. `operator`
+ * reaches the whole panel API.
  */
 export const SCOPE_RULES: Record<MachineKeyScope, readonly Rule[]> = {
   self_deploy_gate: [
@@ -143,7 +144,10 @@ export const SCOPE_RULES: Record<MachineKeyScope, readonly Rule[]> = {
   release_check: [
     { methods: 'read', path: /^\/api\/panel(?:\/|$)/ },
     { methods: WRITE, path: path('/api/panel/jobs') },
-    { methods: WRITE, path: path(`/api/panel/repositories/${SEGMENT}/${SEGMENT}(?:/.+)?`) },
+    // A repository's settings and the proof of its checks: what the setup journey and the canary save, nothing
+    // else of it (no recipe approval, no repair, no undo).
+    { methods: ['PUT'], path: path(`/api/panel/repositories/${SEGMENT}/${SEGMENT}`) },
+    { methods: ['POST'], path: path(`/api/panel/repositories/${SEGMENT}/${SEGMENT}/checks/prove`) },
     {
       methods: WRITE,
       path: path(

@@ -137,6 +137,10 @@ async function check(
     const response = await request(new URL(journey.path(id), access.url), {
       headers: stagingHeaders(access),
     })
+    if (response.status === 401 || response.status === 403)
+      throw new Error(
+        `${journey.name} answered ${response.status}: staging refused FACTORY_SELF_DEPLOY_STAGING_KEY (revoked, expired or not of scope self_deploy_gate)`,
+      )
     if (!response.ok) throw new Error(journey.name + ' answered ' + response.status)
     try {
       id = journey.oracle(await response.json(), id)

@@ -13,6 +13,7 @@ import {
   prepareBrowser,
   SHOTS_DIR,
   stagingHeaders,
+  stagingKeyCheck,
   WORK_DIR,
   type SessionDeps,
 } from './session'
@@ -21,7 +22,10 @@ const KEY = 'lfk_' + 'k'.repeat(43)
 const ACCESS = { url: 'https://staging.example:8443/', key: KEY }
 
 /** A provider that records each spec and stop, a harness that answers `result`, and the commands that ran. */
-function world(result: Partial<HarnessResult> = {}) {
+function world(
+  result: Partial<HarnessResult> = {},
+  answered: () => Response = () => Response.json({}),
+) {
   const specs: SandboxSpec[] = []
   const commands: string[] = []
   const inputs: HarnessInput[] = []
@@ -52,13 +56,55 @@ function world(result: Partial<HarnessResult> = {}) {
       return { ok: true, summary: '{"passed":true,"observed":"fine"}', ...result }
     },
   } as unknown as CodingHarness
-  const deps: SessionDeps = { sandbox, harness: () => harness, roundId: 3 }
-  return { deps, specs, commands, inputs, stops: () => stops }
+  const fetchImpl = vi.fn(async () => answered()) as unknown as typeof fetch
+  const deps: SessionDeps = { sandbox, harness: () => harness, roundId: 3, fetch: fetchImpl }
+  return { deps, specs, commands, inputs, fetchImpl, stops: () => stops }
 }
 
 describe('reaching the staging panel (#1756)', () => {
   it('sends the machine key as a bearer, and nothing as a cookie', () => {
     expect(stagingHeaders(ACCESS)).toEqual({ authorization: `Bearer ${KEY}` })
+  })
+
+  it('checks the key with one read of the panel, as a bearer and never in the address', async () => {
+    const { fetchImpl } = world()
+
+    await stagingKeyCheck(ACCESS, fetchImpl)
+
+    const [url, init] = vi.mocked(fetchImpl).mock.calls[0]
+    expect(String(url)).toBe('https://staging.example:8443/api/panel/setup')
+    expect(String(url)).not.toContain(KEY)
+    expect(init?.method ?? 'GET').toBe('GET')
+    expect(init?.headers).toEqual({ authorization: `Bearer ${KEY}` })
+  })
+
+  it.each([401, 403, 503])(
+    'says what the panel answered (%i) when it refuses the key, and never the key',
+    async (status) => {
+      const { fetchImpl } = world({}, () => new Response(KEY, { status }))
+
+      const error = await stagingKeyCheck(ACCESS, fetchImpl).catch((e: Error) => e)
+
+      expect((error as Error).message).toBe(
+        `the staging panel answered ${status} to FACTORY_RELEASE_CHECK_STAGING_KEY`,
+      )
+      expect((error as Error).message).not.toContain(KEY)
+    },
+  )
+
+  it('cancels the check when its signal is aborted', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    await expect(
+      stagingKeyCheck(
+        ACCESS,
+        async (_, options) => {
+          options?.signal?.throwIfAborted()
+          return Response.json({})
+        },
+        controller.signal,
+      ),
+    ).rejects.toThrow()
   })
 })
 
@@ -237,4 +283,17 @@ describe('one agent pass', () => {
       quota: { message: "You've hit your weekly limit", resumesAt: '2099-12-28T19:00:00.000Z' },
     })
   })
+
+  it.each([401, 403])(
+    'starts no sandbox when staging refuses the key (%i: revoked, expired or of another scope)',
+    async (status) => {
+      const { deps, specs } = world({}, () => new Response(null, { status }))
+
+      expect(await agentWith(deps, ACCESS)('p', 'explorer')).toEqual({
+        ok: false,
+        reason: `the staging panel answered ${status} to FACTORY_RELEASE_CHECK_STAGING_KEY`,
+      })
+      expect(specs).toEqual([])
+    },
+  )
 })
