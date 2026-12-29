@@ -1,6 +1,6 @@
 {
   "id": "f2c99988-9898-475a-bf2b-ccfe476d06dc",
-  "prevId": "71c80a50-3d2a-48ea-bba6-e2cfcc3b20e1",
+  "prevId": "7111df16-ad51-400d-8fcb-29df6b0d6020",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -7753,6 +7753,46 @@
           "columns": [
             "run_id",
             "outcome"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.trace_sent": {
+      "name": "trace_sent",
+      "schema": "",
+      "columns": {
+        "destination": {
+          "name": "destination",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "key": {
+          "name": "key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "at": {
+          "name": "at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "trace_sent_destination_key_pk": {
+          "name": "trace_sent_destination_key_pk",
+          "columns": [
+            "destination",
+            "key"
           ]
         }
       },
