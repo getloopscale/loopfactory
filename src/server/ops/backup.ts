@@ -4,8 +4,8 @@
 //   pnpm backup:check    restore the latest dump into a scratch database and compare counts
 //
 // The dump is made inside the Postgres container (so the client always matches the server), written to
-// BACKUP_DIR with mode 600, and kept for KEEP_DAYS. Rows only ever get added to the tables that are
-// counted, so a restore is right when each count lies between the count taken just before the dump and
+// BACKUP_DIR with mode 600, and pruned by `prune`: the KEEP_LATEST newest stay, and the newest of each day
+// for KEEP_DAYS. Rows only ever get added to the tables that are counted, so a restore is right when each count lies between the count taken just before the dump and
 // the one taken just after it. `loopfactory-backup.timer` (ops/systemd) runs it every day at 03:30.
 import { execFileSync, spawnSync, type StdioOptions } from 'node:child_process'
 import {
@@ -27,6 +27,8 @@ import { fileURLToPath } from 'node:url'
 // The seconds, since a deploy may take a dump of its own in the minute of the daily one. Dumps named before them, to
 // the minute, are still found and pruned.
 const NAME = /^factory-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})?\.dump$/
+/** How many of the newest dumps stay whatever their day (`KEEP_LATEST`). */
+const KEEP_LATEST = 10
 export const COUNTED = ['task', 'evidence', 'stage_event', 'ingress', 'question', 'decision']
 
 export type BackupConfig = {
@@ -35,6 +37,7 @@ export type BackupConfig = {
   db: string
   dir: string
   keepDays: number
+  keepLatest: number
 }
 
 type Counts = Record<string, number>
@@ -44,13 +47,35 @@ export const dumpName = (now: Date) => {
   return `factory-${now.getUTCFullYear()}${p(now.getUTCMonth() + 1)}${p(now.getUTCDate())}-${p(now.getUTCHours())}${p(now.getUTCMinutes())}${p(now.getUTCSeconds())}.dump`
 }
 
-/** The dumps to delete: older than `keepDays` by the date in their name. Files that are not dumps are left alone. */
-export function prune(files: string[], now: Date, keepDays: number): string[] {
+/**
+ * The dumps to delete. A dump older than `keepDays`, by the date in its name, always goes. Of the rest, the
+ * `keepLatest` newest stay, and so does the newest of each UTC day: every deploy takes a dump of its own, so a
+ * busy day made many and a retention by age alone filled the disk. Files that are not dumps are left alone.
+ */
+export function prune(
+  files: string[],
+  now: Date,
+  keepDays: number,
+  keepLatest = KEEP_LATEST,
+): string[] {
   const limit = now.getTime() - keepDays * 86_400_000
-  return files.filter((f) => {
-    const m = NAME.exec(f)
-    return m !== null && Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] ?? 0)) < limit
+  const dumps = files
+    .map((f) => ({ f, m: NAME.exec(f) }))
+    .filter((d): d is { f: string; m: RegExpExecArray } => d.m !== null)
+    .map(({ f, m }) => ({
+      f,
+      day: `${m[1]}${m[2]}${m[3]}`,
+      at: Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] ?? 0)),
+    }))
+    .sort((a, b) => b.at - a.at)
+  const days = new Set<string>()
+  const gone = new Set<string>()
+  dumps.forEach((d, i) => {
+    const newestOfDay = !days.has(d.day)
+    days.add(d.day)
+    if (d.at < limit || (i >= keepLatest && !newestOfDay)) gone.add(d.f)
   })
+  return files.filter((f) => gone.has(f))
 }
 
 /** The newest dump in a list, by the date in its name. */
@@ -66,6 +91,7 @@ export const configFromEnv = (env: NodeJS.ProcessEnv = process.env): BackupConfi
   db: env.BACKUP_DB ?? 'factory',
   dir: env.BACKUP_DIR ?? join(homedir(), 'backups', 'loopfactory'),
   keepDays: Number(env.KEEP_DAYS ?? 14),
+  keepLatest: Number(env.KEEP_LATEST ?? KEEP_LATEST),
 })
 
 // Only for psql, whose answers are a few lines. The dump never passes through here: see `streamed`.
@@ -162,7 +188,7 @@ export function backup(c: BackupConfig = configFromEnv(), now = new Date()) {
     throw error
   }
   writeFileSync(`${path}.counts.json`, JSON.stringify({ before, after }), { mode: 0o600 })
-  const gone = prune(readdirSync(c.dir), now, c.keepDays)
+  const gone = prune(readdirSync(c.dir), now, c.keepDays, c.keepLatest)
   for (const f of gone) {
     unlinkSync(join(c.dir, f))
     if (existsSync(join(c.dir, `${f}.counts.json`))) unlinkSync(join(c.dir, `${f}.counts.json`))

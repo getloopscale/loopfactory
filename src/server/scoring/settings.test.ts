@@ -9,9 +9,13 @@ import {
   resolve,
   withChange,
 } from './settings'
+import { DECISIONS_JUDGE_MODEL } from './decisions'
 import { SCORER_KEYS } from './scorers'
 
 const ENV = { FACTORY_SCORER_SAMPLE: '20', FACTORY_SCORER_MODEL: 'vendor/judge' }
+
+/** The scorers the Decisions measurement covered (#1706): their judge is the Decisions API unless the owner chose one. */
+const MEASURED: readonly string[] = ['efficiency', 'task_compliance']
 
 describe('resolve', () => {
   it('is what the environment says when nothing is saved', () => {
@@ -19,13 +23,17 @@ describe('resolve', () => {
     expect(settings.mode).toBe('auto')
     // Every scorer, in the order of SCORER_KEYS: one written on the panel too (#1102).
     expect(settings.scorers).toEqual(
-      SCORER_KEYS.map((scorer) => ({
-        scorer,
-        enabled: true,
-        sample: 20,
-        model: 'vendor/judge',
-        modelChosen: false,
-      })),
+      SCORER_KEYS.map((scorer) => {
+        const model = MEASURED.includes(scorer) ? DECISIONS_JUDGE_MODEL : 'vendor/judge'
+        return {
+          scorer,
+          enabled: true,
+          sample: 20,
+          model,
+          modelChosen: false,
+          defaultModel: model,
+        }
+      }),
     )
     expect(settings.scorers.map((s) => s.scorer).slice(0, 3)).toEqual([
       'efficiency',
@@ -52,8 +60,33 @@ describe('resolve', () => {
       sample: 0,
       model: 'other/judge',
       modelChosen: true,
+      defaultModel: 'vendor/judge',
     })
-    expect(settings.scorers[0]).toMatchObject({ enabled: true, sample: 20, model: 'vendor/judge' })
+    expect(settings.scorers[0]).toMatchObject({
+      enabled: true,
+      sample: 20,
+      model: DECISIONS_JUDGE_MODEL,
+    })
+  })
+
+  it('judges efficiency and task compliance on the Decisions API, whatever FACTORY_SCORER_MODEL says', () => {
+    const settings = resolve({}, ENV)
+    const byScorer = Object.fromEntries(settings.scorers.map((s) => [s.scorer, s.model]))
+    expect(byScorer).toEqual({
+      efficiency: DECISIONS_JUDGE_MODEL,
+      task_compliance: DECISIONS_JUDGE_MODEL,
+      verbosity: 'vendor/judge',
+      rework: 'vendor/judge',
+    })
+  })
+
+  it('lets the owner put a text judge back on a scorer the Decisions API judges by default', () => {
+    const settings = resolve({ scorers: { efficiency: { model: 'vendor/judge' } } }, ENV)
+    expect(settings.scorers[0]).toMatchObject({
+      model: 'vendor/judge',
+      modelChosen: true,
+      defaultModel: DECISIONS_JUDGE_MODEL,
+    })
   })
 })
 
@@ -72,7 +105,8 @@ describe('rateOf and modelOf', () => {
 
   it('names the model chosen for a scorer and the default for the others', () => {
     expect(modelOf(settings, ENV)('verbosity')).toBe('other/judge')
-    expect(modelOf(settings, ENV)('efficiency')).toBe('vendor/judge')
+    expect(modelOf(settings, ENV)('efficiency')).toBe(DECISIONS_JUDGE_MODEL)
+    expect(modelOf(settings, ENV)('rework')).toBe('vendor/judge')
   })
 })
 

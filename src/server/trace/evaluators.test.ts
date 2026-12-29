@@ -49,7 +49,7 @@ describe("a judge's evaluator in LoopTrace (#1706)", () => {
       for (const one of [
         judge,
         long,
-        { judgeModel: 'm', fingerprint: instructionsFingerprint(scorer.key) },
+        { judgeModel: 'm', fingerprint: instructionsFingerprint(scorer.key, 'm') },
       ]) {
         const name = judgeEvaluatorName(scorer.key, one)
         expect(name).toMatch(EVALUATOR_NAME)

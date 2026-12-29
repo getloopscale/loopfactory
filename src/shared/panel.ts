@@ -1643,6 +1643,8 @@ export type ScorerRuleView = {
   model: string
   /** Whether the owner chose the model, or it is the default. */
   modelChosen: boolean
+  /** The model it runs on when the owner chose none: the Decisions API for some scorers (#1706). */
+  defaultModel: string
 }
 
 /** A request to judge the passes of a period with one scorer. */
@@ -1797,7 +1799,7 @@ export type ScorerDraftOpened = { key: string; number: number; url: string; exis
 
 export type SelfImprovementBoard = {
   mode: 'off' | 'trial' | 'auto'
-  /** The model a scorer's judge runs on when the owner chose none. */
+  /** The model a text judge runs on when the owner chose none; a scorer's own default is on its rule. */
   defaultModel: string
   /** The repository a proposal is filed on. */
   repository: string

@@ -4,6 +4,7 @@ import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 import { FakeGithub } from '../../test/fake-github'
 import { getDb, getPool, readDatabaseUrl } from '../db'
@@ -30,9 +31,10 @@ import { confirmBackfill, previewBackfill } from './backfill'
 import { latestCalibrations, requestCalibration, saveLabel } from './calibration-store'
 import { CALIBRATION_MIN_LABELS } from './calibration'
 import { BACKFILL_FIRST, FAILURES_DUE, JUDGE_WINDOW_MS, PER_PASS } from './decide'
+import { DECISIONS_JUDGE_MODEL, DECISIONS_USD_PER_INPUT_TOKEN, decisionsJudge } from './decisions'
 import { instructionsFingerprint } from './judge'
 import { SCORER_FILES } from './scorer-draft'
-import { SCORER_KEYS, type ScorerKey } from './scorers'
+import { SCORER_KEYS, scorerOf, type ScorerKey } from './scorers'
 import { modelOf, rateOf } from './settings'
 import { readSettings, saveSettings } from './settings-store'
 
@@ -199,7 +201,7 @@ describe('scorePasses', () => {
         failed: true,
         cause: 'No rule.',
         judgeModel: 'judge-model',
-        fingerprint: instructionsFingerprint('efficiency'),
+        fingerprint: instructionsFingerprint('efficiency', 'judge-model'),
         proposalId: null,
       },
       { scorer: 'task_compliance', label: 'fully_compliant', failed: false },
@@ -321,7 +323,7 @@ async function failures(
   at = new Date(NOW.getTime() - HOUR),
   judge: { judgeModel: string; fingerprint: string | null } = {
     judgeModel: 'judge-model',
-    fingerprint: instructionsFingerprint('efficiency'),
+    fingerprint: instructionsFingerprint('efficiency', 'judge-model'),
   },
 ) {
   const taskId = await aTask(100 + Math.floor(Math.random() * 1e6), repository)
@@ -360,7 +362,7 @@ async function calibrate(scorer: ScorerKey, judgeLabel = 'severely_wasteful') {
     .values({
       scorer,
       judgeModel: 'judge-model',
-      fingerprint: instructionsFingerprint(scorer),
+      fingerprint: instructionsFingerprint(scorer, 'judge-model'),
       requestedBy: 'owner',
       doneAt: NOW,
     })
@@ -505,7 +507,7 @@ describe('scorePasses, a judge that is not calibrated (#1235)', () => {
     // An uncalibrated model failed these, then the owner moved to another model and calibrated that one.
     await failures(FAILURES_DUE, FACTORY, new Date(NOW.getTime() - HOUR), {
       judgeModel: 'old-model',
-      fingerprint: instructionsFingerprint('efficiency'),
+      fingerprint: instructionsFingerprint('efficiency', 'judge-model'),
     })
     await failures(FAILURES_DUE, FACTORY, new Date(NOW.getTime() - HOUR), {
       judgeModel: 'judge-model',
@@ -529,7 +531,8 @@ describe('scorePasses, a judge that is not calibrated (#1235)', () => {
     expect(
       listed.every(
         (v) =>
-          v.judgeModel === 'judge-model' && v.fingerprint === instructionsFingerprint('efficiency'),
+          v.judgeModel === 'judge-model' &&
+          v.fingerprint === instructionsFingerprint('efficiency', 'judge-model'),
       ),
     ).toBe(true)
   })
@@ -567,7 +570,7 @@ describe('scorePasses, calibration runs (#1235)', () => {
     await requestCalibration(getDb(), {
       scorer: 'efficiency',
       judgeModel: 'judge-model',
-      fingerprint: instructionsFingerprint('efficiency'),
+      fingerprint: instructionsFingerprint('efficiency', 'judge-model'),
       by: 'owner',
     })
     const fake = new Fake()
@@ -594,7 +597,7 @@ describe('scorePasses, calibration runs (#1235)', () => {
     await requestCalibration(getDb(), {
       scorer: 'efficiency',
       judgeModel: 'judge-model',
-      fingerprint: instructionsFingerprint('efficiency'),
+      fingerprint: instructionsFingerprint('efficiency', 'judge-model'),
       by: 'owner',
     })
     const fake = new Fake()
@@ -619,7 +622,7 @@ describe('scorePasses, calibration runs (#1235)', () => {
     await requestCalibration(getDb(), {
       scorer: 'efficiency',
       judgeModel: 'judge-model',
-      fingerprint: instructionsFingerprint('efficiency'),
+      fingerprint: instructionsFingerprint('efficiency', 'judge-model'),
       by: 'owner',
     })
     const fake = new Fake()
@@ -640,7 +643,7 @@ describe('scorePasses, calibration runs (#1235)', () => {
     await requestCalibration(getDb(), {
       scorer: 'efficiency',
       judgeModel: 'old-model',
-      fingerprint: instructionsFingerprint('efficiency'),
+      fingerprint: instructionsFingerprint('efficiency', 'judge-model'),
       by: 'owner',
     })
     const fake = new Fake()
@@ -656,7 +659,7 @@ describe('scorePasses, calibration runs (#1235)', () => {
     await requestCalibration(getDb(), {
       scorer: 'efficiency',
       judgeModel: 'judge-model',
-      fingerprint: instructionsFingerprint('efficiency'),
+      fingerprint: instructionsFingerprint('efficiency', 'judge-model'),
       by: 'owner',
     })
     const fake = new Fake()
@@ -729,7 +732,7 @@ describe('scorePasses, a judge calibrated on outcome labels (#1659)', () => {
           failed: true,
           reason: `missed ${i}`,
           judgeModel: 'judge-model',
-          fingerprint: instructionsFingerprint('task_compliance'),
+          fingerprint: instructionsFingerprint('task_compliance', 'judge-model'),
           createdAt: new Date(NOW.getTime() - HOUR),
         })
     }
@@ -846,7 +849,8 @@ describe('scorePasses, under the saved settings (#1101)', () => {
     const env = { FACTORY_SCORER_SAMPLE: '100', FACTORY_SCORER_MODEL: 'vendor/default-judge' }
     await scorePasses(await fromSettings(fake, env), 'trial')
     const by = Object.fromEntries((await verdicts()).map((v) => [v.scorer, v.judgeModel]))
-    expect(by).toEqual({ verbosity: 'vendor/other-judge', efficiency: 'vendor/default-judge' })
+    // Efficiency defaults to the Decisions API whatever FACTORY_SCORER_MODEL says (#1706).
+    expect(by).toEqual({ verbosity: 'vendor/other-judge', efficiency: DECISIONS_JUDGE_MODEL })
   })
 
   it('keeps what one save chose when a later save changes another field', async () => {
@@ -1288,5 +1292,65 @@ describe('the scorer of rework, which judges a finished task (#1236)', () => {
     expect((await verdicts()).every((v) => v.proposalId === null)).toBe(true)
     await scorePasses(quiet(fake), 'auto')
     expect(await proposals()).toHaveLength(1)
+  })
+})
+
+/** A response of the Decisions API as recorded on 2026-12-29. */
+const recordedDecision = (name: 'choice' | 'refusal'): unknown =>
+  JSON.parse(
+    readFileSync(
+      join(__dirname, `../../test/recorded/openai-decisions-2026-12-29-${name}.json`),
+      'utf8',
+    ),
+  )
+
+describe('scorePasses, with the Decisions judge (#1706)', () => {
+  /** The fake's deps with efficiency judged by the Decisions backend over a fetch that answers `body`. */
+  function decisionsDeps(fake: Fake, body: unknown): ScoringDeps {
+    const fetch = async () =>
+      new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } })
+    return {
+      ...fake.deps(),
+      modelOf: () => DECISIONS_JUDGE_MODEL,
+      judge: (scorer) => decisionsJudge(scorerOf(scorer)!, { apiKey: 'not-a-key', fetch }),
+    }
+  }
+
+  it('records the label, the passing probability, the confidence, the cost and its own fingerprint', async () => {
+    const taskId = await aTask(1)
+    const runId = await aPass(taskId, { role: 'merger' })
+    const result = await scorePasses(decisionsDeps(new Fake(), recordedDecision('choice')), 'trial')
+    expect(result).toMatchObject({ judged: 1, failed: 0, invalid: 0, retry: 0 })
+    const [row] = await verdicts()
+    expect(row).toMatchObject({
+      runId,
+      scorer: 'efficiency',
+      outcome: 'judged',
+      label: 'efficient',
+      judged: true,
+      failed: false,
+      judgeModel: DECISIONS_JUDGE_MODEL,
+      fingerprint: instructionsFingerprint('efficiency', DECISIONS_JUDGE_MODEL),
+      confidence: 0.8,
+      cause: null,
+    })
+    expect(row!.passProbability).toBeCloseTo(0.96, 5)
+    expect(row!.costUsd).toBeCloseTo(4555 * DECISIONS_USD_PER_INPUT_TOKEN, 9)
+    expect(row!.fingerprint).not.toBe(instructionsFingerprint('efficiency', 'judge-model'))
+    expect(row!.reason).toMatch(/^Decisions chose "efficient"/)
+  })
+
+  it('records a refusal as a judge that could not tell, neither a pass nor a failure', async () => {
+    const taskId = await aTask(1)
+    await aPass(taskId, { role: 'merger' })
+    await scorePasses(decisionsDeps(new Fake(), recordedDecision('refusal')), 'trial')
+    const [row] = await verdicts()
+    expect(row).toMatchObject({
+      outcome: 'judged',
+      label: 'insufficient_evidence',
+      judged: false,
+      failed: false,
+      passProbability: null,
+    })
   })
 })

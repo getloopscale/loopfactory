@@ -42,7 +42,10 @@ export const POST = route()
       const id = await requestCalibration(db, {
         scorer: body.scorer,
         judgeModel: modelOf(settings, process.env)(body.scorer),
-        fingerprint: instructionsFingerprint(body.scorer),
+        fingerprint: instructionsFingerprint(
+          body.scorer,
+          modelOf(settings, process.env)(body.scorer),
+        ),
         by: actorOf(ctx),
       })
       return { id }
