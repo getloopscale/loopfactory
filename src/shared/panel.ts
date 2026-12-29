@@ -1722,6 +1722,11 @@ export type ScorerCalibrationView = {
   last: CalibrationRunView | null
   /** Its judge's calibration in LoopTrace against the outcome of each pass (#1670); null when never asked. */
   looptrace: LoopTraceCalibrationView | null
+  /**
+   * The calibration of the native evaluator LoopTrace runs by itself with the same question (#1744), shown beside
+   * the exported one; it files nothing. Null when the judge has none or it was never asked.
+   */
+  looptraceNative: LoopTraceCalibrationView | null
 }
 
 /**

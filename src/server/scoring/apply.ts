@@ -624,7 +624,13 @@ export async function scorePasses(
   await judgeCalibrations(deps, now, result)
   await judgePasses(deps, now, result)
   if (deps.looptrace) {
-    await askLoopTrace({ db: deps.db, looptrace: deps.looptrace, now, current: currentJudge(deps) })
+    await askLoopTrace({
+      db: deps.db,
+      looptrace: deps.looptrace,
+      now,
+      current: currentJudge(deps),
+      rate: deps.rate,
+    })
   }
   await proposeDue(deps, mode, now, result)
   return result

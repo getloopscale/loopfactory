@@ -106,15 +106,20 @@ export type LoopTraceAnswer = {
  * `refused` for one the factory does not trust, `insufficient`
  * with fewer than `MIN_PAIRS` pairs or no bad work to tell a false pass by, `abstains` past `ABSTENTION_MAX`,
  * `above_threshold` past the owner's false pass limit, `low_agreement` under `KAPPA_MIN`, `calibrated` otherwise.
+ * A native evaluator (`options.native`, #1744) is LoopTrace's own model judge, which it may name.
  */
 export function loopTraceStatus(
   answer: LoopTraceAnswer,
   falsePassMax: number,
   evaluatorName: string,
+  options: { native?: boolean } = {},
 ): LoopTraceStatus {
   if (answer.evaluatorName !== evaluatorName) return 'other_judge'
   if (answer.outcome !== 'answered') return answer.outcome
-  if (answer.judgeModelSeen !== null || answer.promptHashSeen !== null) return 'other_judge'
+  // A native evaluator (#1744) calls a model itself, so LoopTrace names one; only the exported rule must name none.
+  if (!options.native && (answer.judgeModelSeen !== null || answer.promptHashSeen !== null)) {
+    return 'other_judge'
+  }
   if (answer.n === null || answer.n < MIN_PAIRS) return 'insufficient'
   if (answer.falsePassRate === null || answer.kappa === null) return 'insufficient'
   if (answer.abstentionRate !== null && answer.abstentionRate > ABSTENTION_MAX) return 'abstains'
