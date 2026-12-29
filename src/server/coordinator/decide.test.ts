@@ -80,16 +80,39 @@ describe('deciding one action for an exception', () => {
     }
   })
 
-  it('sends work back to merge the base itself once a merge of it by the factory was applied', () => {
+  it('merges the base again for the merge agent, never sending the builder to merge it, once a merge of it was applied', () => {
     const merged = recorded({ exceptionKind: 'checks_unchanged', action: 'merge_base' })
     for (const evidence of ['CI:\nnothing failed', '']) {
       expect(decide(exception({ evidence, conflictsWith: 'workspace' }), [merged])).toEqual({
-        action: 'send_back',
+        action: 'merge_base',
         reason:
-          'the required checks failed on abc1234 and the last run changed nothing, and its pull request conflicts with workspace: sent back on its branch to merge it',
-        note: conflictNote('workspace'),
+          'the required checks failed on abc1234 and the last run changed nothing, and its pull request still conflicts with workspace after the factory merged it before: the factory merges workspace into its branch again, the merge agent resolves what conflicts, and the checks and the review read the merge',
+        note: 'The coordinator merges workspace into this branch again: its pull request still conflicts with workspace, and the last run changed nothing after the required checks failed on abc1234. The factory merges it, the merge agent resolves what conflicts and the factory commits the resolution; the checks and the review read the merge.',
       })
     }
+  })
+
+  it('never decides a send-back with the conflict note for a conflicting pull request', () => {
+    const merged = recorded({ exceptionKind: 'checks_unchanged', action: 'merge_base' })
+    for (const kind of ['checks_unchanged', 'pull_conflict'] as const) {
+      for (const tried of [[], [merged]]) {
+        const decided = decide(exception({ kind, conflictsWith: 'workspace' }), tried)
+        expect(decided.action).toBe('merge_base')
+        expect(decided.note).not.toBe(conflictNote('workspace'))
+      }
+    }
+  })
+
+  it('escalates a conflict once two checks actions were applied, queueing no third merge', () => {
+    const merges = [
+      recorded({ exceptionKind: 'checks_unchanged', action: 'merge_base', headSha: 'a1' }),
+      recorded({ exceptionKind: 'checks_unchanged', action: 'merge_base', headSha: 'a2' }),
+    ]
+    expect(merges).toHaveLength(MAX_APPLIED)
+    expect(decide(exception({ conflictsWith: 'workspace' }), merges)).toMatchObject({
+      action: 'escalate',
+      limit: 'family',
+    })
   })
 
   it('merges the base again when the earlier merge of it was not applied', () => {
@@ -682,6 +705,17 @@ describe('the handoffs of an integration that waited for the required checks', (
     expect(decided).toMatchObject({ action: 'merge_base' })
     expect(decided.note).toContain('The coordinator merges workspace into this branch')
     expect(decided.note).toContain('No agent runs')
+  })
+
+  it('merges the base again into a pull request that still conflicts after an applied merge of it', () => {
+    const merged = recorded({ exceptionKind: 'pull_conflict', action: 'merge_base' })
+    const decided = decide(
+      exception({ kind: 'pull_conflict', evidence: 'conflicts', conflictsWith: 'workspace' }),
+      [merged],
+    )
+    expect(decided).toMatchObject({ action: 'merge_base' })
+    expect(decided.note).toContain('The coordinator merges workspace into this branch again')
+    expect(decided.note).toContain('the merge agent resolves what conflicts')
   })
 
   it('merges the base with no agent once it passes the checks again', () => {
