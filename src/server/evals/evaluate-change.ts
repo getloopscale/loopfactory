@@ -128,12 +128,14 @@ export async function judgeTrial(
       : unavailable
     signal.throwIfAborted()
     results.push({ id: c.id, verdict })
-    // The current judge can disprove a pass, but cannot attest a clean report.
+    // Only the judge's `passed` attests a pass: every withheld reference test passed in reports the
+    // delivery could not write (#1755). `failed` disproves one; anything else leaves it unproven.
+    const passed = verdict.status === 'passed'
     measured.push({
       id: c.id,
-      passed: false,
+      passed,
       reason: verdict.status,
-      ...(verdict.status === 'failed' ? {} : { cause: 'environment' as const }),
+      ...(passed || verdict.status === 'failed' ? {} : { cause: 'environment' as const }),
       durationMs: Date.now() - start,
       costUsd: 0,
       costComplete: false,
@@ -414,8 +416,8 @@ const NOT_A_PASS = new Set<Judgement['status']>(['failed', 'unverified', 'unmeas
  * no case unmeasured, and counts every case it measured as passed, with no case the judge saw fail. A pass is only
  * what the host's comparison counts as one: a `failed` verdict disproves a pass (the candidate can cause it by
  * breaking its own tests), and an `unverified` or `unmeasured` case is reported, never counts toward a pass and is
- * never left out, since the candidate can cause most of those too. `judgeTrial` records no case as passed, so with
- * a judge that cannot attest a pass nothing is integrated. An error, or a receipt not written, is never a pass.
+ * never left out, since the candidate can cause most of those too. `judgeTrial` records a case as passed only when
+ * the judge answered `passed` (#1755). An error, or a receipt not written, is never a pass.
  */
 export function evaluationPassed(evaluation: Evaluation): boolean {
   if ('error' in evaluation || !('comparison' in evaluation)) return false
@@ -426,7 +428,7 @@ export function evaluationPassed(evaluation: Evaluation): boolean {
     comparison.now.passed === comparison.now.cases &&
     comparison.regressions.length === 0 &&
     comparison.unmeasured.length === 0 &&
-    // None of the judge's verdicts attests a pass: each one refuses it.
+    // Every verdict other than `passed` refuses a pass.
     results.every((r) => !NOT_A_PASS.has(r.verdict.status))
   )
 }

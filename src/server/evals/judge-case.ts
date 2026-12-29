@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { readdirSync, realpathSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -16,6 +16,8 @@ import type { EvalCase } from './cases'
 export type Delivery = { bundle: Buffer; sha: string }
 type Evidence = { command: string; referenceExitCode: number; exitCode?: number }
 export type Judgement = { evidence?: Evidence[]; reason: string; command?: string } & (
+  /** Every withheld reference test passed, in reports only the trusted runner could write (#1755). */
+  | { status: 'passed' }
   | { status: 'unmeasured' }
   | { status: 'unverified' }
   | {
@@ -150,12 +152,18 @@ function regular(mode) {
   return mode === '100644' || mode === '100755'
 }
 
+// Names the trusted manifests and configs mention: setup files, reporters, script files.
+const mentioned = new Set()
 for (const entry of entries('-r', merge)) {
   const path = utf8.decode(entry.name)
   const name = basename(path)
   if (name !== 'package.json' && !/config/i.test(name)) continue
   if (!regular(entry.mode)) refuse(path)
   const text = git('cat-file', 'blob', entry.id).toString()
+  for (const word of text.split(/[\s"'\x60=,:;()[\]{}<>|&]+/)) {
+    const named = word.split('/').pop()
+    if (named) mentioned.add(named)
+  }
   for (const file of overlay) {
     if (text.includes(basename(file))) refuse(file)
   }
@@ -185,6 +193,16 @@ function fileAt(commit, path) {
 const heads = git('bundle', 'unbundle', '../../delivery.bundle').toString().split('\n')
 if (!heads.some(line => line.startsWith(delivered + ' ')) ||
     git('cat-file', '-t', delivered).toString().trim() !== 'commit') throw Error('Missing delivered commit')
+// Delivered files outside the overlay never reach the checkout. A delivery that tries to change how
+// Vitest runs is still named and left unverified (#1755). A lossy name can only match more often.
+for (const raw of records('diff', '--name-only', '-z', '--no-renames', base, delivered, '--')) {
+  const path = raw.toString('utf8')
+  const name = basename(path)
+  if (name === 'package.json' || /config|setup|reporter|^\.(npmrc|yarnrc|pnpmfile)/i.test(name) || mentioned.has(name)) {
+    console.log(JSON.stringify({ reason: 'The delivery changes how Vitest runs: ' + path }))
+    process.exit(0)
+  }
+}
 // A file may replace a directory or vice versa, even across the test/source boundary.
 // Remove only absent paths first. Git must still reject conflicts with retained entries.
 const changes = [
@@ -209,7 +227,60 @@ const scripts = manifest ? JSON.parse(git('cat-file', 'blob', manifest.id)).scri
 console.log(JSON.stringify({ head, tests: tests.filter(path => fileAt(merge, path)), scripts }))
 `
 
+/** Where the trusted runner lives inside the jail, read-only, and where only its main process writes reports. */
+const MODULES = '/tmp/node_modules'
+const REPORTS = MODULES + '/.report'
+
+/**
+ * The trusted reporter, loaded by Vitest's main process before any worker exists (#1755). It starts every
+ * worker through `judge-worker`, and on init, before the pool starts, takes the host's nonce from beside the
+ * report and deletes it. The report goes where no worker can reach, with the nonce, so the host can tell it
+ * from one anything else wrote.
+ */
+const REPORTER = String.raw`
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { JsonReporter } from 'vitest/node'
+// Vitest's forks pool calls fork() without an execPath.
+process.execPath = '${MODULES}/.bin/judge-worker'
+function outputOf(config) {
+  const output = config.outputFile
+  return typeof output === 'string' ? output : output?.json
+}
+export default class JudgeReporter extends JsonReporter {
+  nonce = ''
+  constructor() { super({}) }
+  onInit(ctx) {
+    super.onInit(ctx)
+    const target = outputOf(ctx.config)
+    if (!target) return
+    try { this.nonce = readFileSync(target + '.nonce', 'utf8') } catch {}
+    rmSync(target + '.nonce', { force: true })
+  }
+  // The JSON report leaves out unhandled errors, such as a worker's intercepted process.exit.
+  async onTestRunEnd(modules, errors = []) {
+    const target = outputOf(this.ctx.config)
+    if (!target) return
+    const partial = target + '.partial'
+    this.options = { outputFile: partial }
+    await super.onTestRunEnd(modules, errors)
+    const report = JSON.parse(readFileSync(partial, 'utf8'))
+    rmSync(partial)
+    writeFileSync(target, JSON.stringify({ ...report, unhandledErrors: errors.length, nonce: this.nonce }))
+  }
+}
+`
+
+/**
+ * Each Vitest worker runs in a jail of its own: a new PID namespace and /proc, so it cannot see the main
+ * process, its environment, descriptors or memory, and a tmpfs over the report directory.
+ */
+const WORKER = `#!/bin/sh
+exec bwrap --die-with-parent --unshare-pid --dev-bind / / --proc /proc --tmpfs ${REPORTS} -- node "$@"
+`
+
 const reportSchema = z.object({
+  nonce: z.string().optional(),
+  unhandledErrors: z.number().int().nonnegative(),
   success: z.boolean(),
   numFailedTests: z.number().int().nonnegative(),
   numFailedTestSuites: z.number().int().nonnegative(),
@@ -266,12 +337,18 @@ export async function readBounded(
   }
 }
 
-async function readReport(backend: SandboxBackend, path: string) {
+function sameNonce(reported: string | undefined, nonce: string) {
+  const [a, b] = [Buffer.from(reported ?? ''), Buffer.from(nonce)]
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
+async function readReport(backend: SandboxBackend, path: string, nonce: string) {
   const bytes = await readBounded(backend, path, 'Vitest report', 8 << 20, 10_000)
   if (!bytes) return undefined
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
     const report = reportSchema.parse(JSON.parse(text))
+    if (!sameNonce(report.nonce, nonce)) return 'no nonce' as const
     const occurrences = new Map<string, number>()
     const passed = new Map<string, number>()
     const failed = new Map<string, number>()
@@ -303,6 +380,7 @@ async function readReport(backend: SandboxBackend, path: string) {
       return undefined
     const clean =
       report.success &&
+      report.unhandledErrors === 0 &&
       report.numFailedTests === 0 &&
       report.numFailedTestSuites === 0 &&
       report.testResults.every((file) => file.status === 'passed') &&
@@ -377,7 +455,8 @@ const noVitest = {
   reason: 'Withheld tests were not run successfully by Vitest on the reference',
 } as const
 
-// Workers and reporter share an OS identity. Even a complete report is advisory only.
+// Workers and reporter share an OS identity. A report counts only when the jailed workers could not
+// have written it: it sits outside their reach and carries the nonce only the main process holds.
 type JudgeDeps = {
   /** Dedicated read-only access during reference preparation for held trials. */
   evaluationReadToken?: string
@@ -478,15 +557,26 @@ async function measureCase(
         throw error
       }))
       await backend.uploadFile('/tmp/judge-vitest.tgz', archive)
+      await backend.uploadFile('/tmp/judge-reporter.mjs', REPORTER)
+      await backend.uploadFile('/tmp/judge-worker', WORKER)
       const unpacked = await backend.execute(
-        'mkdir -p /tmp/judge-modules/.bin && cd /tmp/judge-modules && tar -xzf /tmp/judge-vitest.tgz && ln -s ../vitest/vitest.mjs .bin/vitest',
+        [
+          `mkdir -p /tmp/judge-modules/.bin /tmp/judge-modules/.report ${referenceRoot}-report ${candidateRoot}-report`,
+          'cd /tmp/judge-modules',
+          'tar -xzf /tmp/judge-vitest.tgz',
+          'ln -s ../vitest/vitest.mjs .bin/vitest',
+          'cp /tmp/judge-reporter.mjs judge-reporter.mjs',
+          'cp /tmp/judge-worker .bin/judge-worker',
+          'chmod 755 .bin/judge-worker',
+        ].join(' && '),
         { timeoutMs: 60_000 },
       )
       if (unpacked.timedOut || unpacked.exitCode !== 0)
         return { status: 'unverified', reason: 'Could not prepare the trusted Vitest runner' }
 
       const filters = tests.map((path) => shellEscapePosix('./' + path)).join(' ')
-      const references = new Map<number, NonNullable<Awaited<ReturnType<typeof readReport>>>>()
+      type Report = Exclude<Awaited<ReturnType<typeof readReport>>, 'no nonce' | undefined>
+      const references = new Map<number, Report>()
       const remaining = new Set(tests.map((path) => dir + '/' + path))
       for (const phase of ['reference', 'candidate'] as const) {
         const root = phase === 'reference' ? referenceRoot : candidateRoot
@@ -504,7 +594,9 @@ async function measureCase(
           'bwrap --die-with-parent --unshare-pid --ro-bind / / --dev /dev --proc /proc',
           `--bind ${root} /tmp`,
           '--setenv HOME /tmp/home --setenv TMPDIR /tmp --setenv XDG_CACHE_HOME /tmp/home/.cache',
-          '--ro-bind /tmp/judge-modules /tmp/node_modules',
+          `--ro-bind /tmp/judge-modules ${MODULES}`,
+          // Outside the phase's writable root. The jailed workers see a tmpfs here instead.
+          `--bind ${root}-report ${REPORTS}`,
           '--unsetenv NODE_PATH',
           // The pinned Node image ships Yarn Classic under /opt. Corepack's shim
           // shadows it on PATH and only pnpm is prepared in the offline cache.
@@ -520,7 +612,11 @@ async function measureCase(
           // Vitest unions positional filters. Only supply withheld paths to an
           // unfiltered command. The reference reports together must cover every path.
           const selection = runner.filtered ? '' : ' ' + filters
-          const check = `${runner.command} --pool=forks --reporter=json --outputFile=/tmp/${file}${selection}`
+          const check = `${runner.command} --pool=forks --reporter=${MODULES}/judge-reporter.mjs --outputFile=${REPORTS}/${file}${selection}`
+          // Fresh for each run, never in the checkout, the environment or an argument: only beside the
+          // report, where no worker can look, until the trusted reporter takes it before any worker starts.
+          const nonce = randomBytes(32).toString('hex')
+          await backend.uploadFile(`${root}-report/${file}.nonce`, nonce)
           // The provider buffers both streams. Keep them inside the VM for both phases,
           // preserving the check's exit status and reading only the bounded report below.
           const { exitCode, timedOut } = await backend.execute(
@@ -533,9 +629,16 @@ async function measureCase(
           else evidence[i].exitCode = exitCode
           if (timedOut) return { status: 'unverified', command, reason: 'Command timed out' }
 
-          const report = await readReport(backend, root + '/' + file)
+          const report = await readReport(backend, `${root}-report/${file}`, nonce)
           if (!report) {
             return { status: 'unverified', command, reason: `Invalid ${phase} Vitest report` }
+          }
+          if (report === 'no nonce') {
+            return {
+              status: 'unverified',
+              command,
+              reason: `The ${phase} Vitest report does not carry the run's nonce`,
+            }
           }
           if (phase === 'reference') {
             if (!report.clean) return noVitest
@@ -570,9 +673,18 @@ async function measureCase(
         }
         if (remaining.size) return noVitest
       }
+      // A run whose exit differs from the reference's is no pass, even with every test reported passing.
+      const exit = evidence.find((e) => e.exitCode !== e.referenceExitCode)
+      if (exit) {
+        return {
+          status: 'unverified',
+          command: exit.command,
+          reason: `The candidate exited with ${exit.exitCode} where the reference exited with ${exit.referenceExitCode}`,
+        }
+      }
       return {
-        status: 'unverified',
-        reason: "the report runs with the candidate's identity and cannot prove a pass",
+        status: 'passed',
+        reason: 'Every withheld reference test passed in reports only the trusted runner wrote',
       }
     } finally {
       deps.signal?.removeEventListener('abort', abort)

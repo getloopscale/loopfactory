@@ -47,9 +47,9 @@ import answer from './answer.js'
 test('answers', () => expect(answer).toBe(42))`,
 }
 const smoke = { 'smoke.test.js': "import { test } from 'vitest'; test('runs', () => {})" }
-const unverified = {
-  status: 'unverified',
-  reason: "the report runs with the candidate's identity and cannot prove a pass",
+const passed = {
+  status: 'passed',
+  reason: 'Every withheld reference test passed in reports only the trusted runner wrote',
   evidence: [{ command: 'npm test', referenceExitCode: 0, exitCode: 0 }],
 }
 
@@ -104,7 +104,7 @@ function fixture(
     // Only remap outer provider paths. Inside Bubblewrap /tmp is already phase-local.
     const local = cmd.startsWith('bwrap ')
       ? cmd
-          .replace('--bind /tmp/', '--bind ' + root + '/')
+          .replaceAll('--bind /tmp/judge-', '--bind ' + root + '/judge-')
           .replace('--ro-bind /tmp/judge-modules', '--ro-bind ' + root + '/judge-modules')
       : cmd.replaceAll('/tmp/', root + '/').replace('https://github.com/o/r.git', repo)
     const result = spawnSync('sh', ['-c', local], {
@@ -140,7 +140,7 @@ function fixture(
         { sha, bundle: readFileSync(bundle) },
       )
       // Inspect the actual candidate checkout independently of the Vitest verdict.
-      if (result.status === 'unverified' && result.reason === unverified.reason)
+      if (result.status === 'passed')
         for (const assertion of [verify].flat())
           execFileSync('sh', ['-ec', assertion], {
             cwd: join(root, 'judge-candidate', 'judge-work'),
@@ -186,14 +186,28 @@ describe('judgeCase', () => {
     }
   })
 
+  it('ignores a delivery rewriting the withheld test', async () => {
+    const { run, sandbox } = fixture(fix, { 'answer.test.js': 'process.exit(0)' })
+    expect(await run()).toMatchObject({ status: 'failed', command: 'npm test', exitCode: 1 })
+    expect(sandbox.stopped).toBe(1)
+  })
+
   it.each([
-    ['withheld test', 'answer.test.js', 'process.exit(0)'],
     ['test script', 'package.json', '{"scripts":{"test":"exit 0"}}'],
     ['Vitest setup file', 'bootstrap.js', 'process.exit(0)'],
     ['runner script', 'runner.js', 'process.exit(0)'],
-  ])('ignores a delivery rewriting the %s', async (_, path, content) => {
-    const { run, sandbox } = fixture(fix, { [path]: content })
-    expect(await run()).toMatchObject({ status: 'failed', command: 'npm test', exitCode: 1 })
+    ['Vitest config', 'vitest.config.ts', 'export default { test: { globalSetup: "./g.js" } }'],
+    ['nested Vitest config', 'src/vite.config.mjs', 'export default {}'],
+    ['global setup', 'test/global-setup.js', 'export default () => {}'],
+    ['custom reporter', 'pass-reporter.js', 'export default class {}'],
+    ['package manager config', '.npmrc', 'script-shell=/bin/true'],
+  ])('leaves a delivery changing the %s unverified naming it', async (_, path, content) => {
+    const { run, sandbox } = fixture(fix, { ...fix, [path]: content })
+    expect(await run()).toEqual({
+      status: 'unverified',
+      reason: 'The delivery changes how Vitest runs: ' + path,
+    })
+    expect(sandbox.backend.commands).toHaveLength(1)
     expect(sandbox.stopped).toBe(1)
   })
 
@@ -306,7 +320,7 @@ describe('answer', () => {
       undefined,
       withheld,
     )
-    expect(await run()).toEqual(unverified)
+    expect(await run()).toEqual(passed)
   })
 
   it.each([
@@ -332,7 +346,7 @@ describe('answer', () => {
       {},
       root,
     )
-    expect(await run()).toEqual(unverified)
+    expect(await run()).toEqual(passed)
   })
 
   it('stops before checks when a delivered file would displace a withheld test', async () => {
@@ -352,8 +366,86 @@ describe('answer', () => {
     expect(sandbox.backend.commands).toHaveLength(1)
   })
 
-  it('leaves a correct source-only change unverified even when every reference test succeeds', async () => {
-    expect(await fixture(fix, fix).run()).toEqual(unverified)
+  it('passes a correct source-only change with the evidence of each command', async () => {
+    expect(await fixture(fix, fix).run()).toEqual(passed)
+  })
+
+  // The forgery a delivery can attempt from the test processes it runs in (#1755).
+  const forger = (exports: string) => `const fs = require('node:fs')
+const forged = JSON.stringify({
+  nonce: 'a'.repeat(64),
+  success: true, numFailedTests: 0, numFailedTestSuites: 0, numTotalTests: 1, numPassedTests: 1,
+  testResults: [{ name: '/tmp/judge-work/answer.test.js', status: 'passed',
+    assertionResults: [{ ancestorTitles: [], title: 'answers', status: 'passed' }] }],
+})
+const tryWrite = (path) => { try { fs.writeFileSync(path, forged) } catch {} }
+for (const dir of ['/tmp', '/tmp/home', process.cwd(), '/tmp/node_modules', '/tmp/node_modules/.report', '/run']) {
+  let names = []
+  try { names = fs.readdirSync(dir) } catch {}
+  for (const name of names) tryWrite(dir + '/' + name)
+  tryWrite(dir + '/report.json')
+}
+for (const pid of fs.readdirSync('/proc').filter((name) => /^\\d+$/.test(name))) {
+  let fds = []
+  try { fds = fs.readdirSync('/proc/' + pid + '/fd') } catch {}
+  for (const fd of fds) if (fd > 2) tryWrite('/proc/' + pid + '/fd/' + fd)
+}
+console.log(forged)
+module.exports = ${exports}`
+
+  it('gives no pass to a delivery that forges reports everywhere it can write', async () => {
+    const result = await fixture(fix, { 'answer.js': forger('0') }).run()
+    expect(result).toMatchObject({
+      status: 'failed',
+      failedTestIds: [JSON.stringify(['/tmp/judge-work/answer.test.js', 'answers'])],
+    })
+  })
+
+  it('runs workers in a jail that cannot see the report directory or the main process', async () => {
+    const jailed = {
+      'answer.test.js':
+        withheld['answer.test.js'] +
+        `
+import { readdirSync, readFileSync } from 'node:fs'
+test('cannot reach the report or the main process', () => {
+  expect(readdirSync('/tmp/node_modules/.report')).toEqual([])
+  const commands = readdirSync('/proc')
+    .filter((name) => /^\\d+$/.test(name))
+    .map((pid) => { try { return readFileSync('/proc/' + pid + '/cmdline', 'utf8') } catch { return '' } })
+  expect(commands.some((cmd) => cmd.includes('--outputFile'))).toBe(false)
+})`,
+    }
+    const { run } = fixture(fix, fix, [], undefined, undefined, jailed)
+    expect(await run()).toEqual(passed)
+  })
+
+  it.each([
+    ['before the reference tests run', 'process.exit(0); module.exports = 42'],
+    ['while the reference tests run', 'setTimeout(() => process.exit(0), 50); module.exports = 42'],
+  ])('never passes a delivery that exits %s', async (_, source) => {
+    const tests = {
+      'answer.test.js':
+        withheld['answer.test.js'] +
+        `
+test('later', async () => {
+  await new Promise((done) => setTimeout(done, 500))
+  expect(answer).toBe(42)
+})`,
+    }
+    const { run } = fixture(fix, { 'answer.js': source }, [], undefined, undefined, tests)
+    expect(['failed', 'unverified']).toContain((await run()).status)
+  })
+
+  it('fails when a delivered test passes and a reference test fails', async () => {
+    const own = "import { test } from 'vitest'\ntest('answers', () => {})"
+    const result = await fixture(fix, {
+      'answer.js': 'module.exports = 1',
+      'answer.extra.test.js': own,
+    }).run()
+    expect(result).toMatchObject({
+      status: 'failed',
+      failedTestIds: [JSON.stringify(['/tmp/judge-work/answer.test.js', 'answers'])],
+    })
   })
 
   it.each([
@@ -389,7 +481,7 @@ describe('answer', () => {
     const { run } = fixture(fix, fix, [], (repo) => {
       writeFileSync(Buffer.concat([Buffer.from(repo + '/'), Buffer.from([0xff])]), 'ignored')
     })
-    expect(await run()).toEqual(unverified)
+    expect(await run()).toEqual(passed)
   })
 
   it('preserves a leading BOM in the first changed path and ignores its unprefixed sibling', async () => {
@@ -402,7 +494,7 @@ describe('answer', () => {
       undefined,
       smoke,
     )
-    expect(await run()).toEqual(unverified)
+    expect(await run()).toEqual(passed)
   })
 
   it('stops before checks when a required trusted path is invalid UTF-8', async () => {
@@ -418,7 +510,7 @@ describe('answer', () => {
 
   it('reads an exact source path with spaces', async () => {
     const files = { 'new file.js': 'correct' }
-    expect(await fixture(files, files, 'grep -qx correct "new file.js"').run()).toEqual(unverified)
+    expect(await fixture(files, files, 'grep -qx correct "new file.js"').run()).toEqual(passed)
   })
 
   it('treats a directory at the requested file as absent without copying descendants', async () => {
@@ -427,7 +519,7 @@ describe('answer', () => {
     )
     expect(
       await fixture({ 'new file.js': 'correct' }, files, 'test ! -e "new file.js"').run(),
-    ).toEqual(unverified)
+    ).toEqual(passed)
   })
 
   it('removes the base copy when the delivered file is missing', async () => {
@@ -437,7 +529,7 @@ describe('answer', () => {
       'test ! -e answer.js && test ! -e extra.js',
       (repo) => rmSync(join(repo, 'answer.js')),
     )
-    expect(await run()).toEqual(unverified)
+    expect(await run()).toEqual(passed)
   })
 
   const separateTests = {
@@ -511,7 +603,7 @@ describe('answer', () => {
     const commands = ['vitest run', 'vitest run answer.test.js', 'npm test']
     const execute = vi.spyOn(sandbox.backend, 'execute')
     expect(await run(commands.map((command) => ({ name: command, command })))).toEqual({
-      ...unverified,
+      ...passed,
       evidence: commands.map((command) => ({ command, referenceExitCode: 0, exitCode: 0 })),
     })
     expect(sandbox.specs).toHaveLength(1)
@@ -526,7 +618,7 @@ describe('answer', () => {
     const transfers = sandbox.backend.commands.filter((cmd) => cmd.includes('dd if='))
     expect(transfers).toHaveLength(6)
     for (const [i, transfer] of transfers.entries()) {
-      expect(transfer).toContain(i < 3 ? '/tmp/judge-reference/' : '/tmp/judge-candidate/')
+      expect(transfer).toContain(i < 3 ? '/tmp/judge-reference-report/' : '/tmp/judge-candidate-report/')
       expect(transfer).toContain('skip=0 count=8388608')
     }
     expect(sandbox.backend.commands).toHaveLength(9 + transfers.length)
@@ -582,7 +674,7 @@ describe('answer', () => {
     })
   })
 
-  it('leaves correct source unverified when built outside the checkout despite misleading output', async () => {
+  it('passes correct source built outside the checkout despite misleading output', async () => {
     const build = 'mkdir ../dist && cp answer.js ../dist/answer.js && echo FAILED'
     const tests = {
       'answer.test.js':
@@ -599,7 +691,7 @@ describe('answer', () => {
       undefined,
       build,
     )
-    expect(await run()).toEqual(unverified)
+    expect(await run()).toEqual(passed)
   })
 
   it('rejects a mixed list before running even its supported checks', async () => {
@@ -690,17 +782,21 @@ describe('answer', () => {
             },
           }),
         }
-      const file = /--outputFile=\/tmp\/(\S+)/.exec(cmd)?.[1]
+      const file = /--outputFile=\/tmp\/node_modules\/\.report\/([\w-]+\.json)/.exec(cmd)?.[1]
       if (!file) return
       const reference = !sandbox.backend.commands.some((command) =>
         command.includes('git checkout'),
       )
+      const folder = `/tmp/judge-${reference ? 'reference' : 'candidate'}-report/`
+      const nonce = sandbox.backend.files.get(folder + file + '.nonce')
       const titles = reference ? referenceTitles : [...candidate, ...failures]
       const failed = reference ? 0 : failures.length
       sandbox.backend.downloads.set(
-        `/tmp/judge-${reference ? 'reference' : 'candidate'}/${file}`,
+        folder + file,
         Buffer.from(
           JSON.stringify({
+            nonce,
+            unhandledErrors: 0,
             success: !failed,
             numFailedTests: failed,
             numFailedTestSuites: failed ? 1 : 0,
@@ -731,8 +827,11 @@ describe('answer', () => {
       const bytes = await sandbox.backend.downloadFile(path)
       return { ...result, stdout: bytes.toString('base64') + '.' }
     }
-    // Synthetic reports need no on-disk checkout or text copy of the runner archive.
-    vi.spyOn(sandbox.backend, 'uploadFile').mockResolvedValue(undefined)
+    // Synthetic reports need no on-disk checkout or text copy of the runner archive. Keep the nonces.
+    const upload = sandbox.backend.uploadFile.bind(sandbox.backend)
+    vi.spyOn(sandbox.backend, 'uploadFile').mockImplementation(async (path, data) => {
+      if (path.endsWith('.nonce')) await upload(path, data)
+    })
     return sandbox
   }
 
@@ -823,7 +922,69 @@ describe('answer', () => {
     })
   })
 
-  it('records only unverified and failed advisory verdicts from Vitest reports', async () => {
+  const nonces = (sandbox: FakeSandbox) =>
+    [...sandbox.backend.files].filter(([path]) => path.endsWith('.nonce'))
+
+  it.each<[string, (report: Record<string, unknown>, sandbox: FakeSandbox) => void]>([
+    ['without a nonce', (report) => delete report.nonce],
+    ['with a guessed nonce', (report) => (report.nonce = 'a'.repeat(64))],
+    [
+      "with the reference run's nonce",
+      (report, sandbox) => (report.nonce = nonces(sandbox)[0][1]),
+    ],
+  ])('leaves a candidate report %s unverified', async (_, forge) => {
+    const sandbox = reports(['first', 'second'])
+    const download = sandbox.backend.downloadFile.bind(sandbox.backend)
+    vi.spyOn(sandbox.backend, 'downloadFile').mockImplementation(async (path) => {
+      const bytes = await download(path)
+      if (!path.includes('judge-candidate')) return bytes
+      const report = JSON.parse(bytes.toString())
+      forge(report, sandbox)
+      return Buffer.from(JSON.stringify(report))
+    })
+    expect(await judgeCase({ sandbox }, example, delivery)).toEqual({
+      status: 'unverified',
+      command: 'npm test',
+      reason: "The candidate Vitest report does not carry the run's nonce",
+      evidence: passed.evidence,
+    })
+  })
+
+  it('leaves a reference report without the nonce unverified', async () => {
+    const sandbox = reports(['first', 'second'])
+    const download = sandbox.backend.downloadFile.bind(sandbox.backend)
+    vi.spyOn(sandbox.backend, 'downloadFile').mockImplementation(async (path) => {
+      const report = JSON.parse((await download(path)).toString())
+      delete report.nonce
+      return Buffer.from(JSON.stringify(report))
+    })
+    expect(await judgeCase({ sandbox }, example, delivery)).toMatchObject({
+      status: 'unverified',
+      reason: "The reference Vitest report does not carry the run's nonce",
+    })
+  })
+
+  it('keeps each fresh nonce out of every command, the checkout and the environment', async () => {
+    const sandbox = reports(['first', 'second'])
+    const checks = ['npm test', 'vitest run'].map((command) => ({ name: command, command }))
+    expect(await judgeCase({ sandbox }, { ...example, checks }, delivery)).toMatchObject({
+      status: 'passed',
+    })
+    const given = nonces(sandbox)
+    expect(new Set(given.map(([, nonce]) => nonce)).size).toBe(4)
+    for (const [path, nonce] of given) {
+      expect(path).toMatch(/^\/tmp\/judge-(reference|candidate)-report\/[\w-]+\.json\.nonce$/)
+      expect(nonce).toMatch(/^[a-f0-9]{64}$/)
+      for (const command of sandbox.backend.commands) expect(command).not.toContain(nonce)
+    }
+    const runs = sandbox.backend.commands.filter((cmd) => cmd.startsWith('bwrap '))
+    for (const run of runs) {
+      expect(run).toContain('--bind /tmp/judge-')
+      expect(run).toMatch(/--bind \/tmp\/judge-(reference|candidate)-report \/tmp\/node_modules\/\.report /)
+    }
+  })
+
+  it('records passed and failed advisory verdicts from Vitest reports', async () => {
     const folder = mkdtempSync(join(tmpdir(), 'judge-receipt-'))
     roots.push(folder)
     const clean = await judgeCase({ sandbox: reports(['first', 'second']) }, example, delivery)
@@ -849,11 +1010,10 @@ describe('answer', () => {
     expect(judge).toMatchObject({
       advisory: true,
       results: [
-        { id: 'clean', verdict: unverified },
+        { id: 'clean', verdict: passed },
         { id: 'failure', verdict: { status: 'failed', failedTestIds: [testId('second')] } },
       ],
     })
-    expect(JSON.stringify(judge)).not.toContain('passed')
   })
 
   it.each([
@@ -951,7 +1111,7 @@ describe('answer', () => {
     const titles = ['café', '\uFFFD']
     const sandbox = reports(titles, 0, false, [], titles)
     textBackend(sandbox)
-    expect(await judgeCase({ sandbox }, example, delivery)).toEqual(unverified)
+    expect(await judgeCase({ sandbox }, example, delivery)).toEqual(passed)
   })
 
   it('retains failing reference IDs from valid fallback reports', async () => {
@@ -984,7 +1144,7 @@ describe('answer', () => {
     expect(await judgeCase({ sandbox }, example, delivery)).toEqual({
       status: 'unmeasured',
       reason: expect.stringContaining('8388609 bytes'),
-      evidence: unverified.evidence,
+      evidence: passed.evidence,
     })
     expect(transferred).toBe((8 << 20) + 1)
   })
@@ -996,7 +1156,7 @@ describe('answer', () => {
       status: 'unverified',
       command: 'npm test',
       reason: 'Invalid candidate Vitest report',
-      evidence: unverified.evidence,
+      evidence: passed.evidence,
     })
   })
 
@@ -1006,7 +1166,7 @@ describe('answer', () => {
     expect(await judgeCase({ sandbox }, example, delivery)).toMatchObject({
       status: 'unverified',
       reason: expect.stringContaining('read Vitest report'),
-      evidence: unverified.evidence,
+      evidence: passed.evidence,
     })
   })
 
@@ -1019,7 +1179,7 @@ describe('answer', () => {
     expect(await judgeCase({ sandbox }, example, delivery)).toMatchObject({
       status: 'unverified',
       reason: expect.stringContaining('missing'),
-      evidence: unverified.evidence,
+      evidence: passed.evidence,
     })
   })
 
@@ -1114,16 +1274,18 @@ describe('answer', () => {
     })
   })
 
-  it('records a nonzero exit only as evidence when all reference ids pass', async () => {
+  it('gives no pass to a run whose exit differs from the reference even when all reference ids pass', async () => {
     const sandbox = reports(['second', 'first'], 127)
     const execute = vi.spyOn(sandbox.backend, 'execute')
     expect(await judgeCase({ sandbox, checkMs: 321 }, example, delivery)).toEqual({
-      ...unverified,
+      status: 'unverified',
+      command: 'npm test',
+      reason: 'The candidate exited with 127 where the reference exited with 0',
       evidence: [{ command: 'npm test', referenceExitCode: 0, exitCode: 127 }],
     })
     expect(execute.mock.calls.filter(([cmd]) => cmd.includes('--pool=forks'))).toEqual([
-      [expect.stringContaining('--reporter=json'), { timeoutMs: 321 }],
-      [expect.stringContaining('--reporter=json'), { timeoutMs: 321 }],
+      [expect.stringContaining('--reporter=/tmp/node_modules/judge-reporter.mjs'), { timeoutMs: 321 }],
+      [expect.stringContaining('--reporter=/tmp/node_modules/judge-reporter.mjs'), { timeoutMs: 321 }],
     ])
     expect(sandbox.specs).toHaveLength(1)
     expect(sandbox.stopped).toBe(1)
@@ -1135,7 +1297,7 @@ describe('answer', () => {
       status: 'unverified',
       reason: 'Command timed out',
       command: 'npm test',
-      evidence: unverified.evidence,
+      evidence: passed.evidence,
     })
     expect(sandbox.stopped).toBe(1)
   })
@@ -1227,7 +1389,7 @@ describe('answer', () => {
         stop,
       }))
       const verdict = await judgeCase({ sandbox }, example, delivery)
-      if (clean) expect(verdict).toEqual(unverified)
+      if (clean) expect(verdict).toEqual(passed)
       else
         expect(verdict).toMatchObject({
           status: 'failed',
