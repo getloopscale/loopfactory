@@ -3,6 +3,11 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 
 import { scorerInstructions } from '../agents/prompts/scorers'
+import {
+  nativeEvaluatorName,
+  type JudgeIdentity,
+  type NativeEvaluatorInput,
+} from '../trace/evaluators'
 
 import type { DecidedAnswer, JudgeAnswer } from './answer'
 import { judgeLabelsOf } from './looptrace-calibration'
@@ -253,6 +258,34 @@ export function decisionsFingerprint(scorer: Scorer): string {
     band: ABSTENTION_BANDS[scorer.key] ?? null,
   })
   return createHash('sha256').update(identity).digest('hex').slice(0, 16)
+}
+
+/**
+ * The evaluator LoopTrace runs by itself for a scorer's Decisions judge (#1744): the same question, labels and band
+ * as the judge inside the factory, on the passes of the roles the scorer judges, at its sample (a whole percentage),
+ * with the key the LoopTrace holds under `apiKeyEnv`. Undefined when the judge is not on Decisions, the scorer has no
+ * band measured or no key variable is configured. It files nothing (#1745, #1746).
+ */
+export function nativeEvaluatorOf(
+  scorer: Scorer,
+  judge: JudgeIdentity,
+  sample: number,
+  apiKeyEnv: string | undefined,
+): NativeEvaluatorInput | undefined {
+  if (!apiKeyEnv || !isDecisionsModel(judge.judgeModel)) return undefined
+  const band = ABSTENTION_BANDS[scorer.key]
+  if (!band || !cannotTellOf(scorer)) return undefined
+  const question = decisionsQuestion(scorer)
+  return {
+    name: nativeEvaluatorName(scorer.key, judge),
+    instructions: question.instructions,
+    choices: question.choices,
+    passChoices: [...judgeLabelsOf(scorer).pass],
+    abstainBand: { min: band.from, max: band.to },
+    apiKeyEnv,
+    roles: [...scorer.roles],
+    sampling: Math.min(1, Math.max(0, sample / 100)),
+  }
 }
 
 /** Why the API refused, from its error object only: never its message, which may quote the key. */

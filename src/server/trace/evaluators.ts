@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 
 import { traceBase, traceHeaders, traceUrl, TRACE_ROUTES, type TraceEnv } from './contract'
+import { passSpanName } from './spans'
 
 /** The names LoopTrace accepts for an evaluator (`EvaluatorRecord.name`); none holds a dot, which `eval.<name>.*` needs. */
 export const EVALUATOR_NAME = /^[a-z0-9_-]{1,64}$/
@@ -36,6 +37,86 @@ export function judgeEvaluatorName(scorer: string, judge: JudgeIdentity): string
   }
   return name
 }
+
+/** What sets a native evaluator's name apart from the exported one's (#1744). */
+const NATIVE = '_native_'
+
+/**
+ * The evaluator LoopTrace runs by itself for a judge (#1744), beside the one that holds the verdicts the factory
+ * sends: the scorer, `_native_` and the same hash as `judgeEvaluatorName`, so it changes when the judge does.
+ */
+export function nativeEvaluatorName(scorer: string, judge: JudgeIdentity): string {
+  const exported = judgeEvaluatorName(scorer, judge)
+  const name = `${scorer}${NATIVE}${exported.slice(scorer.length + 1)}`
+  if (!EVALUATOR_NAME.test(name)) {
+    throw new Error(
+      `the evaluator name ${name} is not one LoopTrace accepts (${EVALUATOR_NAME.source})`,
+    )
+  }
+  return name
+}
+
+/** Whether an evaluator is one LoopTrace runs by itself (#1744), never one that holds the factory's verdicts. */
+export const isNativeEvaluatorName = (name: string | null): boolean =>
+  name !== null && name.includes(NATIVE)
+
+/**
+ * The variable that names the key LoopTrace's own Decisions judge calls the API with (#1744): the name of a variable
+ * set on the LoopTrace, never the key. Which one is each LoopTrace operator's choice, so it is configuration; unset,
+ * or a name LoopTrace refuses, and no native evaluator is created.
+ */
+export const JUDGE_KEY_ENV_VARIABLE = 'FACTORY_LOOPTRACE_JUDGE_KEY_ENV'
+
+/** The key variables LoopTrace lets an evaluator name (`apiKeyEnv` of an `EvaluatorRecord`). */
+export const JUDGE_KEY_ENV = /^LOOPTRACE_JUDGE_KEY_[A-Z0-9_]{1,64}$/
+
+/** The key variable the native evaluators name, or undefined when none is configured or LoopTrace would refuse it. */
+export function judgeKeyEnv(env: TraceEnv = process.env): string | undefined {
+  const name = env[JUDGE_KEY_ENV_VARIABLE]?.trim()
+  return name && JUDGE_KEY_ENV.test(name) ? name : undefined
+}
+
+/** What a native `decisions` evaluator judges with: the scorer's own question, labels, band, roles and sample. */
+export type NativeEvaluatorInput = {
+  name: string
+  /** The scorer's question, without its labels. */
+  instructions: string
+  /** Every label the judge may choose, the abstaining one left out. */
+  choices: { value: string; description: string }[]
+  /** The choices that pass. */
+  passChoices: string[]
+  /** A passing probability in `[min, max)` abstains. */
+  abstainBand: { min: number; max: number }
+  /** The variable on the LoopTrace that holds the key (`judgeKeyEnv`). */
+  apiKeyEnv: string
+  /** The agent roles the scorer judges: only their passes are judged. */
+  roles: readonly string[]
+  /** The share of the passes judged, from 0 to 1. */
+  sampling: number
+}
+
+/**
+ * The body of the native evaluator (#1744, loop-trace #102, #107): a `decisions` evaluator that runs on its own over
+ * the pass spans of the scorer's roles (`<role> pass`, by span name: LoopTrace filters on columns, not attributes),
+ * at the scorer's sample. Its config is what LoopTrace's strict `decisionsConfigSchema` takes. Nothing in it depends
+ * on time, so a pass with nothing changed sends the same body and LoopTrace's upsert by name changes nothing.
+ */
+export const nativeEvaluatorBody = (input: NativeEvaluatorInput) => ({
+  name: input.name,
+  kind: 'decisions',
+  config: {
+    instructions: input.instructions,
+    choices: input.choices.map((c) => ({ value: c.value, description: c.description })),
+    passChoices: [...input.passChoices],
+    abstainBand: { min: input.abstainBand.min, max: input.abstainBand.max },
+    apiKeyEnv: input.apiKeyEnv,
+  },
+  target: '',
+  enabled: true,
+  autoEnabled: true,
+  sampling: input.sampling,
+  filter: [{ column: 'name', op: 'anyOf', value: input.roles.map(passSpanName) }],
+})
 
 /** What the factory reads of an `EvaluatorRecord`. */
 export const evaluatorAnswerSchema = z.object({
@@ -92,8 +173,12 @@ export class LoopTraceUnreached extends Error {
 }
 
 export type LoopTraceJudges = {
+  /** The key variable the native evaluators name (`judgeKeyEnv`); none is created without it (#1744). */
+  judgeKeyEnv?: string
   /** The evaluator that holds a judge's verdicts, created or put back as the factory keeps it. */
   evaluator(name: string): Promise<EvaluatorAnswer>
+  /** The evaluator LoopTrace runs by itself for a judge (#1744), created or put back as the body says. */
+  nativeEvaluator(input: NativeEvaluatorInput): Promise<EvaluatorAnswer>
   calibrate(evaluatorId: string, ask: CalibrationAsk): Promise<CalibrationAnswer>
 }
 
@@ -159,12 +244,20 @@ export function loopTraceJudges(
     return read.data
   }
   return {
+    judgeKeyEnv: judgeKeyEnv(env),
     evaluator: (name) =>
       post(
         traceUrl(base, TRACE_ROUTES.evaluator),
         evaluatorBody(name),
         evaluatorAnswerSchema,
         `the evaluator ${name}`,
+      ),
+    nativeEvaluator: (input) =>
+      post(
+        traceUrl(base, TRACE_ROUTES.evaluator),
+        nativeEvaluatorBody(input),
+        evaluatorAnswerSchema,
+        `the evaluator ${input.name}`,
       ),
     calibrate: (evaluatorId, ask) =>
       post(
