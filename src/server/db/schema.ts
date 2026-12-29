@@ -1914,6 +1914,11 @@ export const scorerLooptraceCalibration = pgTable(
     fromAt: timestamp('from_at', { withTimezone: true }).notNull(),
     toAt: timestamp('to_at', { withTimezone: true }).notNull(),
     evaluatorId: text('evaluator_id'),
+    /**
+     * The LoopTrace evaluator the request was for, the judge's own (`judgeEvaluatorName`, #1706); null for one asked
+     * of the evaluator every judge of the scorer shared before, which no judge may be trusted by.
+     */
+    evaluatorName: text('evaluator_name'),
     looptraceId: text('looptrace_id'),
     judgeModelSeen: text('judge_model_seen'),
     promptHashSeen: text('prompt_hash_seen'),

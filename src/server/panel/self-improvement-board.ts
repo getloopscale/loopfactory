@@ -41,6 +41,7 @@ import {
   loopTraceStatus,
 } from '../scoring/looptrace-calibration'
 import { answerOf, loopTraceStandings, type LoopTraceStanding } from '../scoring/looptrace-store'
+import { judgeEvaluatorName } from '../trace/evaluators'
 import { instructionsFingerprint } from '../scoring/judge'
 import {
   PASSING_SCORE,
@@ -164,10 +165,11 @@ const runView = (run: LatestCalibration): CalibrationRunView => ({
 export function loopTraceView(
   standing: LoopTraceStanding,
   falsePassMax: number,
+  evaluatorName: string,
 ): LoopTraceCalibrationView {
   const { deciding, newest } = standing
   return {
-    status: loopTraceStatus(answerOf(deciding), falsePassMax),
+    status: loopTraceStatus(answerOf(deciding), falsePassMax, evaluatorName),
     at: deciding.createdAt.toISOString(),
     from: deciding.fromAt.toISOString(),
     to: deciding.toAt.toISOString(),
@@ -210,7 +212,13 @@ export function calibrationsOf(input: {
       labelled: input.labelled.get(scorer.key) ?? 0,
       running: input.running.has(scorer.key),
       last: last ? runView(last) : null,
-      looptrace: standing ? loopTraceView(standing, input.falsePassMax) : null,
+      looptrace: standing
+        ? loopTraceView(
+            standing,
+            input.falsePassMax,
+            judgeEvaluatorName(scorer.key, input.current(scorer.key)),
+          )
+        : null,
     }
   })
 }
