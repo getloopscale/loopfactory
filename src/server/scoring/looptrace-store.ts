@@ -1,7 +1,12 @@
-import { and, desc, eq, gte, isNull, notLike, or, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, inArray, isNull, lte, notLike, or, type SQL } from 'drizzle-orm'
 
 import type { Database } from '../db'
-import { scorerLooptraceCalibration } from '../db/schema'
+import {
+  agentRun,
+  scorerCalibrationLabel,
+  scorerLooptraceCalibration,
+  scorerLooptraceRun,
+} from '../db/schema'
 import {
   judgeEvaluatorName,
   LoopTraceUnreached,
@@ -19,8 +24,10 @@ import {
   LOOPTRACE_ALONE_DAYS,
   calibrationAsk,
   calibrationPeriod,
+  judgeLabelsOf,
   type LoopTraceAnswer,
 } from './looptrace-calibration'
+import { runNativeOnce, type NativeRun, type NativeRunStore } from './looptrace-run'
 import { SCORERS, type Scorer, type ScorerKey } from './scorers'
 
 /** The reads and writes of a judge's calibration in LoopTrace (#1670); what they mean is decided in `looptrace-calibration.ts`. */
@@ -75,6 +82,14 @@ export function evaluatorsToAsk(
   return out
 }
 
+/**
+ * Whether an evaluator gets its one run over the passes that already have a truth (#1754): only a native evaluator
+ * LoopTrace answered as the one the factory asked for. The exported one holds the factory's verdicts and never runs,
+ * and a refused one may not be the judge's, so the factory would pay for verdicts it cannot read as the judge's.
+ */
+export const runsOnce = (asked: EvaluatorToAsk, refused: string | undefined): boolean =>
+  asked.kind === 'native' && refused === undefined
+
 async function askOne(
   deps: { db: Database; looptrace: LoopTraceJudges; now: Date },
   scorer: Scorer,
@@ -107,6 +122,15 @@ async function askOne(
         reason: `the LoopTrace evaluator ${name} is not the one the factory keeps: ${refused}`,
       })
       return
+    }
+    if (runsOnce(asked, refused)) {
+      // The first time under this name, LoopTrace judges the passes that already have a truth (#1754).
+      await runNativeOnce(
+        { store: dbNativeRunStore(deps.db), looptrace: deps.looptrace, now: deps.now },
+        scorer,
+        judge,
+        { id: evaluator.id, name },
+      )
     }
     const answer = await deps.looptrace.calibrate(evaluator.id, calibrationAsk(scorer, period))
     await deps.db.insert(scorerLooptraceCalibration).values({
@@ -281,6 +305,85 @@ export const nativeStandings = (db: Database, current: CurrentJudge) =>
   standings(db, current, (scorer, judge) =>
     eq(scorerLooptraceCalibration.evaluatorName, nativeEvaluatorName(scorer, judge)),
   )
+
+/** The runs of native evaluators (#1754) on the factory's database, one row per evaluator name. */
+export function dbNativeRunStore(db: Database): NativeRunStore {
+  return {
+    async truthPasses(scorer, period) {
+      const labels = judgeLabelsOf(scorer)
+      const pairable = [...labels.pass, ...labels.fail]
+      if (pairable.length === 0 || scorer.roles.length === 0) return []
+      const rows = await db
+        .select({ runId: agentRun.id })
+        .from(scorerCalibrationLabel)
+        .innerJoin(agentRun, eq(agentRun.id, scorerCalibrationLabel.runId))
+        .where(
+          and(
+            eq(scorerCalibrationLabel.source, 'outcome'),
+            eq(scorerCalibrationLabel.scorer, scorer.key),
+            inArray(scorerCalibrationLabel.label, pairable),
+            inArray(agentRun.role, [
+              ...scorer.roles,
+            ] as (typeof agentRun.role.enumValues)[number][]),
+            gte(agentRun.at, period.from),
+            lte(agentRun.at, period.to),
+          ),
+        )
+        .orderBy(asc(agentRun.id))
+      return rows.map((r) => r.runId)
+    },
+    async get(evaluatorName) {
+      const [row] = await db
+        .select()
+        .from(scorerLooptraceRun)
+        .where(eq(scorerLooptraceRun.evaluatorName, evaluatorName))
+      return row ? runOf(row) : undefined
+    },
+    async claim(run) {
+      const claimed = await db
+        .insert(scorerLooptraceRun)
+        .values(run)
+        .onConflictDoNothing({ target: scorerLooptraceRun.evaluatorName })
+        .returning({ id: scorerLooptraceRun.id })
+      return claimed.length > 0
+    },
+    async update(evaluatorName, patch) {
+      await db
+        .update(scorerLooptraceRun)
+        .set({ ...patch, updatedAt: new Date() })
+        .where(eq(scorerLooptraceRun.evaluatorName, evaluatorName))
+    },
+  }
+}
+
+const runOf = (row: typeof scorerLooptraceRun.$inferSelect): NativeRun => ({
+  scorer: row.scorer,
+  judgeModel: row.judgeModel,
+  fingerprint: row.fingerprint,
+  evaluatorName: row.evaluatorName,
+  evaluatorId: row.evaluatorId,
+  state: row.state,
+  reason: row.reason,
+  fromAt: row.fromAt,
+  toAt: row.toAt,
+  throughRunId: row.throughRunId,
+  asked: row.asked,
+  jobId: row.jobId,
+  total: row.total,
+  written: row.written,
+  skipped: row.skipped,
+  truncated: row.truncated,
+  retryAt: row.retryAt,
+})
+
+/**
+ * For each native evaluator name, where its one run stands (#1754): no entry when it never ran, `asked`, `running`
+ * or `deferred` while it runs, `ran` with what LoopTrace judged once done.
+ */
+export async function nativeRuns(db: Database): Promise<Map<string, NativeRun>> {
+  const rows = await db.select().from(scorerLooptraceRun)
+  return new Map(rows.map((row) => [row.evaluatorName, runOf(row)]))
+}
 
 /**
  * For each scorer, when LoopTrace answered for the native evaluator of its judge as it is now over the last

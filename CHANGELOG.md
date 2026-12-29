@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The first time the factory creates a native LoopTrace evaluator under a name, it asks LoopTrace to run it once over the passes of the calibration period that already hold a truth of its scorer, of the roles the scorer judges, so its calibration has pairs from the first hour instead of after weeks of sampled passes. The run is recorded per evaluator name in `scorer_looptrace_run` and never asked twice; a 429 waits for `Retry-After` and goes on from the last pass sent (#1754)
 - `pnpm evals:check` prints LoopTrace's paired cost and time per case beside its pass rate verdict: the baseline's mean, the candidate's, the difference and its 95% interval, and the receipt keeps them with the run ids. They are notes and never refuse a candidate; the pass rate stays the one metric the gate reads (#1668)
 - The repository page shows the repository's overlay and every adjustment of it, each with its state, its reason and its measure. The owner can undo an applied or kept adjustment there: the overlay goes back to the one before it and the adjustment ends `undone`. The undo route is owner-only and asks `transitions.ts` whether the adjustment's state allows it (#1731)
 
@@ -165,6 +166,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A run whose agent reached its time limit and whose work the factory committed and pushed now records that commit on the task, so the coordinator sends it back to continue from it. Before, the task kept no head, the coordinator read the run as one that pushed nothing, and the work went to a person (loop-console#965)
 - A change plan longer than 20,000 characters is read again. Every harness cut the agent's answer at that length, so a plan of many acceptance criteria and files reached the parser cut in the middle, and the task failed at the plan with "the agent wrote no plan" even when the planner had written one (#1756). The harness now also keeps the whole answer, up to 200,000 characters, when the summary cuts it, and the plan is read from it; what is stored or shown is still the summary
 - An evaluation case on a large repository no longer fails as an environment failure while its clone drops the history after its base: that step gets 10 minutes (`HISTORY_MS`) instead of the sandbox's default command limit, which a `git gc` of the factory's own repository outlasted.
 - `pnpm backup` keeps the 10 newest dumps (`KEEP_LATEST`) and, for older ones within `KEEP_DAYS`, only the newest of each UTC day. Every self-deploy takes a dump of its own, so a retention by age alone kept up to 18 dumps a day and filled the host's disk with 79 GB of them.

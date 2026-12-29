@@ -187,6 +187,21 @@ export const TRACE_ROUTES = {
     },
   },
   /**
+   * Runs a native evaluator once over the given traces (#1754): `{traceIds, limit?}` in, at most `RUN_BATCH` ids a
+   * call. The document gives this route no request body. Rate limited per workspace: 429 with `Retry-After`.
+   */
+  evaluatorRun: {
+    method: 'POST',
+    path: '/evaluators/{id}/run',
+    reads: {
+      component: 'RunResultResponse',
+      at: [],
+      fields: ['evaluator', 'total', 'written', 'skipped', 'truncated'],
+    },
+  },
+  /** A run LoopTrace answered with a job for (#1754); the document gives the job no schema, so nothing is checked. */
+  evaluatorRunJob: { method: 'GET', path: '/evaluator-run-jobs/{id}' },
+  /**
    * The verdicts an evaluator wrote over a period (loop-trace #105), read for a native evaluator whose calibration
    * passes (#1745). Called with `?from=&to=&label=&limit=` and `cursor` for the next page.
    */

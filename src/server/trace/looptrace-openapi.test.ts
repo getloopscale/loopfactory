@@ -10,6 +10,7 @@ import {
   calibrationAnswerSchema,
   evaluationAnswerSchema,
   evaluatorAnswerSchema,
+  runResultSchema,
 } from './evaluators'
 import { listItemSchema } from './search'
 
@@ -124,6 +125,12 @@ describe("the routes the factory calls are in LoopTrace's OpenAPI document", () 
     )
     expect(Object.keys(calibrationAnswerSchema.shape).sort()).toEqual(
       [...TRACE_ROUTES.calibrate.reads.fields].sort(),
+    )
+  })
+
+  it('a run is read with exactly the fields the contract declares (#1754)', () => {
+    expect(Object.keys(runResultSchema.shape).sort()).toEqual(
+      [...TRACE_ROUTES.evaluatorRun.reads.fields].sort(),
     )
   })
 
