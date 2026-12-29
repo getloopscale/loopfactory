@@ -1626,6 +1626,9 @@ export class Run {
       const reason = error instanceof Error ? error.message : String(error)
       throw stop(`the work could not be kept: ${reason}`)
     }
+    // The task names the commit that holds the work, so a send-back continues from it: without it the coordinator
+    // reads the run as one that pushed nothing, and hands the work to a person.
+    await this.c.deps.db.update(task).set({ headSha: sha }).where(eq(task.id, this.c.taskId))
     throw stop(
       `the work was kept in commit ${sha} on ${this.c.branch}; send the task back to continue from it`,
     )
