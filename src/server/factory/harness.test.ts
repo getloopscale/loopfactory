@@ -493,6 +493,64 @@ describe('a pass cut at its time limit', () => {
   it('is not marked for another failure', () => {
     expect(parseClaudeResult(1, '', 'boom').timedOut).toBeUndefined()
   })
+  // A watched run (`stream-json`) cut before its `result` line still says what each message used (#1796).
+  const assistant = (id: string, model: string, usage: object) =>
+    JSON.stringify({ type: 'assistant', message: { id, model, usage }, session_id: 's' })
+  const stream = (model: string) =>
+    [
+      JSON.stringify({ type: 'system', subtype: 'init', session_id: 's' }),
+      // Claude Code prints a message once for each of its blocks, with the same usage.
+      ...[1, 2].map(() =>
+        assistant('msg_1', model, {
+          input_tokens: 1000,
+          cache_creation_input_tokens: 2000,
+          cache_read_input_tokens: 10_000,
+          output_tokens: 500,
+        }),
+      ),
+      JSON.stringify({ type: 'user', message: { content: [] } }),
+      assistant('msg_2', model, {
+        input_tokens: 10,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: 20_000,
+        output_tokens: 1000,
+      }),
+    ].join('\n')
+
+  it('estimates the cost of a pass cut at its limit from the usage its stream reported', () => {
+    const out = stream('claude-sonnet-5-5')
+    const result = parseClaudeResult(124, resultLine(out), '')
+    expect(result).toMatchObject({
+      ok: false,
+      timedOut: true,
+      tokensIn: 33_010,
+      tokensOut: 1500,
+      model: 'claude-sonnet-5-5',
+      costEstimated: true,
+    })
+    // Sonnet 5.5: input 2, cache write 2.5, cache read 0.1 and output 10 dollars per million tokens.
+    expect(result.costUsd).toBeCloseTo(0.013 + 0.01202, 10)
+  })
+
+  it('records tokens but no cost for a model with no rate', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const result = parseClaudeResult(124, resultLine(stream('claude-unpriced-1796')), '')
+    expect(result).toMatchObject({ timedOut: true, tokensIn: 33_010, tokensOut: 1500 })
+    expect(result).not.toHaveProperty('costUsd')
+    expect(result).not.toHaveProperty('costEstimated')
+    expect(warn).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
+  })
+
+  it('keeps the cost a result line reports, not an estimate', () => {
+    const out = [
+      stream('claude-sonnet-5-5'),
+      JSON.stringify({ type: 'result', is_error: false, result: 'done', total_cost_usd: 0.5 }),
+    ].join('\n')
+    const result = parseClaudeResult(124, resultLine(out), '')
+    expect(result).toMatchObject({ ok: true, costUsd: 0.5 })
+    expect(result).not.toHaveProperty('costEstimated')
+  })
 })
 
 describe('buildPrompt', () => {

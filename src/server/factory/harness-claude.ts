@@ -20,6 +20,7 @@ import {
   type HarnessResult,
   watched,
 } from './harness'
+import { claudeCost, type ClaudeUsage } from './claude-cost'
 import { installClaude } from './skill-install'
 import { claudeEvents, type AgentEvent } from './transcript'
 
@@ -373,10 +374,66 @@ export function parseClaudeResult(exitCode: number, stdout: string, stderr: stri
     return {
       ok: false,
       summary: `claude exited ${exitCode} without a JSON result: ${tail}`,
+      ...streamUsage(stdout),
       ...(exitCode === TIMED_OUT ? { timedOut: true } : {}),
       // With no result there is no API status: only a kill is the environment's.
       ...refusalFields(exitCode === KILLED ? 'transient' : undefined, tail),
     }
+  }
+}
+
+type StreamMessage = { model?: string; usage: ClaudeUsage }
+
+/** The message of one `assistant` event of a stream, or undefined when the line is not one. */
+function assistantMessage(line: string): (StreamMessage & { id?: string }) | undefined {
+  if (!line.startsWith('{')) return undefined
+  let event: { type?: unknown; message?: { id?: unknown; model?: unknown; usage?: unknown } }
+  try {
+    event = JSON.parse(line) as typeof event
+  } catch {
+    return undefined
+  }
+  const message = event.message
+  if (event.type !== 'assistant' || typeof message?.usage !== 'object' || !message.usage)
+    return undefined
+  return {
+    usage: message.usage as ClaudeUsage,
+    ...(typeof message.id === 'string' ? { id: message.id } : {}),
+    ...(typeof message.model === 'string' ? { model: message.model } : {}),
+  }
+}
+
+/**
+ * What a stream with no result used, from the `usage` of its `assistant` events (#1796): the tokens, the model
+ * as `ranModel` reads it, and a cost estimated from the rates of `claude-cost.ts` when every message has one.
+ * Claude Code prints a message once for each of its blocks, with the same usage, so each message counts once.
+ */
+function streamUsage(stdout: string): Partial<HarnessResult> {
+  const messages = new Map<string, StreamMessage>()
+  stdout.split('\n').forEach((line, index) => {
+    const message = assistantMessage(line.trim())
+    if (message) messages.set(message.id ?? `line ${index}`, message)
+  })
+  if (messages.size === 0) return {}
+  let tokensIn: number | undefined
+  let tokensOut: number | undefined
+  let costUsd: number | undefined = 0
+  const models = new Set<string | undefined>()
+  for (const { model, usage } of messages.values()) {
+    models.add(model)
+    tokensIn = sum(
+      tokensIn,
+      sum(usage.input_tokens, usage.cache_creation_input_tokens, usage.cache_read_input_tokens),
+    )
+    tokensOut = sum(tokensOut, usage.output_tokens)
+    const cost = claudeCost(model, usage)
+    costUsd = cost === undefined || costUsd === undefined ? undefined : costUsd + cost
+  }
+  const [only] = models
+  return {
+    ...tokenCounts(tokensIn, tokensOut),
+    ...(models.size > 1 ? { model: null } : only !== undefined ? { model: only } : {}),
+    ...(costUsd !== undefined ? { costUsd, costEstimated: true } : {}),
   }
 }
 

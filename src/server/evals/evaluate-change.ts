@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { desc, eq } from 'drizzle-orm'
+import { desc, eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import type { PoolClient } from 'pg'
 import { getPool, type Database } from '../db'
 import * as schema from '../db/schema'
-import { stageEvent, task } from '../db/schema'
+import { repository as repositoryTable, stageEvent, task } from '../db/schema'
+import { releaseBranchOf } from '../factory/branches'
 import { buildCommit } from '../factory/build-identity'
 import { cutToBytes, redactSecrets } from '../factory/transcript'
 import { jobBackend } from '../factory/job-backend'
@@ -146,7 +147,7 @@ export async function judgeTrial(
 }
 
 type Github = {
-  api: HoldApi & Pick<GithubApi, 'branchHead' | 'readFile'>
+  api: HoldApi & Pick<GithubApi, 'branchHead' | 'readFile' | 'contains' | 'defaultBranch'>
   /** The task's issue as it is now, whose labels decide an approval in `auto` (#1482); `fetchIssue` by default. */
   issue?: (repo: string, number: number, token: string) => Promise<{ labels: unknown }>
   token: (repo: string) => Promise<string>
@@ -154,13 +155,37 @@ type Github = {
 
 type Trusted = { trustedCommit: string; quick: EvalCase[]; baseline: Baseline }
 
+const FULL_SHA = /^[0-9a-f]{40}$/
+
 // compareWithBaseline and THRESHOLDS are compiled into this build. Never substitute
 // the worker's current checkout for its build identity, or load candidate code here.
-async function trustedInputs(github: Github, repo: string, integration: string): Promise<Trusted> {
+/**
+ * The evaluation inputs, read at the commit the worker runs (`buildCommit()`), so the harness compiled into this build
+ * and its dataset are the same release (#1805). The integration branch or the release branch must hold that commit:
+ * production runs the tag of its last release, a merge commit on the release branch (its owner's choice or the default
+ * branch, which only `release()` reaches) that the integration branch never holds. A build neither holds is refused.
+ * `integrationHead` is the head when the evaluation started, against which an `auto` result is judged stale.
+ */
+export async function trustedInputs(
+  github: Github,
+  repo: string,
+  integration: string,
+  config: { releaseBranch?: string | null } = {},
+): Promise<Trusted & { integrationHead: string }> {
   const token = await github.token(repo)
-  const trustedCommit = await github.api.branchHead(repo, token, integration)
-  if (!trustedCommit || !/^[0-9a-f]{40}$/.test(trustedCommit) || trustedCommit !== buildCommit())
+  const integrationHead = await github.api.branchHead(repo, token, integration)
+  const trustedCommit = buildCommit()
+  if (!integrationHead || !FULL_SHA.test(integrationHead) || !trustedCommit || !FULL_SHA.test(trustedCommit))
     throw new Error('Unverified integration build')
+  const holds = async (head: string | undefined) =>
+    !!head &&
+    FULL_SHA.test(head) &&
+    (head === trustedCommit || (await github.api.contains(repo, token, head, trustedCommit)))
+  if (!(await holds(integrationHead))) {
+    const release = await releaseBranchOf(github.api, repo, token, config)
+    if (!(await holds(await github.api.branchHead(repo, token, release))))
+      throw new Error('Unverified integration build')
+  }
   const read = async (path: string) => {
     const text = await github.api.readFile(repo, token, path, trustedCommit)
     if (!text) throw new Error('Missing evaluation data')
@@ -175,7 +200,7 @@ async function trustedInputs(github: Github, repo: string, integration: string):
     quick.some((c) => !c.id || baseline.results.filter((r) => r.id === c.id).length !== 1)
   )
     throw new Error('Incomplete evaluation baseline')
-  return { trustedCommit, quick, baseline }
+  return { trustedCommit, quick, baseline, integrationHead }
 }
 
 async function trial(
@@ -267,12 +292,23 @@ export async function evaluateChange(
   const { repository } = held.row
   const changed = { error: 'The pull request changed. This approval no longer applies.' }
   let evaluation: Evaluation
+  let integrationHead: string | undefined
   if (redelivery || signal.aborted) evaluation = { error: 'Evaluation interrupted' }
   else if (process.env.FACTORY_EVALUATION_MODE === 'off')
     evaluation = { error: 'Evaluation disabled' }
   else {
     try {
-      const trusted = await trustedInputs(github, repository, held.draft.integration)
+      const [saved] = await db
+        .select({ releaseBranch: repositoryTable.releaseBranch })
+        .from(repositoryTable)
+        .where(sql`lower(${repositoryTable.fullName}) = lower(${repository})`)
+      const { integrationHead: head, ...trusted } = await trustedInputs(
+        github,
+        repository,
+        held.draft.integration,
+        saved ?? {},
+      )
+      integrationHead = head
       if (!(await protectedDraft(github, repository, held.draft))) evaluation = changed
       else {
         if (!(await stillPending())) return
@@ -280,13 +316,10 @@ export async function evaluateChange(
         evaluation = await run(repository, input, signal, trusted, stillPending)
       }
     } catch (error) {
-      // Say why: the integration build, the draft and the credentials fail in different places.
-      const why = cutToBytes(redactSecrets(error instanceof Error ? error.message : String(error)), 300)
-      console.error(
-        JSON.stringify({ event: 'evaluation_unavailable', taskId: held.row.id, error: why }),
-      )
+      const cause = unavailableCause(error)
+      console.warn(`evaluate-change: task ${input.taskId} evaluation unavailable: ${cause}`)
       evaluation = {
-        error: `Evaluation unavailable (${why}). Check the integration build, draft and evaluation credentials.`,
+        error: `Evaluation unavailable: ${cause}. Check the integration build, draft and evaluation credentials.`,
       }
     }
   }
@@ -308,7 +341,7 @@ export async function evaluateChange(
     const number = pullRequestNumber(held.draft.pullRequestUrl)
     let stale: boolean | undefined
     try {
-      if (receipt.commit !== input.sha || !receipt.trustedCommit || !number)
+      if (receipt.commit !== input.sha || !receipt.trustedCommit || !integrationHead || !number)
         throw new Error('Incomplete receipt')
       const token = await github.token(repository)
       // Labels can change while the evaluation runs: only the current issue decides (as `Run.approved` does).
@@ -322,7 +355,7 @@ export async function evaluateChange(
         }
       } else {
         const head = await github.api.branchHead(repository, token, held.draft.integration)
-        stale = head !== receipt.trustedCommit
+        stale = head !== integrationHead
       }
     } catch {
       evaluation = {
@@ -369,6 +402,12 @@ export async function evaluateChange(
       comment: moved ? summary : `${comment}\n\n${summary}`,
     }
   })
+}
+
+/** Why an evaluation was unavailable, as the log and the handover show it: redacted, then cut (#1805). */
+export function unavailableCause(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error)
+  return cutToBytes(redactSecrets(message.replace(/\s+/g, ' ').trim() || 'unknown error'), 300)
 }
 
 /** What a person reads of an evaluation: its comparison, why it was refused, and any error after it. */
