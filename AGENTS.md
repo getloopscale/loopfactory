@@ -190,6 +190,12 @@ reads that file, not a convention.
   instructions are appended after the owner's for each role, its skills are turned on besides those already on, and
   its run limit can only lower the repository's (`resolveTimeouts`). Checks and fixes are never in it: they stay the
   owner's. A task's run, a conversation and an evaluation case (`EvalDeps.overlay`) apply it with the same helpers.
+  Every change to it is an `overlay_adjustment` row (#1729: proposer, change, reason, evidence, mode, state):
+  `factory/overlay-adjustment.ts` decides and `overlay-adjustment-store.ts` writes the row and the overlay revision in
+  one transaction. Removing or replacing a check, any change to a fix, loosening a gate (raising a limit), turning off
+  a review and widening egress beyond the approved recipe are refused whoever proposed them, with the reason; a person
+  still changes those by hand in the repository settings. Only `auto` applies by itself, never on the factory's own
+  repository, where an adjustment stays `proposed` until the owner applies it after `pnpm evals:check`.
 - **Only a proof stores a check as proven.** `proveChecks` in `factory/prove-checks.ts` runs proposed checks
   on the head of the integration branch, all in one sandbox that it always stops, and the `prove-checks` job
   saves only the ones that passed, with the commit (`repository.checks_proven_sha`, `checks_proven`). A check

@@ -729,6 +729,13 @@
       "when": 1798530532587,
       "tag": "0106_scorer_verdict_probability",
       "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1798550906812,
+      "tag": "0107_overlay_adjustment",
+      "breakpoints": true
     }
   ]
 }
