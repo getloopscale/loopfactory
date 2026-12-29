@@ -39,8 +39,9 @@ function FactoryNow({ pulse }: { pulse: PulseReport }) {
           className={`relative inline-flex size-2 rounded-full ${busy ? 'bg-success' : 'bg-muted-foreground/50'}`}
         />
       </span>
-      {t.topBar.working(pulse.working)}
-      {t.topBar.queued(pulse.queued)}
+      <span>
+        {t.topBar.working(pulse.working)} {t.topBar.queued(pulse.queued)}
+      </span>
     </Link>
   )
 }

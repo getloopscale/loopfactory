@@ -14,7 +14,7 @@ import {
 } from '../db/schema'
 import type { CreatedIssue, NewIssue } from '../github/issues-api'
 import type { TraceEnv } from '../trace/contract'
-import type { LoopTraceJudges } from '../trace/evaluators'
+import { judgeEvaluatorName, type LoopTraceJudges } from '../trace/evaluators'
 import { loadPass } from '../trace/record'
 import { recordVerdict, type EnqueueVerdict } from '../trace/verdict-store'
 
@@ -574,7 +574,11 @@ async function calibrated(deps: ScoringDeps): Promise<Set<ScorerKey>> {
       if (scorer.calibrated === false) return false
       const own = calibrationStatus(latest.get(scorer.key), current(scorer.key), max)
       const standing = standings.get(scorer.key)
-      return trustedWith(own, standing && loopTraceStatus(answerOf(standing.deciding), max))
+      const evaluator = judgeEvaluatorName(scorer.key, current(scorer.key))
+      return trustedWith(
+        own,
+        standing && loopTraceStatus(answerOf(standing.deciding), max, evaluator),
+      )
     }).map((scorer) => scorer.key),
   )
 }

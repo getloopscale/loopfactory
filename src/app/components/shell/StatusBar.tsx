@@ -52,8 +52,9 @@ export function StatusBar({
       {pulse ? (
         <Link to="/cockpit" className={cell}>
           <Dot tone={pulse.working > 0 ? 'bg-success' : 'bg-muted-foreground/50'} />
-          {t.topBar.working(pulse.working)}
-          {t.topBar.queued(pulse.queued)}
+          <span>
+            {t.topBar.working(pulse.working)} {t.topBar.queued(pulse.queued)}
+          </span>
         </Link>
       ) : null}
       <Link to="/inbox" className={cell}>
