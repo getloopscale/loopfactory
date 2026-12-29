@@ -715,6 +715,10 @@ reads that file, not a convention.
   trace (`trace/outcome.ts`, `eval.outcome.label/score/explanation`): the `self-improve` cron reads the outcomes
   that settled (`settleOutcomes` in `trace/outcome-store.ts`) and claims each pass and outcome in `trace_outcome`,
   which is what sends it once, queuing `export-trace` with `outcome` in the same transaction.
+  What is queued is also recorded per destination, the host of the base (`traceDestination`), in `trace_sent`
+  (`trace/sent-store.ts`, #1748). When the factory moves to another LoopTrace, the owner's `POST
+/api/panel/trace/resend` (`trace/resend.ts`) queues again a period of at most `CANDIDATE_DAYS`: its passes, then
+  their outcomes, verdicts and outcome labels as truth, with the same keys, skipping what that destination already got.
 - **A push is sent once per item and device.** `push-attention` reads the inbox and sends each new item
   (`<task id>:<kind>`) to every subscription in `push_subscription`, recording it in `push_sent` until the item leaves
   the inbox (its time moves with every event of its task, so it never makes an item new; one that leaves and comes
