@@ -10,6 +10,7 @@ import {
   truthSpanIdOf,
   truthToOtlp,
 } from './truth'
+import { judgeEvaluatorName } from './evaluators'
 import { verdictSpanIdOf } from './verdict'
 
 const at = new Date('2026-12-28T10:00:00Z')
@@ -31,7 +32,9 @@ describe('truth span', () => {
     expect(span.spanId).toMatch(/^[0-9a-f]{16}$/)
     for (const seq of ['root', 0, 1, 2, 10] as const) expect(span.spanId).not.toBe(spanIdOf(7, seq))
     expect(span.spanId).not.toBe(outcomeSpanIdOf(7, 'released'))
-    expect(span.spanId).not.toBe(verdictSpanIdOf(7, 'efficiency'))
+    expect(span.spanId).not.toBe(
+      verdictSpanIdOf(7, judgeEvaluatorName('efficiency', { judgeModel: 'm', fingerprint: 'f' })),
+    )
     expect(span.startTimeUnixNano).toBe(String(BigInt(at.getTime()) * 1_000_000n))
     expect(attrs(span)).toMatchObject({
       'session.id': sessionOf(42),

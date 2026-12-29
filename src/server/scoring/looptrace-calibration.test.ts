@@ -14,8 +14,11 @@ import {
 } from './looptrace-calibration'
 import { SCORERS, scorerOf } from './scorers'
 
+const evaluator = 'efficiency_0a1b2c3d'
+
 const good: LoopTraceAnswer = {
   outcome: 'answered',
+  evaluatorName: evaluator,
   reason: '',
   judgeModelSeen: null,
   promptHashSeen: null,
@@ -29,44 +32,71 @@ const good: LoopTraceAnswer = {
 
 describe('loopTraceStatus', () => {
   it('is calibrated within every limit', () => {
-    expect(loopTraceStatus(good, 0.2)).toBe('calibrated')
+    expect(loopTraceStatus(good, 0.2, evaluator)).toBe('calibrated')
   })
 
   it('is above the threshold when the false pass rate passes the owner limit', () => {
-    expect(loopTraceStatus({ ...good, falsePassRate: 0.25 }, 0.2)).toBe('above_threshold')
-    expect(loopTraceStatus({ ...good, falsePassRate: 0.2 }, 0.2)).toBe('calibrated')
+    expect(loopTraceStatus({ ...good, falsePassRate: 0.25 }, 0.2, evaluator)).toBe(
+      'above_threshold',
+    )
+    expect(loopTraceStatus({ ...good, falsePassRate: 0.2 }, 0.2, evaluator)).toBe('calibrated')
   })
 
   it('holds back a judge whose agreement is no better than chance would give', () => {
-    expect(loopTraceStatus({ ...good, kappa: KAPPA_MIN - 0.01 }, 0.2)).toBe('low_agreement')
-    expect(loopTraceStatus({ ...good, kappa: null }, 0.2)).toBe('insufficient')
+    expect(loopTraceStatus({ ...good, kappa: KAPPA_MIN - 0.01 }, 0.2, evaluator)).toBe(
+      'low_agreement',
+    )
+    expect(loopTraceStatus({ ...good, kappa: null }, 0.2, evaluator)).toBe('insufficient')
   })
 
   it('holds back a judge that abstains too often', () => {
-    expect(loopTraceStatus({ ...good, abstentionRate: ABSTENTION_MAX + 0.01 }, 0.2)).toBe(
-      'abstains',
-    )
+    expect(
+      loopTraceStatus({ ...good, abstentionRate: ABSTENTION_MAX + 0.01 }, 0.2, evaluator),
+    ).toBe('abstains')
   })
 
   it('is insufficient with too few pairs or no bad work to tell a false pass by', () => {
-    expect(loopTraceStatus({ ...good, n: MIN_PAIRS - 1 }, 0.2)).toBe('insufficient')
+    expect(loopTraceStatus({ ...good, n: MIN_PAIRS - 1 }, 0.2, evaluator)).toBe('insufficient')
     // A scorer the factory sends no truth for (verbosity, rework) pairs nothing.
     expect(
-      loopTraceStatus({ ...good, n: 0, abstained: 0, kappa: null, falsePassRate: null }, 0.2),
+      loopTraceStatus(
+        { ...good, n: 0, abstained: 0, kappa: null, falsePassRate: null },
+        0.2,
+        evaluator,
+      ),
     ).toBe('insufficient')
-    expect(loopTraceStatus({ ...good, falsePassRate: null }, 0.2)).toBe('insufficient')
+    expect(loopTraceStatus({ ...good, falsePassRate: null }, 0.2, evaluator)).toBe('insufficient')
   })
 
   it('is another judge when LoopTrace names a model or a prompt the factory did not send', () => {
-    expect(loopTraceStatus({ ...good, promptHashSeen: 'sha256:other' }, 0.2)).toBe('other_judge')
-    expect(loopTraceStatus({ ...good, judgeModelSeen: 'gpt-x' }, 0.2)).toBe('other_judge')
+    expect(loopTraceStatus({ ...good, promptHashSeen: 'sha256:other' }, 0.2, evaluator)).toBe(
+      'other_judge',
+    )
+    expect(loopTraceStatus({ ...good, judgeModelSeen: 'gpt-x' }, 0.2, evaluator)).toBe(
+      'other_judge',
+    )
+  })
+
+  it("counts no answer LoopTrace gave about another judge's evaluator, nor one that names none", () => {
+    // An answer for the evaluator of another model or other instructions is not this judge's.
+    expect(loopTraceStatus({ ...good, evaluatorName: 'efficiency_ffffffff' }, 0.2, evaluator)).toBe(
+      'other_judge',
+    )
+    // One asked before each judge had an evaluator of its own read every judge of the scorer together.
+    expect(loopTraceStatus({ ...good, evaluatorName: null }, 0.2, evaluator)).toBe('other_judge')
+    expect(
+      loopTraceStatus({ ...good, evaluatorName: null, outcome: 'unreached' }, 0.2, evaluator),
+    ).toBe('other_judge')
+    expect(trustedWith('calibrated', 'other_judge')).toBe(false)
   })
 
   it('says what LoopTrace did not answer', () => {
-    expect(loopTraceStatus({ ...good, outcome: 'unreached', reason: 'down' }, 0.2)).toBe(
+    expect(loopTraceStatus({ ...good, outcome: 'unreached', reason: 'down' }, 0.2, evaluator)).toBe(
       'unreached',
     )
-    expect(loopTraceStatus({ ...good, outcome: 'refused', reason: 'auto' }, 0.2)).toBe('refused')
+    expect(loopTraceStatus({ ...good, outcome: 'refused', reason: 'auto' }, 0.2, evaluator)).toBe(
+      'refused',
+    )
   })
 })
 
@@ -111,16 +141,8 @@ describe('what the factory asks LoopTrace', () => {
     })
   })
 
-  it("starts the period after the last pass another judge judged, so only the current judge's verdicts count", () => {
+  it('reads the whole window the outcome labels cover, since the evaluator holds only its own judge', () => {
     const now = new Date('2026-12-28T12:00:00Z')
-    expect(calibrationPeriod(now, undefined)).toEqual({
-      from: new Date('2026-11-28T12:00:00Z'),
-      to: now,
-    })
-    const other = new Date('2026-12-20T08:00:00Z')
-    expect(calibrationPeriod(now, other).from).toEqual(new Date(other.getTime() + 1))
-    expect(calibrationPeriod(now, new Date('2026-10-01T00:00:00Z')).from).toEqual(
-      new Date('2026-11-28T12:00:00Z'),
-    )
+    expect(calibrationPeriod(now)).toEqual({ from: new Date('2026-11-28T12:00:00Z'), to: now })
   })
 })
