@@ -74,8 +74,9 @@ docker compose up -d                 # Postgres 17 on port 54329 (127.0.0.1 only
 cp .env.example .env                 # DATABASE_URL already points at Compose
 ```
 
-Set `FACTORY_PANEL_TOKEN` and `FACTORY_PANEL_SECRET` in `.env`, each at least 32 characters
-(`openssl rand -base64 36`). Without them the panel refuses everyone. Then:
+Set `FACTORY_PANEL_SECRET` in `.env`, at least 32 characters (`openssl rand -base64 36`), and the
+`FACTORY_PANEL_URL`, `FACTORY_OWNER_*` and `FACTORY_*_OAUTH_*` lines of `.env.example`. Without them the panel
+refuses everyone. Then:
 
 ```bash
 pnpm db:migrate
@@ -83,9 +84,11 @@ pnpm dev
 ```
 
 Open `http://localhost:3000` (the next free port when 3000 is taken; the terminal says which) and
-sign in with your `FACTORY_PANEL_TOKEN`. To sign in with GitHub or Google instead, set the
-`FACTORY_PANEL_URL`, `FACTORY_OWNER_*` and `FACTORY_*_OAUTH_*` lines of `.env.example`: only the
-accounts listed there get in. The panel follows your browser's language, English or Portuguese.
+sign in with GitHub or Google: only the accounts listed in `FACTORY_OWNER_*` get in as the owner. There is no
+shared token (#1756). A program that calls the panel, such as the release check, the self-deploy gate or your own
+automation, sends a machine key as `Authorization: Bearer <key>`. You create, list and revoke keys under
+Setup > Machine keys: each has a name, one scope (`release_check`, `self_deploy_gate` or `operator`) and an expiry of
+at most 90 days, and the panel shows it once and stores only its hash. The panel follows your browser's language, English or Portuguese.
 
 | Route             | Response                                                            |
 | ----------------- | ------------------------------------------------------------------- |
@@ -96,7 +99,8 @@ accounts listed there get in. The panel follows your browser's language, English
 was built outside a git checkout). A release check round runs only on a staging that names its tag's commit, and
 the round moves the staging checkout to that tag first: fetch, check out, install, build, migrate the staging
 database and restart the staging unit (the variables are in `.env.example`). Once staging serves the commit, the
-round signs in with `FACTORY_RELEASE_CHECK_STAGING_TOKEN` and reads staging's own Setup (`GET /api/panel/setup`):
+round sends `FACTORY_RELEASE_CHECK_STAGING_KEY` (a machine key of scope `release_check` created on staging) and
+reads staging's own Setup (`GET /api/panel/setup`):
 when it reports the GitHub App, the webhook secret or the sandbox missing, the round ends `incomplete` with what
 Setup said, and no agent runs. It then reads staging's Repositories list (`GET /api/panel/repositories`): unless
 one of the repositories named in `FACTORY_RELEASE_CHECK_REPOSITORIES` (any repository, when none is named) is

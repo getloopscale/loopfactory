@@ -1939,6 +1939,40 @@ export const ptBR: Copy = {
       'Antes de conectar qualquer coisa, assista a uma execução gravada de uma tarefa real, da issue à release.',
     watchSample: 'Assistir à execução de exemplo',
     openPeople: 'Pessoas',
+    openMachineKeys: 'Chaves de máquina',
+    machineKeys: {
+      title: 'Chaves de máquina',
+      about:
+        'Chaves para os programas que chamam este painel: a verificação de release, o portão do autodeploy e a sua própria automação. Cada chave tem um escopo e expira em no máximo 90 dias. Um programa a envia como cabeçalho bearer. O painel mostra uma chave uma única vez, quando você a cria, e guarda só uma impressão dela.',
+      name: 'Nome',
+      placeholder: 'verificação de release do staging',
+      scope: 'Escopo',
+      scopes: {
+        release_check: 'Verificação de release',
+        self_deploy_gate: 'Portão do autodeploy',
+        operator: 'Operador',
+      },
+      scopeAbout: {
+        release_check: 'O que uma rodada da verificação de release precisa deste painel.',
+        self_deploy_gate: 'Só o quadro e uma tarefa, que o portão do autodeploy lê.',
+        operator: 'Toda a API do painel, para a sua própria automação.',
+      },
+      expires: 'Expira em',
+      days: (n: number) => (n === 1 ? '1 dia' : `${n} dias`),
+      create: 'Criar chave',
+      created: (name: string) =>
+        `A chave ${name}. Copie agora: o painel não vai mostrá-la de novo.`,
+      copied: 'Já copiei',
+      revoke: 'Revogar',
+      none: 'Nenhuma chave ainda.',
+      loading: 'Carregando…',
+      expiresAt: (when: string) => `expira ${when}`,
+      lastUsed: (when: string) => `usada pela última vez ${when}`,
+      neverUsed: 'nunca usada',
+      states: { active: 'Ativa', expired: 'Expirada', revoked: 'Revogada' },
+      context:
+        'Um nome para uma chave de máquina: quem vai usá-la e onde, como a verificação de release do painel de staging.',
+    },
     people: {
       title: 'Pessoas',
       about:
@@ -2000,14 +2034,11 @@ export const ptBR: Copy = {
   },
   login: {
     title: 'Entrar',
-    token: 'Token do painel',
-    submit: 'Entrar',
     notConfigured:
-      'Ninguém consegue entrar ainda: o painel não tem token configurado. Defina FACTORY_PANEL_TOKEN e FACTORY_PANEL_SECRET no .env, cada um com pelo menos 32 caracteres, e reinicie o servidor.',
+      'Ninguém consegue entrar ainda: o painel não oferece nenhuma conta. Defina FACTORY_PANEL_SECRET (com pelo menos 32 caracteres), FACTORY_PANEL_URL, as contas do dono (FACTORY_OWNER_GITHUB_IDS ou FACTORY_OWNER_GOOGLE_EMAILS) e as credenciais de entrada do GitHub ou do Google no .env, e reinicie o servidor.',
     statusFailed: 'Não foi possível perguntar ao servidor se a entrada está configurada.',
     withGithub: 'Entrar com o GitHub',
     withGoogle: 'Entrar com o Google',
-    orToken: 'ou com o token do painel',
     refused: 'Esta conta não pode entrar nesta fábrica.',
     emailNotVerified: 'O Google não verificou o e-mail desta conta, então ela não pode entrar.',
     providerFailed: 'A entrada não terminou. Tente de novo.',

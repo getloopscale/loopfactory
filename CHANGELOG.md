@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- The panel no longer signs anyone in as the owner with the shared `FACTORY_PANEL_TOKEN` (#1756). The owner signs in
+  only with a configured account, the login page offers only those accounts, and a session the token wrote is
+  refused. A server that still has the variable set says once at startup that it is ignored.
+- Programs reach the panel with machine keys the owner creates, lists and revokes under Setup > Machine keys. A key
+  has a name, a scope (`release_check`, `self_deploy_gate` or `operator`) and an expiry of at most 90 days. It is
+  shown once and stored only as its sha256. It is sent as `Authorization: Bearer`, answers 403 outside its scope and
+  401 once revoked or expired, and every request it makes is logged with its name.
+- The release check and the self-deploy gate send `FACTORY_RELEASE_CHECK_STAGING_KEY` and
+  `FACTORY_SELF_DEPLOY_STAGING_KEY` instead of signing in with a token. A server with only the old `*_STAGING_TOKEN`
+  set refuses to start and names the new variable.
+
 ### Added
 
 - The first time the factory creates a native LoopTrace evaluator under a name, it asks LoopTrace to run it once over the passes of the calibration period that already hold a truth of its scorer, of the roles the scorer judges, so its calibration has pairs from the first hour instead of after weeks of sampled passes. The run is recorded per evaluator name in `scorer_looptrace_run` and never asked twice; a 429 waits for `Retry-After` and goes on from the last pass sent (#1754)

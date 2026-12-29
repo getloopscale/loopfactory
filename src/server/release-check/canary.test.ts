@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { CANARY_LIMIT_MS, runCanary } from './canary'
 import { PREREQUISITES, stagingPreflight } from './staging'
 
-const access = { url: 'https://staging.example', token: 'owner-secret' }
+const access = { url: 'https://staging.example', key: 'lfk_' + 'c'.repeat(43) }
 const repository = 'o/test'
 const task = { id: 8, repository, issueNumber: 42 }
 
@@ -21,9 +21,8 @@ function panel(
   const fetcher: typeof fetch = async (url, init) => {
     const path = new URL(String(url)).pathname.replace('/api/panel/', '')
     calls.push({ path, init })
-    if (path === options.fail) return new Response(access.token, { status: 503 })
-    if (path === 'login')
-      return new Response('', { headers: { 'set-cookie': 'panel=session; HttpOnly' } })
+    if (path === options.fail) return new Response(access.key, { status: 503 })
+    if (path === 'login') throw new Error('the canary never signs in')
     if (path === 'jobs')
       return Response.json({
         repository: options.jobRepository ?? repository,
@@ -55,15 +54,15 @@ function panel(
 }
 
 describe('staging canary', () => {
-  it('starts one authenticated job and finds its sandbox event even after it moved on', async () => {
+  it('starts one job with its machine key as a bearer and finds its sandbox event even after it moved on', async () => {
     const p = panel(['intake', 'sandbox', 'build'])
     expect(await p.run()).toBeUndefined()
-    expect(p.calls.map((c) => c.path)).toEqual(['login', 'jobs', 'tasks', 'tasks', 'tasks/8'])
-    expect(p.calls[1].init).toMatchObject({
+    expect(p.calls.map((c) => c.path)).toEqual(['jobs', 'tasks', 'tasks', 'tasks/8'])
+    expect(p.calls[0].init).toMatchObject({
       method: 'POST',
-      headers: { cookie: 'panel=session', 'x-loopzero-action': '1' },
+      headers: { authorization: `Bearer ${access.key}`, 'x-loopzero-action': '1' },
     })
-    expect(JSON.parse(String(p.calls[1].init?.body))).toMatchObject({ repository, start: true })
+    expect(JSON.parse(String(p.calls[0].init?.body))).toMatchObject({ repository, start: true })
   })
   it.each([
     ['job', { jobRepository: 'O/test' }],
@@ -105,18 +104,18 @@ describe('staging canary', () => {
       { tag: 'v1', sha: 'abc' },
     )
     expect(result).toBeUndefined()
-    expect(JSON.parse(String(p.calls[1].init?.body))).toMatchObject({
+    expect(JSON.parse(String(p.calls[0].init?.body))).toMatchObject({
       repository: 'o/Test',
       start: true,
     })
-    expect(p.calls.map((call) => call.path)).toEqual(['login', 'jobs', 'tasks', 'tasks', 'tasks/8'])
+    expect(p.calls.map((call) => call.path)).toEqual(['jobs', 'tasks', 'tasks', 'tasks/8'])
     expect(p.now()).toBeLessThanOrEqual(10 * 60_000)
   })
 
   it('rejects a job from another repository', async () => {
     const p = panel(['sandbox'], { jobRepository: 'o/other' })
     expect(await p.run()).toBe('Staging returned a job on a different repository.')
-    expect(p.calls.map((call) => call.path)).toEqual(['login', 'jobs'])
+    expect(p.calls.map((call) => call.path)).toEqual(['jobs'])
   })
 
   it.each([{ id: 9 }, { issueNumber: 43 }, { repository: 'other/test' }])(
@@ -132,12 +131,12 @@ describe('staging canary', () => {
     expect(p.now()).toBe(CANARY_LIMIT_MS)
     expect(p.calls.filter((c) => c.path === 'jobs')).toHaveLength(1)
   })
-  it.each(['login', 'jobs', 'tasks', 'tasks/8'])(
+  it.each(['jobs', 'tasks', 'tasks/8'])(
     'fails closed on a refused %s without leaking the response',
     async (path) => {
       const reason = await panel(['sandbox'], { fail: path }).run()
       expect(reason).toContain('could not complete')
-      expect(reason).not.toContain(access.token)
+      expect(reason).not.toContain(access.key)
     },
   )
 })

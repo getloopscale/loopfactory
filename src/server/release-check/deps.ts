@@ -9,18 +9,21 @@ import type { RoundDeps } from './runner'
 import { agentWith } from './session'
 import { deployFromEnv, readRepositories, readServed, readSetup, stagingPreflight } from './staging'
 
-/** What release check reads from the environment. A round runs only when the address and the token are both set. */
-export type StagingEnv = { url: string; token: string; repositories: string[] }
+/**
+ * What release check reads from the environment. A round runs only when the address and the key are both set: a
+ * machine key of scope `release_check` created on the staging panel (#1756).
+ */
+export type StagingEnv = { url: string; key: string; repositories: string[] }
 
 export function stagingFromEnv(env: NodeJS.ProcessEnv): StagingEnv | undefined {
   const url = env.FACTORY_RELEASE_CHECK_STAGING_URL?.trim()
-  const token = env.FACTORY_RELEASE_CHECK_STAGING_TOKEN?.trim()
-  if (!url || !token) return undefined
+  const key = env.FACTORY_RELEASE_CHECK_STAGING_KEY?.trim()
+  if (!url || !key) return undefined
   const repositories = (env.FACTORY_RELEASE_CHECK_REPOSITORIES ?? '')
     .split(',')
     .map((name) => name.trim())
     .filter((name) => /^[\w.-]+\/[\w.-]+$/.test(name))
-  return { url, token, repositories }
+  return { url, key, repositories }
 }
 
 /**
@@ -31,7 +34,7 @@ export function roundDeps(env: NodeJS.ProcessEnv, roundId: number): RoundDeps {
   const staging = stagingFromEnv(env)
   if (!staging) {
     throw new Error(
-      'FACTORY_RELEASE_CHECK_STAGING_URL and FACTORY_RELEASE_CHECK_STAGING_TOKEN are not both set, so no round can run',
+      'FACTORY_RELEASE_CHECK_STAGING_URL and FACTORY_RELEASE_CHECK_STAGING_KEY are not both set, so no round can run',
     )
   }
   const { db, github, api } = actionDeps(env)
@@ -46,8 +49,8 @@ export function roundDeps(env: NodeJS.ProcessEnv, roundId: number): RoundDeps {
         {
           deploy: deployFromEnv(env),
           served: () => readServed(staging.url),
-          setup: () => readSetup({ url: staging.url, token: staging.token }),
-          repositories: () => readRepositories({ url: staging.url, token: staging.token }),
+          setup: () => readSetup({ url: staging.url, key: staging.key }),
+          repositories: () => readRepositories({ url: staging.url, key: staging.key }),
           testRepositories: staging.repositories,
           canary: (repository) => runCanary(staging, repository, roundId),
         },
@@ -55,7 +58,7 @@ export function roundDeps(env: NodeJS.ProcessEnv, roundId: number): RoundDeps {
       ),
     agent: agentWith(
       { sandbox: plan.sandbox, harness: () => plan.harness([]), roundId },
-      { url: staging.url, token: staging.token },
+      { url: staging.url, key: staging.key },
     ),
     botUserId: appBotUserId(env),
     issuesSince: async (repository, since) =>

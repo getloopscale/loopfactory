@@ -237,6 +237,7 @@ describe('what is stored of an event', () => {
     ['E2B', `e2b_${'0123456789abcdef'.repeat(2)}12345678`],
     ['Linear', `lin_api_${fake(40)}`],
     ['npm', `npm_${fake(36)}`],
+    ['panel machine key', `lfk_${fake(43)}`],
     ['AWS access key id', `${'AK'}${'IA'}${fake(16).toUpperCase()}`],
     ['JWT', ['eyJ', 'eyJ', ''].map((head) => `${head}${fake(20)}`).join('.')],
     ['Bearer header', `Authorization: Bearer ${fake(30)}`],

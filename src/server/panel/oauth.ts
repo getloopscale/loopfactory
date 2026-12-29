@@ -7,7 +7,7 @@ import { Auth, type AuthProvider, type SessionManager } from 'loopzero-sdk/serve
 
 import type { PersonRole } from '../../shared/panel'
 
-import { COOKIE, MIN_SECRET, type PanelSession } from './session'
+import { COOKIE, MIN_SECRET, namesAccount, type PanelSession } from './session'
 
 /**
  * How sign-in reads the owner's list of people (#1192): the person an account is, by provider and normalized
@@ -176,7 +176,7 @@ export function decideSignIn(env: NodeJS.ProcessEnv, people: PeopleLookup) {
 }
 
 /**
- * The panel keeps one cookie whatever proved who: `{ owner: true, via }`, the shape the token writes, so
+ * The panel keeps one cookie whatever proved who: `{ owner: true, via }` with the account in `via`, so
  * `ownerFromNodeRequest` and every `ownerOnly` route need no change, or `{ person, role }` for a person on the
  * owner's list (#1192). A member session is written only for a person the list still holds, with the role it
  * holds now.
@@ -191,7 +191,10 @@ export function panelSessions(
   const signedIn = (session: PanelSession | null): SignInSession | null => {
     if (!session) return null
     if ('owner' in session)
-      return session.owner === true ? { kind: 'owner', via: session.via ?? 'legacy' } : null
+      // An owner's cookie that names no account (the retired token login's, #1756) is nobody.
+      return session.owner === true && namesAccount(session.via)
+        ? { kind: 'owner', via: session.via }
+        : null
     return Number.isInteger(session.person)
       ? { kind: 'member', person: session.person, role: session.role }
       : null

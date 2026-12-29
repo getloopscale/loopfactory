@@ -65,7 +65,6 @@ vi.mock('../../db', () => ({ getDb: () => store.db }))
 
 import { createContext } from '../../context'
 import { panelSessions } from '../../panel/oauth'
-import { login } from '../../panel/session'
 
 import { DELETE, PATCH } from './people/[id]'
 import { POST } from './people'
@@ -74,7 +73,6 @@ type Handler = (input: unknown) => Promise<unknown>
 const call = (route: unknown, input: unknown) => (route as { handler: Handler }).handler(input)
 
 const SECRET = 's'.repeat(40)
-const TOKEN = 't'.repeat(40)
 
 /** The context the server builds for a request that carries the cookie. */
 const contextFor = (cookie: string) =>
@@ -88,7 +86,6 @@ async function oauthOwnerCookie(via: string) {
 
 beforeEach(() => {
   vi.stubEnv('FACTORY_PANEL_SECRET', SECRET)
-  vi.stubEnv('FACTORY_PANEL_TOKEN', TOKEN)
   vi.stubEnv('FACTORY_OWNER_GITHUB_IDS', '6766298')
   store.state.people.clear()
   store.state.changes.length = 0
@@ -127,31 +124,19 @@ describe('who a change to the list is recorded as (#1192)', () => {
     ])
   })
 
-  it('is the token for the token login', async () => {
-    const outcome = await login(TOKEN, 'people-test')
-    if (!outcome.ok) throw new Error('login failed')
-    const cookie = (outcome.headers.get('set-cookie') ?? '').split(';')[0] as string
-    await call(POST, {
-      body: { provider: 'github', account: 'octocat', role: 'pm' },
-      ctx: await contextFor(cookie),
-    })
-    expect(store.state.changes).toMatchObject([{ actor: 'owner:token' }])
-  })
-
-  it('is a legacy owner for a cookie written before sessions named their account', async () => {
+  it('is nobody for a cookie the token login or an older sign-in wrote (#1756)', async () => {
     const { createSessionManagerWeb } = await import('loopzero/server/auth')
-    const headers = new Headers()
-    await createSessionManagerWeb<{ owner: true }>({
-      secret: SECRET,
-      cookieName: 'loopfactory_panel',
-      maxAge: 3600,
-    }).createSession(headers, { owner: true })
-    const cookie = (headers.get('set-cookie') ?? '').split(';')[0] as string
-    await call(POST, {
-      body: { provider: 'github', account: 'octocat', role: 'pm' },
-      ctx: await contextFor(cookie),
-    })
-    expect(store.state.changes).toMatchObject([{ actor: 'owner:legacy' }])
+    for (const session of [{ owner: true, via: 'token' }, { owner: true }]) {
+      const headers = new Headers()
+      await createSessionManagerWeb<object>({
+        secret: SECRET,
+        cookieName: 'loopfactory_panel',
+        maxAge: 3600,
+      }).createSession(headers, session)
+      const cookie = (headers.get('set-cookie') ?? '').split(';')[0] as string
+      expect(await contextFor(cookie)).toEqual({})
+    }
+    expect(store.state.changes).toEqual([])
   })
 
   it('records nothing for a context with no actor, rather than a generic owner', async () => {
