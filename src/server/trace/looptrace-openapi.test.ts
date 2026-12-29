@@ -10,17 +10,14 @@ import { calibrationAnswerSchema, evaluatorAnswerSchema } from './evaluators'
 import { listItemSchema } from './search'
 
 /**
- * LoopTrace's own `/openapi.json` at loop-trace `31f18d9` (develop, 2026-12-28), built by its
+ * LoopTrace's own `/openapi.json` at loop-trace `v0.72.1` (released 2026-12-28), built by its
  * `buildOpenApiDocument` over the routes of `createApp` with every optional surface mounted: `createApp` registers
  * a surface only when it is given its dependencies, so the recording passed a stub for each of them as it did for
  * the span repository. A new call the factory makes goes into `TRACE_ROUTES`, and this test fails until the
  * recorded document lists it.
  */
 const document = JSON.parse(
-  readFileSync(
-    join(__dirname, '../../test/recorded/looptrace-31f18d9-2026-12-28-openapi.json'),
-    'utf8',
-  ),
+  readFileSync(join(__dirname, '../../test/recorded/looptrace-v0.72.1-openapi.json'), 'utf8'),
 ) as {
   paths: Record<string, Record<string, unknown>>
   components: { schemas: Record<string, Schema> }
