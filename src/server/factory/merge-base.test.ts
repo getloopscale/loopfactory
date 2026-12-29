@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import {
   conflictingFiles,
+  heldByBase,
   mergeIntegration,
   rebaseIntegration,
   rebaseProblems,
@@ -236,6 +237,72 @@ const patchOf = (base: string, head: string) =>
       shell: '/bin/bash',
     },
   ).split(' ')[0]
+
+describe('heldByBase (#1804)', () => {
+  /** The integration branch takes the work's own commit, then `then` changes the same file again, if given. */
+  const baseTakesTheWork = (then?: string) => {
+    const work = run('rev-parse HEAD')
+    run('switch -q workspace')
+    // The base moved first, so the pick is a commit of its own with the same patch, not the work's commit.
+    commit('other.txt', 'other\n', 'other work')
+    run(`cherry-pick ${work}`)
+    if (then) commit('src.txt', then, 'the base changes it again')
+    const sha = run('rev-parse HEAD')
+    run('switch -q factory/7')
+    return sha
+  }
+
+  it('holds work whose commit the base already applied', async () => {
+    const base = baseTakesTheWork()
+    expect(await heldByBase(local, git(), base)).toBe(true)
+  })
+
+  it('holds work whose commit the base applied and then changed again, which a merge would conflict on', async () => {
+    const base = baseTakesTheWork('the base again\n')
+    expect(await heldByBase(local, git(), base)).toBe(true)
+  })
+
+  it('holds a work branch already left at the base', async () => {
+    const base = baseMoves('# Changelog\n\n- the base\n')
+    run(`reset -q --hard ${base}`)
+    expect(await heldByBase(local, git(), base)).toBe(true)
+  })
+
+  it('holds work whose tree is the base tree, though its patches differ', async () => {
+    commit('src.txt', 'the work, finished\n', 'more work')
+    run('switch -q workspace')
+    commit('src.txt', 'the work, finished\n', 'the same change in one commit')
+    const base = run('rev-parse HEAD')
+    run('switch -q factory/7')
+    expect(await heldByBase(local, git(), base)).toBe(true)
+  })
+
+  it('holds work the base merged as it was', async () => {
+    run('switch -q workspace')
+    run('merge -q --no-ff --no-edit factory/7')
+    const base = commit('CHANGELOG.md', '# Changelog\n\n- the base\n', 'the base moves')
+    run('switch -q factory/7')
+    expect(await heldByBase(local, git(), base)).toBe(true)
+  })
+
+  it('takes no answer as no evidence', async () => {
+    const silent = {
+      execute: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    } as unknown as SandboxBackend
+    expect(await heldByBase(silent, git(), 'a'.repeat(40))).toBe(false)
+  })
+
+  it('does not hold work with a change of its own', async () => {
+    const base = baseMoves('# Changelog\n\n- the base\n')
+    expect(await heldByBase(local, git(), base)).toBe(false)
+  })
+
+  it('does not hold work only part of which the base applied', async () => {
+    const base = baseTakesTheWork()
+    commit('more.txt', 'more\n', 'more work')
+    expect(await heldByBase(local, git(), base)).toBe(false)
+  })
+})
 
 describe('rebaseIntegration (#1611)', () => {
   it('replays the work on the head of the integration branch: no merge commit, the same patch', async () => {

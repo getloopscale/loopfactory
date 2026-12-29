@@ -33,6 +33,7 @@ import { cloneRepository } from './clone'
 import {
   CONFLICT_NOTE_OPENING,
   conflictingFiles,
+  heldByBase,
   mergeIntegration,
   rebaseIntegration,
   rebaseProblems,
@@ -69,7 +70,7 @@ import {
 } from './credential-renewal'
 import { downloadPrivateGoModules, type ReadTokenStep } from './go-modules'
 import { deliverPreRelease, describeDelivery, type Handed } from './integration'
-import { deliveredAsPullRequest } from './await-ci'
+import { closeKeptMerge, deliveredAsPullRequest, heldByBaseDone } from './await-ci'
 import type { ChangeFacts, ChangeSize } from './change-size'
 import { enterMerge, type MergeDetail } from './merge-task'
 import { assessmentFor, assessRisk } from './risk'
@@ -286,6 +287,12 @@ const reviewDisagreement = (reason: string): Held => ({
 
 /** The security review sent the work back and the builder pushed this commit: the loop checks and reviews it again. */
 type Reworked = { reworked: string }
+
+/**
+ * What bringing a commit of the integration branch into the work left: the pushed commit, nothing to bring, or work
+ * that commit already holds, with nothing pushed (#1804).
+ */
+type IntegratedHead = { sha: string; resolved: boolean } | { upToDate: true } | { heldBy: string }
 
 /** A commit of the run that passed the checks and was reviewed without an approval, with that review. */
 type Reviewed = {
@@ -2453,14 +2460,17 @@ export class Run {
     const prep = this.preparation
     if (this.c.continuation?.mergeBase) {
       prep?.log()
-      return { sha: await this.mergeBase() }
+      const merged = await this.mergeBase()
+      return typeof merged === 'string' ? { sha: merged } : { result: merged }
     }
     // A send-back for a conflict with the integration branch is first the factory's own merge, which keeps
     // both sides of what only appended; the agent is asked only when a conflict needs judgement.
     const mergedByFactory = await this.mergeWithoutAgent()
     if (mergedByFactory) {
       prep?.log()
-      return { sha: mergedByFactory }
+      return typeof mergedByFactory === 'string'
+        ? { sha: mergedByFactory }
+        : { result: mergedByFactory }
     }
     await (prep ? prep.step('install', () => this.installProject()) : this.installProject())
     // The install is the last step of the preparation, so the line is logged once it ends.
@@ -2501,14 +2511,16 @@ export class Run {
   /**
    * The run a fixed integration branch queued (`merge_base` in ci-wait.ts): the factory merges the head of
    * that branch, as this run cloned it, into the work branch and pushes the merge. No agent runs, because a
-   * clean merge asks for no decision; the checks and the review then read the merge as any work. A conflict,
-   * or a branch that already holds that commit, fails the run with the reason, for a person.
+   * clean merge asks for no decision; the checks and the review then read the merge as any work. Work that commit
+   * already holds is integrated by it, with nothing pushed (#1804). A conflict, or a branch that already holds that
+   * commit with work of its own, fails the run with the reason, for a person.
    */
-  private async mergeBase(): Promise<string> {
+  private async mergeBase(): Promise<string | RunResult> {
     const { branch, state } = this.c
     state.current = 'push'
     const base = `${integrationBranch(this.c.repo)} at ${this.baseSha.slice(0, 7)}`
     const merged = await this.integrateHead(this.baseSha, 1, { mergeBase: this.baseSha })
+    if ('heldBy' in merged) return this.integratedByBase(merged.heldBy)
     if ('upToDate' in merged) {
       throw new StageFailure(
         `${branch} already holds ${base}, so merging it makes no commit for the required checks to run on again`,
@@ -2526,15 +2538,79 @@ export class Run {
     return this.c.repo.delivery === 'pull_request'
   }
 
-  /** Brings `head`, a commit of the integration branch, into the work: a rebase or a merge, as the repository merges. */
-  private integrateHead(
+  /**
+   * Brings `head`, a commit of the integration branch, into the work: a rebase or a merge, as the repository merges.
+   * Work `head` already holds is neither (#1804): its answer is `heldBy`, and nothing is pushed.
+   */
+  private async integrateHead(
     head: string,
     attempt: number,
     detail: Record<string, unknown>,
-  ): Promise<{ sha: string; resolved: boolean } | { upToDate: true }> {
+  ): Promise<IntegratedHead> {
+    if (await heldByBase(this.backend, this.git, head)) return { heldBy: head }
     return this.rebasesOntoBase
       ? this.rebaseHead(head, attempt, detail)
       : this.mergeHead(head, attempt, detail)
+  }
+
+  /**
+   * Approved work the integration branch already holds at `head` (#1804), as a person's merge of the same change
+   * left it: the base head is never pushed as the work branch. The task is integrated by `head`. In a repository
+   * that keeps the merge its work branch goes and its issue is closed now, as for a merge of its pull request;
+   * elsewhere the completion is left pending for `integrate-after-ci`, and the release train releases it and closes
+   * its issue.
+   */
+  private async integratedByBase(head: string): Promise<RunResult> {
+    const { deps, taskId, row, branch, state, api, token } = this.c
+    state.current = 'done'
+    const pullRequestOnly = this.c.repo.delivery === 'pull_request'
+    const last = (await this.lastDone()) as Record<string, unknown> | undefined
+    const sha = row.headSha ?? this.remoteHead ?? head
+    const summary = `${integrationBranch(this.c.repo)} at ${head.slice(0, 7)} already holds this work, so nothing of its own was left to push: it is integrated by that commit.`
+    const detail = {
+      branch,
+      ...heldByBaseDone({
+        sha,
+        mergedSha: head,
+        pullRequestUrl: row.pullRequestUrl,
+        attempts: Number(last?.attempts ?? 1) || 1,
+        agentSummary: String(last?.agentSummary ?? summary),
+        risk: last?.risk,
+        pullRequestOnly,
+      }),
+      costUsd: this.cost,
+    }
+    await enterRunStage(deps.db, taskId, 'done', detail, {
+      mergedSha: head,
+      awaitingCiSha: null,
+      integrationHeld: false,
+    })
+    if (pullRequestOnly) {
+      const [event] = await deps.db
+        .select({ id: stageEvent.id })
+        .from(stageEvent)
+        .where(and(eq(stageEvent.taskId, taskId), eq(stageEvent.stage, 'done')))
+        .orderBy(desc(stageEvent.id))
+        .limit(1)
+      await closeKeptMerge(
+        { db: deps.db, api },
+        {
+          repository: row.repository,
+          issueNumber: row.issueNumber,
+          token,
+          eventId: event.id,
+          detail,
+          comment: `${summary} The repository keeps its own merge: the factory merged, promoted and tagged nothing.`,
+        },
+      )
+    }
+    return {
+      status: 'done',
+      branch,
+      sha,
+      pullRequestUrl: row.pullRequestUrl ?? '',
+      summary,
+    }
   }
 
   /**
@@ -2548,7 +2624,7 @@ export class Run {
     head: string,
     attempt: number,
     detail: Record<string, unknown>,
-  ): Promise<{ sha: string; resolved: boolean } | { upToDate: true }> {
+  ): Promise<IntegratedHead> {
     const { branch } = this.c
     const { git } = this
     const base = `${integrationBranch(this.c.repo)} at ${head.slice(0, 7)}`
@@ -2579,6 +2655,8 @@ export class Run {
         `the rebase of ${branch} onto ${base} was not resolved: ${problems.join('; ')}`,
       )
     }
+    // Every work commit was dropped as already applied, or left the base's tree: the base holds the work (#1804).
+    if (await heldByBase(this.backend, git, head)) return { heldBy: head }
     const message = `Rebase ${branch} onto ${base}`
     if (rebased.resolved.length === 0) {
       return {
@@ -2660,7 +2738,7 @@ export class Run {
     head: string,
     attempt: number,
     detail: Record<string, unknown>,
-  ): Promise<{ sha: string; resolved: boolean } | { upToDate: true }> {
+  ): Promise<IntegratedHead> {
     const { backend, git } = this
     const message = `Merge ${integrationBranch(this.c.repo)} at ${head.slice(0, 7)} into ${this.c.branch}`
     // The merge commit takes everything uncommitted with it, so a leftover would enter it unreviewed (#868).
@@ -2675,6 +2753,8 @@ export class Run {
     const merged = await mergeIntegration(backend, git, head)
     if ('upToDate' in merged) return merged
     if ('merged' in merged) {
+      // A merge that leaves the base's tree adds nothing of the work's own (#1804).
+      if (await heldByBase(backend, git, head)) return { heldBy: head }
       return { sha: await this.commitAndPush(message, detail), resolved: false }
     }
     const sha = await this.resolveConflicts(head, merged.conflicts, message, attempt, detail)
@@ -2818,6 +2898,7 @@ export class Run {
         mergeBeforeIntegration: true,
         base: head,
       })
+      if ('heldBy' in merged) return this.integratedByBase(merged.heldBy)
       if ('upToDate' in merged) return sha
       target = merged.sha
       const checked = await this.verify(target, attempt, { publish: true })
@@ -2908,20 +2989,28 @@ export class Run {
   /**
    * The merge of the integration branch a conflict send-back asks for, made with no agent when git can make
    * it (or every conflict only kept both sides' additions). Answers the pushed commit, or nothing when the
-   * agent has to do it: a conflict that needs judgement leaves the branch as it was.
+   * agent has to do it: a conflict that needs judgement leaves the branch as it was. Work the integration branch
+   * already holds is integrated by its head, with nothing pushed (#1804): the answer is the run's result.
    */
-  private async mergeWithoutAgent(): Promise<string | undefined> {
+  private async mergeWithoutAgent(): Promise<string | RunResult | undefined> {
     const { branch } = this.c
     if (!this.c.continuation?.feedback?.startsWith(CONFLICT_NOTE_OPENING)) return undefined
     // A repository that keeps the merge gets the work rebased, never a merge commit (#1611); a conflict that
     // needs judgement goes to the merge agent, commit by commit, since the builder would merge.
     if (this.rebasesOntoBase) {
-      const rebased = await this.rebaseHead(this.baseSha, 1, { mergeBase: this.baseSha })
+      const rebased = await this.integrateHead(this.baseSha, 1, { mergeBase: this.baseSha })
+      if ('heldBy' in rebased) return this.integratedByBase(rebased.heldBy)
       return 'upToDate' in rebased ? undefined : rebased.sha
+    }
+    if (await heldByBase(this.backend, this.git, this.baseSha)) {
+      return this.integratedByBase(this.baseSha)
     }
     await this.writeIdentity()
     const merged = await mergeIntegration(this.backend, this.git, this.baseSha)
     if (!('merged' in merged)) return undefined
+    if (await heldByBase(this.backend, this.git, this.baseSha)) {
+      return this.integratedByBase(this.baseSha)
+    }
     const base = `${integrationBranch(this.c.repo)} at ${this.baseSha.slice(0, 7)}`
     return this.commitAndPush(`Merge ${base} into ${branch}`, { mergeBase: this.baseSha })
   }

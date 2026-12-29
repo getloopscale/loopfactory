@@ -209,6 +209,8 @@ it.each([null, 'c'.repeat(40)])(
     const notice = await evaluateChange(getDb(), await queue(), signal, false, github, run)
     expect(run).not.toHaveBeenCalled()
     expect(notice?.comment).toContain('unavailable')
+    // The handover names why, so a person need not read the code to find it.
+    expect(notice?.comment).toContain('Unverified integration build')
   },
 )
 
