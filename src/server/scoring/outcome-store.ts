@@ -14,9 +14,10 @@ import {
   task,
   watch,
 } from '../db/schema'
-import { traceBase, type TraceEnv } from '../trace/contract'
+import { traceDestination, type TraceEnv } from '../trace/contract'
+import { claimSent } from '../trace/sent-store'
 import { UNSETTLED_LABEL } from '../trace/truth'
-import { queueTruth, type EnqueueTruth } from '../trace/truth-store'
+import { queueTruth, truthKey, type EnqueueTruth } from '../trace/truth-store'
 
 import { CANDIDATE_DAYS } from './calibration-store'
 import { SETTLE_MS } from './decide'
@@ -55,11 +56,13 @@ async function writeLabel(
   truth: { runId: number; scorer: ScorerKey; label: string; at: Date },
   write: (db: Database) => Promise<boolean>,
 ): Promise<boolean> {
-  if (!traceBase(trace.env)) return write(db)
+  const destination = traceDestination(trace.env)
+  if (!destination) return write(db)
   const client = await getPool().connect()
   try {
     return await drizzle(client, { schema }).transaction(async (tx) => {
       if (!(await write(tx as unknown as Database))) return false
+      await claimSent(tx as unknown as Database, destination, [truthKey(truth)])
       await trace.enqueue(client as Client, truth.runId, truth)
       return true
     })
