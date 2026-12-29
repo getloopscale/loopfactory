@@ -4,7 +4,7 @@ import { judgeEvaluatorName, nativeEvaluatorName } from '../trace/evaluators'
 
 import { DECISIONS_JUDGE_MODEL } from './decisions'
 import { instructionsFingerprint } from './judge'
-import { evaluatorsToAsk, nativeNotOurs } from './looptrace-store'
+import { evaluatorsToAsk, nativeNotOurs, runsOnce } from './looptrace-store'
 import { SCORERS, scorerOf } from './scorers'
 
 const decisions = (scorer: Parameters<typeof instructionsFingerprint>[0]) => ({
@@ -70,5 +70,31 @@ describe('nativeNotOurs', () => {
         'efficiency_native_0a1b2c3d',
       ),
     ).toContain('rule')
+  })
+})
+
+describe('the evaluators a run over the passes with a truth is asked for (#1754)', () => {
+  const asked = (key: 'efficiency' | 'task_compliance', apiKeyEnv: string | undefined) =>
+    evaluatorsToAsk(scorerOf(key)!, decisions(key), 10, apiKeyEnv)
+
+  it('asks a run only for a native evaluator LoopTrace answered as the one the factory keeps', () => {
+    for (const key of ['efficiency', 'task_compliance'] as const) {
+      const [exported, native] = asked(key, KEY)
+      expect(runsOnce(native!, undefined)).toBe(true)
+      expect(runsOnce(exported!, undefined)).toBe(false)
+    }
+  })
+
+  it('asks none for a refused native evaluator', () => {
+    const [, native] = asked('efficiency', KEY)
+    const refused = nativeNotOurs({ name: native!.name, kind: 'rule' }, native!.name)
+    expect(refused).toBeDefined()
+    expect(runsOnce(native!, refused)).toBe(false)
+  })
+
+  it('asks none when no key variable is configured, since no native evaluator is asked then', () => {
+    for (const key of ['efficiency', 'task_compliance'] as const) {
+      expect(asked(key, undefined).filter((a) => runsOnce(a, undefined))).toEqual([])
+    }
   })
 })

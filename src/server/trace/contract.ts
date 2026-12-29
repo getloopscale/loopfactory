@@ -31,6 +31,8 @@ export type TraceRoute = {
     fields: readonly string[]
     /** Fields the factory reads that LoopTrace's document does not describe. */
     undocumented?: readonly string[]
+    /** Other objects of the same component the factory reads, each at its own path. */
+    also?: readonly { at: readonly string[]; fields: readonly string[] }[]
   }
   /** What the factory sends as the JSON body: the fields of the OpenAPI component LoopTrace takes it as. */
   sends?: {
@@ -38,6 +40,9 @@ export type TraceRoute = {
     fields: readonly string[]
   }
 }
+
+/** What the factory reads of the paired cost and latency of a comparison: printed beside the pass rate, never a gate. */
+export const PAIRED_MEAN_FIELDS = ['baselineMean', 'candidateMean', 'difference', 'ci95'] as const
 
 export const TRACE_ROUTES = {
   /** OTLP JSON in; the factory reads only the status. */
@@ -104,7 +109,11 @@ export const TRACE_ROUTES = {
   experimentRunCreate: {
     method: 'POST',
     path: '/experiment-runs',
-    reads: { component: 'ExperimentRun', at: [], fields: ['id', 'status', 'datasetVersion'] },
+    reads: {
+      component: 'ExperimentRun',
+      at: [],
+      fields: ['id', 'status', 'datasetVersion', 'heldOut'],
+    },
   },
   experimentRunItems: {
     method: 'POST',
@@ -133,6 +142,10 @@ export const TRACE_ROUTES = {
         'minimumDetectableEffect',
         'margin',
         'verdict',
+      ],
+      also: [
+        { at: ['metrics', 'costUsd'], fields: PAIRED_MEAN_FIELDS },
+        { at: ['metrics', 'latencyMs'], fields: PAIRED_MEAN_FIELDS },
       ],
     },
   },
@@ -173,6 +186,21 @@ export const TRACE_ROUTES = {
       ],
     },
   },
+  /**
+   * Runs a native evaluator once over the given traces (#1754): `{traceIds, limit?}` in, at most `RUN_BATCH` ids a
+   * call. The document gives this route no request body. Rate limited per workspace: 429 with `Retry-After`.
+   */
+  evaluatorRun: {
+    method: 'POST',
+    path: '/evaluators/{id}/run',
+    reads: {
+      component: 'RunResultResponse',
+      at: [],
+      fields: ['evaluator', 'total', 'written', 'skipped', 'truncated'],
+    },
+  },
+  /** A run LoopTrace answered with a job for (#1754); the document gives the job no schema, so nothing is checked. */
+  evaluatorRunJob: { method: 'GET', path: '/evaluator-run-jobs/{id}' },
   /**
    * The verdicts an evaluator wrote over a period (loop-trace #105), read for a native evaluator whose calibration
    * passes (#1745). Called with `?from=&to=&label=&limit=` and `cursor` for the next page.

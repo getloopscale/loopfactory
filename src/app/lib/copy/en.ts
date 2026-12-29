@@ -1130,6 +1130,42 @@ export const en = {
     reviewedTasks: 'Tasks reviewed',
     plateau: 'Reached a plateau',
     changesPerTask: 'Changes per task',
+    overlay: 'Overlay',
+    noOverlay: 'No overlay: runs use the repository settings as they are.',
+    overlayInstruction: (role: string) => `Instruction for the ${role}`,
+    overlaySkill: (skill: string, roles: string) => `Skill ${skill} on for ${roles}`,
+    overlayRunLimit: (minutes: number) => `Run limit ${minutes} min`,
+    overlayCostLimit: (cost: string) => `Cost limit ${cost}`,
+    adjustments: 'Adjustments',
+    noAdjustments: 'No adjustment of the overlay yet.',
+    adjustmentStates: {
+      proposed: 'proposed',
+      applied: 'applied',
+      kept: 'kept',
+      undone: 'undone',
+      refused: 'refused',
+    },
+    changeOf: {
+      add_instruction: (role: string, text: string) => `Add for the ${role}: ${text}`,
+      turn_on_skill: (skill: string, roles: string) => `Turn on ${skill} for ${roles}`,
+      set_limits: (limits: string) => `Set the limits: ${limits}`,
+      other: (kind: string, what: string) => `${kind}: ${what}`,
+    },
+    proposedBy: (who: string, mode: string) => `by ${who}, ${mode}`,
+    measure: 'Measure',
+    notMeasured: 'Not measured yet.',
+    measureLine: (indicator: string, before: string, after: string) =>
+      `${indicator}: ${before} before, ${after} after`,
+    worse: 'worse',
+    noValue: 'none',
+    indicatorNames: {
+      released_without_person: 'Released without a person',
+      sent_back: 'Sent back',
+      checks_red: 'Checks red',
+      cost_per_task: 'Cost per task',
+    },
+    undo: 'Undo',
+    undoing: 'Undoing…',
   },
   repositories: {
     settingsOf: 'Settings of',
@@ -2656,6 +2692,12 @@ export const en = {
       passFail: 'Same pass or fail',
       falsePass: 'False passes',
       lastRun: 'Last run',
+      judgedHead: 'Judged',
+      judgedBy: { factory: 'In the factory', looptrace: 'By LoopTrace' },
+      loopTraceDays: (days: number, of: number) =>
+        days >= of
+          ? `LoopTrace answered ${of} days in a row: this calibration no longer counts.`
+          : `LoopTrace answered ${days} of ${of} days in a row: this calibration must still pass.`,
       statuses: {
         never: 'Never calibrated',
         stale: 'Not calibrated: the judge changed since',
@@ -2676,7 +2718,7 @@ export const en = {
         about:
           'Every verdict also goes to LoopTrace, which compares it with what became of the pass: released counts as good work, sent back, reverted, a red CI or a release check finding as bad. No one labels anything. When LoopTrace answers, a judge files only if both calibrations pass; when it cannot be reached, the calibration above decides alone.',
         nativeAbout:
-          'For a judge on the Decisions API, LoopTrace also runs the same question by itself, on the same roles and sample, and its calibration shows in the row under it. It is only measured: nothing files from it.',
+          'For a judge on the Decisions API, LoopTrace also runs the same question by itself, on the same roles and sample, and its calibration shows in the row under it. Once it passes, LoopTrace judges that scorer instead of the factory, and its failures file while the factory calibration above passes too, until LoopTrace has answered 14 days in a row.',
         native: (name: string) => `${name} · LoopTrace’s own judge`,
         limits: (kappa: string, abstention: string, pairs: number) =>
           `It also needs a kappa of at least ${kappa}, abstentions under ${abstention} and at least ${pairs} pairs.`,

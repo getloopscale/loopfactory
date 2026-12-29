@@ -1684,6 +1684,43 @@ export const ptBR: Copy = {
     reviewedTasks: 'Tarefas revisadas',
     plateau: 'Chegou a um impasse',
     changesPerTask: 'Mudanças por tarefa',
+    overlay: 'Sobreposição',
+    noOverlay:
+      'Nenhuma sobreposição: as execuções usam as configurações do repositório como estão.',
+    overlayInstruction: (role: string) => `Instrução para o ${role}`,
+    overlaySkill: (skill: string, roles: string) => `Habilidade ${skill} ligada para ${roles}`,
+    overlayRunLimit: (minutes: number) => `Limite de execução ${minutes} min`,
+    overlayCostLimit: (cost: string) => `Limite de custo ${cost}`,
+    adjustments: 'Ajustes',
+    noAdjustments: 'Nenhum ajuste da sobreposição ainda.',
+    adjustmentStates: {
+      proposed: 'proposto',
+      applied: 'aplicado',
+      kept: 'mantido',
+      undone: 'desfeito',
+      refused: 'recusado',
+    },
+    changeOf: {
+      add_instruction: (role: string, text: string) => `Acrescentar para o ${role}: ${text}`,
+      turn_on_skill: (skill: string, roles: string) => `Ligar ${skill} para ${roles}`,
+      set_limits: (limits: string) => `Definir os limites: ${limits}`,
+      other: (kind: string, what: string) => `${kind}: ${what}`,
+    },
+    proposedBy: (who: string, mode: string) => `por ${who}, ${mode}`,
+    measure: 'Medida',
+    notMeasured: 'Ainda não medido.',
+    measureLine: (indicator: string, before: string, after: string) =>
+      `${indicator}: ${before} antes, ${after} depois`,
+    worse: 'pior',
+    noValue: 'nenhum',
+    indicatorNames: {
+      released_without_person: 'Liberadas sem uma pessoa',
+      sent_back: 'Devolvidas',
+      checks_red: 'Verificações vermelhas',
+      cost_per_task: 'Custo por tarefa',
+    },
+    undo: 'Desfazer',
+    undoing: 'Desfazendo…',
   },
   repositories: {
     settingsOf: 'Configurações de',
@@ -3295,6 +3332,12 @@ export const ptBR: Copy = {
       passFail: 'Mesma aprovação',
       falsePass: 'Falsas aprovações',
       lastRun: 'Última rodada',
+      judgedHead: 'Julgado',
+      judgedBy: { factory: 'Na fábrica', looptrace: 'Pelo LoopTrace' },
+      loopTraceDays: (days: number, of: number) =>
+        days >= of
+          ? `O LoopTrace respondeu ${of} dias seguidos: esta calibração não conta mais.`
+          : `O LoopTrace respondeu ${days} de ${of} dias seguidos: esta calibração ainda precisa passar.`,
       statuses: {
         never: 'Nunca calibrado',
         stale: 'Não calibrado: o juiz mudou desde então',
@@ -3315,7 +3358,7 @@ export const ptBR: Copy = {
         about:
           'Cada veredito também vai para o LoopTrace, que o compara com o que aconteceu com a passagem: liberada conta como trabalho bom; devolvida, revertida, com CI vermelho ou com achado na checagem de release, como ruim. Ninguém rotula nada. Quando o LoopTrace responde, um juiz só abre issue se as duas calibrações passarem; quando ele está fora do ar, a calibração acima decide sozinha.',
         nativeAbout:
-          'Para um juiz na API Decisions, o LoopTrace também faz a mesma pergunta por conta própria, nos mesmos papéis e na mesma amostra, e sua calibração aparece na linha abaixo. Ela só é medida: nada abre issue a partir dela.',
+          'Para um juiz na API Decisions, o LoopTrace também faz a mesma pergunta por conta própria, nos mesmos papéis e na mesma amostra, e sua calibração aparece na linha abaixo. Quando ela passa, o LoopTrace julga esse avaliador no lugar da fábrica, e suas falhas abrem issue enquanto a calibração da fábrica acima também passar, até o LoopTrace responder 14 dias seguidos.',
         native: (name: string) => `${name} · juiz do próprio LoopTrace`,
         limits: (kappa: string, abstention: string, pairs: number) =>
           `Também precisa de kappa de pelo menos ${kappa}, abstenções abaixo de ${abstention} e pelo menos ${pairs} pares.`,

@@ -228,7 +228,10 @@ export async function measureAdjustments(
     if (decided.kind === 'waiting') continue
     const measured = { measure: decided.measure, measuredAt: now, updatedAt: now }
     if (decided.kind === 'undone') {
-      const why = await undo(db, row.id, { ...measured, measureReason: decided.reason })
+      const why = await undo(db, row.id, ['applied'], {
+        ...measured,
+        measureReason: decided.reason,
+      })
       if (why === undefined) {
         result.undone.push(row.id)
         continue
@@ -253,14 +256,30 @@ export async function measureAdjustments(
   return result
 }
 
+/** What the row of an adjustment the owner undid in the panel says, in place of a measure's reason (#1731). */
+export const UNDONE_BY_OWNER = 'Undone by the owner in the panel.'
+
 /**
- * Undoes an applied adjustment: the overlay becomes the one active before its revision, with the changes of the
+ * Undoes an applied or kept adjustment because the owner asked (#1731), as the measure undoes one that got worse: the
+ * overlay goes back to the one before it, in the same transaction as the row. Answers the reason when nothing changed.
+ * Whether the state allows it is asked of `transitions.ts` by the panel action first; this checks it again under lock.
+ */
+export async function undoAdjustment(db: Database, id: number): Promise<string | undefined> {
+  return undo(db, id, ['applied', 'kept'], {
+    measureReason: UNDONE_BY_OWNER,
+    updatedAt: new Date(),
+  })
+}
+
+/**
+ * Undoes an adjustment in one of the states `from`: the overlay becomes the one active before its revision, with the changes of the
  * adjustments applied after it, still applied or kept, made again on top. When the active overlay is not one an
  * adjustment wrote (a person changed it since), nothing changes and the reason is returned.
  */
 async function undo(
   db: Database,
   id: number,
+  from: readonly AdjustmentState[],
   columns: Partial<typeof adjustments.$inferInsert>,
 ): Promise<string | undefined> {
   return db.transaction(async (tx) => {
@@ -273,7 +292,7 @@ async function undo(
       .from(adjustments)
       .where(eq(adjustments.id, id))
       .for('update')
-    if (!row || row.state !== 'applied') return 'it is no longer applied.'
+    if (!row || !from.includes(row.state)) return `it is no longer ${from.join(' or ')}.`
     if (row.revisionId === null) return 'the overlay revision it wrote is gone.'
     // The repository row is locked so no adjustment applies while the overlay is put back.
     await tx

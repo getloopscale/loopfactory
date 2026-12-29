@@ -1756,6 +1756,12 @@ describe('runTask', () => {
       expect(git.show(remote, 'kept.txt')).toBe('half done\n')
       expect(git.parentOf(remote)).toBe(git.baseHead)
       expect(result.status === 'failed' && result.error).toContain('send the task back')
+      // The coordinator sends it back to continue only when the task names the commit that holds the work.
+      const [row] = await getDb()
+        .select({ headSha: task.headSha })
+        .from(task)
+        .where(eq(task.id, id))
+      expect(row!.headSha).toBe(remote)
     } finally {
       await git.close()
     }

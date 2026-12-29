@@ -1947,6 +1947,42 @@ export const scorerLooptraceCalibration = pgTable(
   (t) => [index('scorer_looptrace_calibration_scorer').on(t.scorer, t.id)],
 )
 
+/**
+ * Where the one run of a native evaluator over the passes that already have a truth stands (#1754): `asked` while a
+ * request is out (or its answer was lost: it is never asked again, so the judge is not spent twice), `running` while
+ * LoopTrace's job runs, `deferred` until `retry_at` after a 429 or an error LoopTrace answered, `ran` once done.
+ */
+export const LOOPTRACE_RUN_STATES = ['asked', 'running', 'deferred', 'ran', 'failed'] as const
+
+/**
+ * The run of one native evaluator (#1754), one row per evaluator name, beside its calibration requests in
+ * `scorer_looptrace_calibration` and keyed the same way. No row: never run. `through_run_id` is the last pass whose
+ * trace was sent, so a run deferred midway goes on from there; `asked` counts the trace ids sent; `total`, `written`
+ * and `skipped` add up LoopTrace's answers.
+ */
+export const scorerLooptraceRun = pgTable('scorer_looptrace_run', {
+  id: serial('id').primaryKey(),
+  scorer: text('scorer').notNull(),
+  judgeModel: text('judge_model').notNull(),
+  fingerprint: text('fingerprint').notNull(),
+  evaluatorName: text('evaluator_name').notNull().unique(),
+  evaluatorId: text('evaluator_id').notNull(),
+  state: text('state', { enum: LOOPTRACE_RUN_STATES }).notNull(),
+  reason: text('reason').notNull().default(''),
+  fromAt: timestamp('from_at', { withTimezone: true }).notNull(),
+  toAt: timestamp('to_at', { withTimezone: true }).notNull(),
+  throughRunId: integer('through_run_id'),
+  asked: integer('asked').notNull().default(0),
+  jobId: text('job_id'),
+  total: integer('total'),
+  written: integer('written'),
+  skipped: integer('skipped'),
+  truncated: boolean('truncated'),
+  retryAt: timestamp('retry_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
 export const PROPOSAL_OUTCOMES = ['proposed', 'skipped', 'error'] as const
 
 /**

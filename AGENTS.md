@@ -200,7 +200,10 @@ reads that file, not a convention.
   is measured by the `measure` cron (#1730, `overlay-adjustment-measure.ts` decides, `measureAdjustments` writes): once
   its window ends, the repository's tasks after it against those before it on released without a person, sent back,
   checks red and cost per task. It ends `kept`, or `undone` with the overlay put back to the one before it, and the
-  reason on the row (`measure_reason`); with too few tasks it stays `applied` and the row says why.
+  reason on the row (`measure_reason`); with too few tasks it stays `applied` and the row says why. The repository
+  page shows the overlay and every adjustment with its state, reason and measure (#1731); the owner undoes an
+  applied or kept one there (`panel/overlay-adjustments.ts`), which asks `adjustmentOutcome` in `transitions.ts`
+  and puts the overlay back as the measure does (`undoAdjustment`).
 - **Only a proof stores a check as proven.** `proveChecks` in `factory/prove-checks.ts` runs proposed checks
   on the head of the integration branch, all in one sandbox that it always stops, and the `prove-checks` job
   saves only the ones that passed, with the commit (`repository.checks_proven_sha`, `checks_proven`). A check
@@ -525,7 +528,13 @@ reads that file, not a convention.
   native evaluator's `fail` evaluations of the judging window (`TRACE_ROUTES.evaluations`), keeps each on a pass with
   no verdict as a `scorer_verdict` with LoopTrace's model and prompt hash (`nativeVerdictOf`, never sent back as a
   span), and in `auto` files the failures of the judge that calibration was for. A read LoopTrace does not answer is
-  an `unreached` row of the native evaluator with why, and the factory's judge takes the scorer back.
+  an `unreached` row of the native evaluator with why, and the factory's judge takes the scorer back. Who judges
+  each scorer is decided first in a pass (`judgedByLoopTrace`, #1746), so a handed scorer's calibration runs wait
+  unjudged too and the pass makes no call to the Decisions API for it. Its failures file while the factory's own
+  calibration passes as well, until LoopTrace answered for its native evaluator on each of the last
+  `LOOPTRACE_ALONE_DAYS` (14) UTC days (`answeredStreak`, `answeredDays`); from then `trustedWith` needs LoopTrace's
+  alone. A scorer LoopTrace does not judge keeps both. The Self-improvement page shows where each scorer is judged
+  (`judgedBy`, `loopTraceDays`).
 - **A release opens a release check round, and a round merges nothing.** The `release-check` cron (`FACTORY_RELEASE_CHECK_MODE`: `off`,
   `trial` by default, `auto`) opens one round for the newest release of the factory's own repository that has none,
   only when `FACTORY_RELEASE_CHECK_STAGING_URL` and `FACTORY_RELEASE_CHECK_STAGING_KEY` name a staging panel and
