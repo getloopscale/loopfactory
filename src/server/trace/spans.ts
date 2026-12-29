@@ -65,6 +65,9 @@ export const spanIdOf = (runId: number, seq: number | 'root') =>
 export const INPUT_ATTRIBUTE = 'input.value'
 export const OUTPUT_ATTRIBUTE = 'output.value'
 export const OPERATION_ATTRIBUTE = 'gen_ai.operation.name'
+
+/** The name of a pass's root span: what LoopTrace filters a role's passes by (#1744). */
+export const passSpanName = (role: string) => `${role} pass`
 /** The cost the pass measured, in USD, which LoopTrace takes over its price table (loop-trace#75). */
 export const COST_ATTRIBUTE = 'gen_ai.usage.cost'
 
@@ -141,7 +144,7 @@ export function passToOtlp(run: PassRun, task: PassTask, events: PassEvent[]) {
   const rootSpan: Span = {
     traceId,
     spanId: root,
-    name: `${run.role} pass`,
+    name: passSpanName(run.role),
     kind: 1,
     startTimeUnixNano: nano(start),
     endTimeUnixNano: nano(end),

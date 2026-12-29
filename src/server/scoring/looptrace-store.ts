@@ -58,14 +58,18 @@ export function nativeNotOurs(evaluator: { name: string; kind: string }, name: s
 export type EvaluatorToAsk =
   { kind: 'exported'; name: string } | { kind: 'native'; name: string; input: NativeEvaluatorInput }
 
-/** The evaluators asked for a scorer's judge as it is now, at its sample (a whole percentage). */
+/**
+ * The evaluators asked for a scorer's judge as it is now, at its sample (a whole percentage); the native one only
+ * with a key variable for it (`judgeKeyEnv`).
+ */
 export function evaluatorsToAsk(
   scorer: Scorer,
   judge: JudgeIdentity,
   sample: number,
+  apiKeyEnv: string | undefined,
 ): EvaluatorToAsk[] {
   const out: EvaluatorToAsk[] = [{ kind: 'exported', name: judgeEvaluatorName(scorer.key, judge) }]
-  const input = nativeEvaluatorOf(scorer, judge, sample)
+  const input = nativeEvaluatorOf(scorer, judge, sample, apiKeyEnv)
   if (input) out.push({ kind: 'native', name: input.name, input })
   return out
 }
@@ -140,8 +144,8 @@ async function askOne(
 
 /**
  * Asks LoopTrace for the calibration of each scorer's judge as it is now, of the judge's own evaluator and, for a
- * judge on Decisions, of the native evaluator LoopTrace runs by itself (#1744), which the pass creates or puts back
- * first. Each evaluator is asked at most once every `ASK_EVERY_MS`, and every answer is kept, and every request
+ * judge on Decisions with a key variable configured, of the native evaluator LoopTrace runs by itself (#1744), which
+ * the pass creates or puts back first. Each evaluator is asked at most once every `ASK_EVERY_MS`, and every answer is kept, and every request
  * that got none with why, under the evaluator's own name.
  */
 export async function askLoopTrace(deps: {
@@ -154,7 +158,12 @@ export async function askLoopTrace(deps: {
 }): Promise<void> {
   for (const scorer of SCORERS) {
     const judge = deps.current(scorer.key)
-    for (const asked of evaluatorsToAsk(scorer, judge, deps.rate(scorer.key))) {
+    for (const asked of evaluatorsToAsk(
+      scorer,
+      judge,
+      deps.rate(scorer.key),
+      deps.looptrace.judgeKeyEnv,
+    )) {
       const [last] = await deps.db
         .select({ createdAt: scorerLooptraceCalibration.createdAt })
         .from(scorerLooptraceCalibration)

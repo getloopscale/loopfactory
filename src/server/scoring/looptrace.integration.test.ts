@@ -26,6 +26,7 @@ import {
 } from '../db/schema'
 import type { NewIssue } from '../github/issues-api'
 import type { CalibrationAnswer, EvaluatorAnswer } from '../trace/evaluators'
+import { decisionsEvaluatorBodySchema } from '../../test/looptrace-decisions-contract'
 import { judgeEvaluatorName, loopTraceJudges, nativeEvaluatorName } from '../trace/evaluators'
 import { truthKey, truthPayloadOf, type TruthInput } from '../trace/truth-store'
 import { verdictPayloadOf } from '../trace/verdict-store'
@@ -179,11 +180,13 @@ beforeEach(async () => {
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
   process.env.FACTORY_TRACE_BASE_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/lens`
   process.env.FACTORY_TRACE_TOKEN = 'loopscale_live_test'
+  process.env.FACTORY_LOOPTRACE_JUDGE_KEY_ENV = 'LOOPTRACE_JUDGE_KEY_DECISIONS'
 })
 
 afterEach(async () => {
   delete process.env.FACTORY_TRACE_BASE_URL
   delete process.env.FACTORY_TRACE_TOKEN
+  delete process.env.FACTORY_LOOPTRACE_JUDGE_KEY_ENV
   await new Promise((ok) => server.close(ok))
 })
 
@@ -741,34 +744,37 @@ describe('LoopTrace runs each Decisions judge by itself too, side by side, and f
     )
     const [first] = upserts(NATIVE)
     expect(first?.auth).toBe('Bearer loopscale_live_test')
+    const question = decisionsQuestion(scorerOf('efficiency')!)
     expect(first?.body).toEqual({
       name: NATIVE,
       kind: 'decisions',
       config: {
-        model: 'gpt-6-luna',
-        question: decisionsQuestion(scorerOf('efficiency')!),
-        labels: {
-          pass: ['efficient', 'minor_waste'],
-          fail: ['significant_waste', 'severely_wasteful'],
+        instructions: question.instructions,
+        choices: question.choices,
+        passChoices: ['efficient', 'minor_waste'],
+        abstainBand: {
+          min: ABSTENTION_BANDS.efficiency!.from,
+          max: ABSTENTION_BANDS.efficiency!.to,
         },
-        abstainLabel: 'insufficient_evidence',
-        abstentionBand: ABSTENTION_BANDS.efficiency,
+        apiKeyEnv: 'LOOPTRACE_JUDGE_KEY_DECISIONS',
       },
       target: '',
       enabled: true,
       autoEnabled: true,
       sampling: 0.3,
-      filter: [
-        { attribute: 'gen_ai.operation.name', op: 'eq', value: 'invoke_agent' },
-        { attribute: 'factory.role', op: 'in', values: ['builder', 'merger'] },
-      ],
+      filter: [{ column: 'name', op: 'anyOf', value: ['builder pass', 'merger pass'] }],
     })
+    // What reached the stub is what LoopTrace accepts, not only what the factory means to send.
+    expect(decisionsEvaluatorBodySchema.safeParse(first?.body).error?.issues ?? []).toEqual([])
     // The exported evaluator is still the rule that holds the factory's verdicts.
     expect(upserts(EXPORTED)[0]?.body).toMatchObject({ kind: 'rule', enabled: false })
     expect(upserts(COMPLIANCE_NATIVE)[0]?.body).toMatchObject({
       sampling: 0,
-      filter: [expect.anything(), { attribute: 'factory.role', op: 'in', values: ['builder'] }],
+      filter: [{ column: 'name', op: 'anyOf', value: ['builder pass'] }],
     })
+    expect(
+      decisionsEvaluatorBodySchema.safeParse(upserts(COMPLIANCE_NATIVE)[0]?.body).success,
+    ).toBe(true)
     // No native evaluator for a scorer whose judge is not on Decisions.
     expect(
       upserts(
@@ -787,6 +793,18 @@ describe('LoopTrace runs each Decisions judge by itself too, side by side, and f
     const bodies = upserts(NATIVE).map((s) => JSON.stringify(s.body))
     expect(bodies).toHaveLength(2)
     expect(bodies[1]).toBe(bodies[0])
+  })
+
+  it('creates no native evaluator, and asks only the exported one, when no key variable is configured', async () => {
+    delete process.env.FACTORY_LOOPTRACE_JUDGE_KEY_ENV
+    const fake = new Fake()
+    await scorePasses(onDecisions(fake), 'trial')
+    expect(upserts(NATIVE)).toEqual([])
+    expect(upserts(COMPLIANCE_NATIVE)).toEqual([])
+    expect(upserts(EXPORTED)).toHaveLength(1)
+    expect(
+      (await rows()).filter((r) => r.scorer === 'efficiency').map((r) => r.evaluatorName),
+    ).toEqual([EXPORTED])
   })
 
   it("stores the calibration of the native evaluator under its own name and never in place of the exported one's", async () => {
