@@ -214,6 +214,15 @@ reads that file, not a convention.
 - **Every text box in the panel has an `<Assist>`.** The premise is that the owner never has to be a programmer.
 - **Panel routes are owner-only.** `.policy(ownerOnly)` on everything under `/api/panel` but the login;
   `.policy('public')` is for the webhook and the probes. The panel never goes through the tunnel.
+- **A machine reaches the panel with a key of its scope, never a shared token (#1756).** The owner signs in only with
+  an account; `FACTORY_PANEL_TOKEN` is not read, and an owner cookie that names no account is nobody. A machine key
+  (`panel/machine-keys.ts`) is `lfk_` and 32 random bytes, stored only as its sha256 in `machine_key`, shown once by the
+  `POST /api/panel/machine-keys` that created it, and expires in at most 90 days. It is read only from
+  `Authorization: Bearer` on `/api/panel` and `/api/agents` (`panel/machine-key-auth.ts`, asked by `context.ts`): a key
+  that is unknown, revoked or expired throws a 401, a key inside its scope is the owner for that request with the actor
+  `key:<name>`, and one outside it is a subject every policy refuses with 403 naming the scope it lacks. The scopes
+  are a closed list of methods and paths (`SCOPE_RULES`); a new route a machine needs is a new rule there. No scope
+  reaches the keys themselves (`ownerSession`) or a sign-in, and `redactSecrets` removes any `lfk_` value.
 - **Approved work is merged by a job of its own.** When the review approves, `Run.approved` keeps the handover
   of work the factory never integrates (`heldFor`) and the settling of a closed pull request (`reopenedOrEmpty`),
   then enters `merge` and queues `merge-task` in one transaction (`enterMerge` in `factory/merge-task.ts`). The
@@ -519,8 +528,8 @@ reads that file, not a convention.
   an `unreached` row of the native evaluator with why, and the factory's judge takes the scorer back.
 - **A release opens a release check round, and a round merges nothing.** The `release-check` cron (`FACTORY_RELEASE_CHECK_MODE`: `off`,
   `trial` by default, `auto`) opens one round for the newest release of the factory's own repository that has none,
-  only when `FACTORY_RELEASE_CHECK_STAGING_URL` and `FACTORY_RELEASE_CHECK_STAGING_TOKEN` name a staging panel and
-  its owner token. `release-check/facts.ts` reads and decides
+  only when `FACTORY_RELEASE_CHECK_STAGING_URL` and `FACTORY_RELEASE_CHECK_STAGING_KEY` name a staging panel and
+  a machine key of scope `release_check` on it. `release-check/facts.ts` reads and decides
   nothing, `decide.ts` is pure and `apply.ts` is the only module with side effects. A repository has one round per tag
   and one running (two unique indexes of `release_check_round`); the releases delivered meanwhile are named in
   `skipped_tags`. A round starts with every entry of `JOURNEYS` (`release-check/journeys.ts`) `planned`, its oracle copied:
@@ -546,7 +555,7 @@ reads that file, not a convention.
   still running after `ROUND_LIMIT_MS` (six hours) is ended as `incomplete` by the next pass. A pass
   (`release-check/session.ts`) is a sandbox of the `browser` image with nothing cloned and no knowledge feed, since the
   agent is an end user and its findings become public issues: the firewall signs
-  the staging host with the session `stagingCookie` got for `FACTORY_RELEASE_CHECK_STAGING_TOKEN`, and GitHub is never
+  the staging host with `FACTORY_RELEASE_CHECK_STAGING_KEY` as a bearer (`stagingHeaders`), and GitHub is never
   signed. The firewall signs by ending the host's TLS with a certificate of its own, so the pass starts only the
   browser `prepareBrowser` writes (`BROWSER`): Chromium with the staging host mapped to its address, so it asks for no
   Encrypted Client Hello key, and certificate errors ignored; `session.e2e.test.ts` proves it on a real sandbox.

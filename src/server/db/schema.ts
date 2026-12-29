@@ -16,7 +16,13 @@ import {
 } from 'drizzle-orm/pg-core'
 
 import { CODE_EVENT_KINDS, CODE_MODES, CODE_STATES, type CodeDiff } from '../../shared/code'
-import type { DoctorReport, ProvenCheck, ProviderProofs, StoredProof } from '../../shared/panel'
+import {
+  MACHINE_KEY_SCOPES,
+  type DoctorReport,
+  type ProvenCheck,
+  type ProviderProofs,
+  type StoredProof,
+} from '../../shared/panel'
 import { FINDING_STATES, JOURNEY_STATES, ROUND_STATES, SEVERITIES } from '../release-check/decide'
 import { ATTEMPT_OUTCOMES } from '../self-deploy/decide'
 import { OUTCOME_LABELS } from '../trace/outcome'
@@ -2252,4 +2258,25 @@ export const traceSent = pgTable(
     at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [primaryKey({ columns: [t.destination, t.key] })],
+)
+
+/**
+ * A machine key of the panel (#1756): a name, a scope from the closed list, an expiry of at most 90 days. Only the
+ * sha256 of the key is stored; its value is shown once, in the answer that created it. A revoked key keeps its row.
+ */
+export const machineKey = pgTable(
+  'machine_key',
+  {
+    id: serial('id').primaryKey(),
+    name: text('name').notNull(),
+    scope: text('scope', { enum: MACHINE_KEY_SCOPES }).notNull(),
+    hash: text('hash').notNull(),
+    createdBy: text('created_by').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    revokedBy: text('revoked_by'),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+  },
+  (t) => [uniqueIndex('machine_key_hash').on(t.hash)],
 )

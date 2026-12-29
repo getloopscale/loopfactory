@@ -1279,6 +1279,39 @@ export const en = {
       'Before anything is connected, watch a recorded run of a real task, from the issue to the release.',
     watchSample: 'Watch the sample run',
     openPeople: 'People',
+    openMachineKeys: 'Machine keys',
+    machineKeys: {
+      title: 'Machine keys',
+      about:
+        'Keys for the programs that call this panel: the release check, the self-deploy gate and your own automation. Each key has one scope and expires in at most 90 days. A program sends it as a bearer header. The panel shows a key once, when you create it, and keeps only a fingerprint of it.',
+      name: 'Name',
+      placeholder: 'staging release check',
+      scope: 'Scope',
+      scopes: {
+        release_check: 'Release check',
+        self_deploy_gate: 'Self-deploy gate',
+        operator: 'Operator',
+      },
+      scopeAbout: {
+        release_check: 'What a release check round needs from this panel.',
+        self_deploy_gate: 'Only the board and a task, which the self-deploy gate reads.',
+        operator: 'The whole panel API, for your own automation.',
+      },
+      expires: 'Expires in',
+      days: (n: number) => (n === 1 ? '1 day' : `${n} days`),
+      create: 'Create key',
+      created: (name: string) => `The key ${name}. Copy it now: the panel will not show it again.`,
+      copied: 'I copied it',
+      revoke: 'Revoke',
+      none: 'No key yet.',
+      loading: 'Loading…',
+      expiresAt: (when: string) => `expires ${when}`,
+      lastUsed: (when: string) => `last used ${when}`,
+      neverUsed: 'never used',
+      states: { active: 'Active', expired: 'Expired', revoked: 'Revoked' },
+      context:
+        'A name for a machine key: who will use it and where, such as the release check of the staging panel.',
+    },
     people: {
       title: 'People',
       about:
@@ -1340,14 +1373,11 @@ export const en = {
   },
   login: {
     title: 'Sign in',
-    token: 'Panel token',
-    submit: 'Sign in',
     notConfigured:
-      'Nobody can sign in yet: the panel has no token configured. Set FACTORY_PANEL_TOKEN and FACTORY_PANEL_SECRET in .env, each at least 32 characters, and restart the server.',
+      'Nobody can sign in yet: the panel offers no account. Set FACTORY_PANEL_SECRET (at least 32 characters), FACTORY_PANEL_URL, the owner accounts (FACTORY_OWNER_GITHUB_IDS or FACTORY_OWNER_GOOGLE_EMAILS) and the GitHub or Google sign-in credentials in .env, and restart the server.',
     statusFailed: 'Could not ask the server whether sign-in is configured.',
     withGithub: 'Sign in with GitHub',
     withGoogle: 'Sign in with Google',
-    orToken: 'or with the panel token',
     refused: 'This account cannot sign in to this factory.',
     emailNotVerified: 'Google has not verified the e-mail of this account, so it cannot sign in.',
     providerFailed: 'The sign-in did not finish. Try again.',

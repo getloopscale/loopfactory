@@ -18,7 +18,8 @@ type SandboxBackend = IsolatedSandbox['backend']
  * One agent pass of a release check round: a sandbox with a headless browser that can reach the staging
  * panel, GitHub and the agent's own provider, and nothing else. The agent is an end user: it gets no clone of
  * any repository and none of the owner's private notes, since what it writes becomes a public issue. The staging
- * session is attached by the firewall, so the agent is signed in and never holds the cookie. No GitHub
+ * machine key (scope `release_check`, #1756) is attached by the firewall as a bearer, so the agent is signed in and
+ * never holds the key. No GitHub
  * credential is ever on the firewall: the agent reaches github.com as an anonymous reader.
  */
 
@@ -29,13 +30,12 @@ export const BROWSER = `${WORK_DIR}/chromium`
 /** Where the agent leaves the screenshots it keeps as evidence. */
 export const SHOTS_DIR = `${WORK_DIR}/shots`
 const PASS_MS = 45 * 60_000
-const LOGIN_MS = 15_000
 
 export type StagingAccess = {
   /** The address of the staging panel, as the sandbox reaches it. */
   url: string
-  /** The owner token of the staging panel. It never enters a sandbox, a prompt or a log. */
-  token: string
+  /** A machine key of the staging panel (#1756). It never enters a sandbox, a prompt, an error or a log. */
+  key: string
 }
 
 export type SessionDeps = {
@@ -44,34 +44,14 @@ export type SessionDeps = {
   harness: () => CodingHarness
   roundId: number
   passMs?: number
-  fetch?: typeof fetch
 }
 
 /**
- * Signs in to the staging panel as its owner and returns the session cookie (`name=value`). Throws with what
- * the panel answered, never with the token.
+ * The headers every request to the staging panel carries: its machine key as a bearer, never a cookie or a query
+ * parameter. There is no sign-in: a key that is revoked or expired answers 401 on the request itself.
  */
-export async function stagingCookie(
-  access: StagingAccess,
-  fetchImpl: typeof fetch = fetch,
-  signal?: AbortSignal,
-): Promise<string> {
-  const response = await fetchImpl(new URL('/api/panel/login', access.url), {
-    method: 'POST',
-    // LoopZero refuses a write without this header (its CSRF check), as the panel's own client sends it.
-    headers: { 'content-type': 'application/json', 'x-loopzero-action': '1' },
-    body: JSON.stringify({ token: access.token }),
-    signal: signal
-      ? AbortSignal.any([signal, AbortSignal.timeout(LOGIN_MS)])
-      : AbortSignal.timeout(LOGIN_MS),
-  })
-  if (!response.ok) {
-    throw new Error(`the staging panel answered ${response.status} to the sign-in`)
-  }
-  const cookie = response.headers.getSetCookie().at(0)?.split(';').at(0)?.trim()
-  if (!cookie?.includes('='))
-    throw new Error('the staging panel signed in without a session cookie')
-  return cookie
+export function stagingHeaders(access: StagingAccess): { authorization: string } {
+  return { authorization: `Bearer ${access.key}` }
 }
 
 /**
@@ -137,11 +117,11 @@ export async function collectShots(backend: SandboxBackend): Promise<Shot[]> {
   return shots
 }
 
-/** The only destinations a pass reaches: staging signed in, GitHub and npm unsigned, and the agent's provider. */
-export function passEgress(stagingUrl: string, cookie: string, agent: EgressRule[]): EgressRule[] {
+/** The only destinations a pass reaches: staging with its key, GitHub and npm unsigned, and the agent's provider. */
+export function passEgress(access: StagingAccess, agent: EgressRule[]): EgressRule[] {
   return mergeEgress([
     [
-      { domain: new URL(stagingUrl).hostname, headers: { cookie } },
+      { domain: new URL(access.url).hostname, headers: stagingHeaders(access) },
       { domain: 'github.com' },
       { domain: 'registry.npmjs.org' },
     ],
@@ -155,12 +135,11 @@ export function agentWith(deps: SessionDeps, access: StagingAccess) {
     const timeoutMs = deps.passMs ?? PASS_MS
     let stop: (() => Promise<void>) | undefined
     try {
-      const cookie = await stagingCookie(access, deps.fetch)
       const agent = deps.harness()
       const sandbox = await createIsolatedSandbox(deps.sandbox, {
         owner: { owner: 'release-check', roundId: deps.roundId, pass: label },
         timeoutMs: timeoutMs + 5 * 60_000,
-        egress: passEgress(access.url, cookie, await agent.egress()),
+        egress: passEgress(access, await agent.egress()),
         image: 'browser',
       })
       stop = () => sandbox.stop().catch(() => {})

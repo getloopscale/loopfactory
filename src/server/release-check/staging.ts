@@ -8,7 +8,7 @@ import { z } from 'zod'
 import type { SetupReport } from '../../shared/panel'
 
 import type { PreflightFailure } from './decide'
-import { stagingCookie, type StagingAccess } from './session'
+import { stagingHeaders, type StagingAccess } from './session'
 
 /**
  * Before a round's first agent, staging is moved to the round's release and must serve the commit of its tag
@@ -132,7 +132,7 @@ export function selectRepository(
 }
 
 /**
- * Reads staging's Repositories list as its owner, bounded in time. A list the panel says it could not build (no App,
+ * Reads staging's Repositories list with the round's machine key, bounded in time. A list the panel says it could not build (no App,
  * or GitHub not answering) is an error with that reason, never an empty list.
  */
 export async function readRepositories(
@@ -140,15 +140,9 @@ export async function readRepositories(
   fetcher: typeof fetch = fetch,
   limitMs = SETUP_READ_MS,
 ): Promise<RepositoriesRead> {
-  let cookie: string
-  try {
-    cookie = await stagingCookie(access, fetcher)
-  } catch (error) {
-    return { error: error instanceof Error ? error.message : String(error) }
-  }
   try {
     const response = await fetcher(new URL('/api/panel/repositories', access.url), {
-      headers: { cookie },
+      headers: stagingHeaders(access),
       signal: AbortSignal.timeout(limitMs),
     })
     if (!response.ok) return { error: `/api/panel/repositories answered ${response.status}` }
@@ -195,27 +189,21 @@ export function setupReason(read: SetupRead): string | undefined {
   return `staging is not set up for a journey: ${missing.join(' ')}`
 }
 
-/** One sign-in and one read of `/api/panel/setup`; Setup probes GitHub and the sandbox, so it gets longer. */
+/** One read of `/api/panel/setup` with the key; Setup probes GitHub and the sandbox, so it gets longer. */
 export const SETUP_READ_MS = 30_000
 
 /**
- * Reads staging's Setup report as its owner, bounded in time. An error names what the panel answered, never
- * the token or the cookie.
+ * Reads staging's Setup report with the round's machine key, bounded in time. An error names what the panel
+ * answered, never the key.
  */
 export async function readSetup(
   access: StagingAccess,
   fetcher: typeof fetch = fetch,
   limitMs = SETUP_READ_MS,
 ): Promise<SetupRead> {
-  let cookie: string
-  try {
-    cookie = await stagingCookie(access, fetcher)
-  } catch (error) {
-    return { error: error instanceof Error ? error.message : String(error) }
-  }
   try {
     const response = await fetcher(new URL('/api/panel/setup', access.url), {
-      headers: { cookie },
+      headers: stagingHeaders(access),
       signal: AbortSignal.timeout(limitMs),
     })
     if (!response.ok) return { error: `/api/panel/setup answered ${response.status}` }
@@ -342,6 +330,9 @@ export async function deployStaging(
   delete inherited.FACTORY_SERVER_ONLY
   delete inherited.FACTORY_WORKER_ONLY
   delete inherited.FACTORY_JOBS
+  // The machine keys reach staging only as a bearer, never through a command's environment (#1756).
+  delete inherited.FACTORY_RELEASE_CHECK_STAGING_KEY
+  delete inherited.FACTORY_SELF_DEPLOY_STAGING_KEY
   const stagingEnv = { ...inherited, ...own }
   const step = async (args: [string, ...string[]], failure: string) => {
     try {
