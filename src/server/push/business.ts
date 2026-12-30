@@ -62,7 +62,7 @@ export async function requestItems(db: Database): Promise<RequestItem[]> {
       { stage: row.stage, column: row.stage === 'waiting' ? 'waiting' : 'released' },
       { shipped: release.shipped, answered: row.answer !== null },
     )
-    if (column === 'needs_answer' || column === 'live') {
+    if (column === 'needs_answer' || column === 'to_accept') {
       items.push({
         taskId: row.taskId,
         personId: row.personId,

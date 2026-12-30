@@ -304,16 +304,16 @@ describe('the business board', () => {
   })
 
   it('puts the columns side by side, each scrolling by itself, in a board that keeps the height of the window (#1237)', async () => {
-    serve({ cards: [card({ title: 'Building' }), card({ issueNumber: 8, column: 'live' })] })
+    serve({ cards: [card({ title: 'Building' }), card({ issueNumber: 8, column: 'to_accept' })] })
     render(<Page />)
     expect(await screen.findByText('Building')).toBeDefined()
     const row = screen.getByTestId('request-columns')
     const regions = Object.values(en.requests.columns).map((name) =>
       screen.getByRole('region', { name }),
     )
-    expect(regions).toHaveLength(7)
+    expect(regions).toHaveLength(8)
     for (const region of regions) expect(region.parentElement).toBe(row)
-    expect(row.style.gridTemplateColumns).toContain('repeat(7,')
+    expect(row.style.gridTemplateColumns).toContain('repeat(8,')
     expect(row.parentElement!.className).toContain('overflow-x-auto')
     for (const region of regions)
       expect(region.querySelector('[data-column-scroll]')!.className).toContain('overflow-y-auto')
@@ -325,12 +325,16 @@ describe('the business board', () => {
     expect(page.className).not.toMatch(/\bmin-h-(?!0\b)|100vh/)
   })
 
-  it('shows the older live requests when asked, and only the recent ones again', async () => {
-    const recentCard = card({ title: 'Shipped yesterday', column: 'live', versions: ['v2.0.0'] })
+  it('shows the older accepted requests when asked, and only the recent ones again', async () => {
+    const recentCard = card({
+      title: 'Shipped yesterday',
+      column: 'accepted',
+      versions: ['v2.0.0'],
+    })
     const olderCard = card({
       title: 'Shipped last month',
       issueNumber: 3,
-      column: 'live',
+      column: 'accepted',
       versions: ['v1.0.0'],
     })
     const calls = serve(
@@ -406,9 +410,9 @@ describe('the business board', () => {
   })
 
   it('offers no older live requests when there are none', async () => {
-    serve({ cards: [card({ column: 'live', versions: ['v1.0.0'] })], olderLive: 0 })
+    serve({ cards: [card({ column: 'to_accept', versions: ['v1.0.0'] })], olderLive: 0 })
     render(<Page />)
-    expect(await screen.findByText(en.requests.version('v1.0.0'))).toBeDefined()
+    expect(await screen.findByText(en.requests.publishedIn('v1.0.0'))).toBeDefined()
     expect(screen.queryByRole('button', { name: en.requests.olderLive(0) })).toBeNull()
   })
 
@@ -418,7 +422,7 @@ describe('the business board', () => {
         role: 'pm',
         cards: [
           card({
-            column: 'live',
+            column: 'to_accept',
             versions: ['v1.2.0'],
             releaseCheck: { roundId: 4, tag: 'v1.2.0', passedAt: new Date().toISOString() },
           }),
@@ -437,7 +441,7 @@ describe('the business board', () => {
       },
     )
     render(<Page />)
-    expect(await screen.findByText(en.requests.version('v1.2.0'))).toBeDefined()
+    expect(await screen.findByText(en.requests.publishedIn('v1.2.0'))).toBeDefined()
     fireEvent.click(screen.getByRole('button', { name: en.requests.openJourneys }))
     expect(await screen.findByText('Sign in')).toBeDefined()
     expect(calls.some((c) => c.url === '/api/requests/rounds/4')).toBe(true)
@@ -448,14 +452,14 @@ describe('the business board', () => {
     serve({
       cards: [
         card({
-          column: 'live',
+          column: 'to_accept',
           versions: ['v1'],
           releaseCheck: { roundId: 4, tag: 'v1', passedAt: new Date().toISOString() },
         }),
       ],
     })
     render(<Page />)
-    await screen.findByText(en.requests.version('v1'))
+    await screen.findByText(en.requests.publishedIn('v1'))
     expect(screen.queryByRole('button', { name: en.requests.openJourneys })).toBeNull()
     expect(screen.queryByLabelText(en.requests.priority)).toBeNull()
     cleanup()
@@ -492,7 +496,7 @@ describe('the business board', () => {
           taskId: 2,
           issueNumber: 8,
           title: 'From Bob',
-          column: 'live',
+          column: 'to_accept',
           mine: false,
           versions: ['v2.0.0'],
           releaseCheck: { roundId: 4, tag: 'v2.0.0', passedAt: new Date().toISOString() },
@@ -511,7 +515,7 @@ describe('the business board', () => {
     expect(await screen.findByText('From Alice')).toBeDefined()
     expect(screen.getByText('From Bob')).toBeDefined()
     expect(screen.getByText('Which report?')).toBeDefined()
-    expect(screen.getByText(en.requests.version('v2.0.0'))).toBeDefined()
+    expect(screen.getByText(en.requests.publishedIn('v2.0.0'))).toBeDefined()
     expect(screen.getByRole('region', { name: en.requests.columns.needs_answer })).toBeDefined()
     expect(screen.queryByRole('button', { name: en.requests.newRequest })).toBeNull()
     expect(screen.queryByLabelText(en.requests.answerLabel)).toBeNull()
@@ -820,7 +824,7 @@ describe('the business board', () => {
 
 describe('Live review controls', () => {
   it('sends an assisted change request from a supported card', async () => {
-    const calls = serve({ cards: [card({ column: 'live', canAskForChanges: true })] })
+    const calls = serve({ cards: [card({ column: 'to_accept', canAskForChanges: true })] })
     render(<Page />)
     fireEvent.click(await screen.findByText(en.requests.askChanges))
     fireEvent.change(screen.getByLabelText(en.requests.changeNote), {
@@ -848,7 +852,11 @@ describe('Live review controls', () => {
       serve(
         {
           cards: [
-            card({ column: 'live', canAskForChanges: true, review: shown ? review : undefined }),
+            card({
+              column: 'to_accept',
+              canAskForChanges: true,
+              review: shown ? review : undefined,
+            }),
           ],
         },
         { 'POST /api/requests/1/review': { ...review, reused: true } },
@@ -865,7 +873,7 @@ describe('Live review controls', () => {
   it('allows acceptance without composing changes for unsupported sources', async () => {
     const calls = serve({
       role: 'pm',
-      cards: [card({ column: 'live', mine: false, canAskForChanges: false })],
+      cards: [card({ column: 'to_accept', mine: false, canAskForChanges: false })],
     })
     render(<Page />)
     fireEvent.click(await screen.findByText(en.requests.acceptLive))
@@ -883,13 +891,13 @@ describe('Live review controls', () => {
       role: 'viewer',
       cards: [
         card({
-          column: 'live',
+          column: 'accepted',
           review: { kind: 'accepted', actor: 'Alice', at: new Date().toISOString() },
         }),
         card({
           taskId: 2,
           issueNumber: 8,
-          column: 'live',
+          column: 'to_accept',
           canAskForChanges: true,
           review: { kind: 'changes', number: 9, url: 'https://github.com/paulo/app/issues/9' },
         }),
@@ -935,7 +943,7 @@ it.each([0, 1])('shows confirmed filing progress with private steps and %i live'
           live,
           canOpen: false,
           steps: [
-            { title: 'Export', issueNumber: 100, column: live ? 'live' : 'queued' },
+            { title: 'Export', issueNumber: 100, column: live ? 'to_accept' : 'queued' },
             { title: 'Import', issueNumber: 101, column: 'queued' },
           ],
         },
@@ -983,7 +991,7 @@ it('offers a single acceptance for a fully live plan', async () => {
       card({
         issueNumber: null,
         url: '',
-        column: 'live',
+        column: 'to_accept',
         plan: {
           id: 3,
           confirmed: true,
@@ -993,8 +1001,8 @@ it('offers a single acceptance for a fully live plan', async () => {
           live: 2,
           canOpen: true,
           steps: [
-            { title: 'Export', issueNumber: 101, column: 'live' },
-            { title: 'Print', issueNumber: 102, column: 'live' },
+            { title: 'Export', issueNumber: 101, column: 'to_accept' },
+            { title: 'Print', issueNumber: 102, column: 'to_accept' },
           ],
         },
       }),
@@ -1108,5 +1116,139 @@ describe('the active question on one plan card', () => {
         body: { questionId: 4, text: '' },
       }),
     )
+  })
+})
+
+describe('delivered requests (#1858)', () => {
+  const DAY = 24 * HOUR
+
+  it('moves an accepted card from to accept to accepted, with who and when and no Accept left', async () => {
+    const shipped = card({ column: 'to_accept', versions: ['v1.2.0'], canAskForChanges: true })
+    const at = new Date(Date.now() - HOUR).toISOString()
+    let board: Partial<BusinessBoardView> = { cards: [shipped] }
+    const calls: Call[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const method = init?.method ?? 'GET'
+        calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : undefined })
+        if (method === 'POST') {
+          const review = { kind: 'accepted', actor: 'Alice', at } as const
+          board = { cards: [{ ...shipped, column: 'accepted', review, canAskForChanges: false }] }
+          return Response.json(review)
+        }
+        return Response.json({ role: 'requester', repositories: [], olderLive: 0, ...board })
+      }),
+    )
+    render(<Page />)
+    const toAccept = await screen.findByRole('region', { name: en.requests.columns.to_accept })
+    await within(toAccept).findByText(shipped.title)
+    fireEvent.click(within(toAccept).getByRole('button', { name: en.requests.acceptLive }))
+    const accepted = screen.getByRole('region', { name: en.requests.columns.accepted })
+    expect(await within(accepted).findByText(shipped.title)).toBeDefined()
+    expect(
+      within(accepted).getByText(en.requests.acceptedLive('Alice', new Date(at).toLocaleString())),
+    ).toBeDefined()
+    expect(within(toAccept).queryByText(shipped.title)).toBeNull()
+    expect(screen.queryByRole('button', { name: en.requests.acceptLive })).toBeNull()
+    expect(calls).toContainEqual({
+      method: 'POST',
+      url: '/api/requests/1/review',
+      body: { kind: 'accept' },
+    })
+  })
+
+  it('keeps every card waiting for acceptance, counts them, and marks the ones not reviewed after seven days', async () => {
+    serve({
+      cards: [
+        card({
+          title: 'Shipped three weeks ago',
+          column: 'to_accept',
+          versions: ['v1.0.0'],
+          since: new Date(Date.now() - 20 * DAY).toISOString(),
+          notReviewedDays: 20,
+        }),
+        card({
+          taskId: 2,
+          issueNumber: 8,
+          title: 'Accepted yesterday',
+          column: 'accepted',
+          versions: ['v1.1.0'],
+          review: { kind: 'accepted', actor: 'Alice', at: new Date().toISOString() },
+        }),
+      ],
+      olderLive: 2,
+    })
+    render(<Page />)
+    const toAccept = await screen.findByRole('region', { name: en.requests.columns.to_accept })
+    expect(await within(toAccept).findByText('Shipped three weeks ago')).toBeDefined()
+    expect(within(toAccept).getByText(en.requests.notReviewed(20))).toBeDefined()
+    expect(within(toAccept).getByText('1')).toBeDefined()
+    expect(within(toAccept).queryByRole('button', { name: en.requests.olderLive(2) })).toBeNull()
+    const accepted = screen.getByRole('region', { name: en.requests.columns.accepted })
+    expect(within(accepted).getByRole('button', { name: en.requests.olderLive(2) })).toBeDefined()
+    expect(within(accepted).queryByText(en.requests.notReviewed(20))).toBeNull()
+  })
+
+  it.each([
+    ['en', en],
+    ['pt-BR', ptBR],
+  ] as const)(
+    'says production only on a card of the factory’s own repository (%s)',
+    async (language, copy) => {
+      serve({
+        cards: [
+          card({
+            repository: 'getloopscale/loopfactory',
+            title: 'Factory change',
+            column: 'to_accept',
+            versions: ['v0.47.6'],
+            inProduction: true,
+          }),
+          card({
+            taskId: 2,
+            issueNumber: 8,
+            title: 'Product change',
+            column: 'accepted',
+            versions: ['v1.2.0'],
+            inProduction: false,
+          }),
+        ],
+      })
+      render(<Page />, language)
+      expect(await screen.findByText(copy.requests.inProductionSince('v0.47.6'))).toBeDefined()
+      expect(screen.getByText(copy.requests.publishedIn('v1.2.0'))).toBeDefined()
+      expect(screen.queryByText(copy.requests.publishedIn('v0.47.6'))).toBeNull()
+      expect(screen.queryByText(copy.requests.inProductionSince('v1.2.0'))).toBeNull()
+    },
+  )
+
+  it('shows the request sent back for changes inside its follow-up, queued', async () => {
+    serve({
+      cards: [
+        card({
+          taskId: null,
+          issueNumber: 9,
+          title: 'Changes to #7 (v1.2.0)',
+          column: 'queued',
+          followUpOf: {
+            issueNumber: 7,
+            title: 'The export button does nothing',
+            url: 'https://github.com/paulo/app/issues/7',
+            versions: ['v1.2.0'],
+            inProduction: false,
+          },
+        }),
+      ],
+    })
+    render(<Page />)
+    const queued = await screen.findByRole('region', { name: en.requests.columns.queued })
+    const link = await within(queued).findByText(en.requests.followUpOf('#7', 'v1.2.0'))
+    expect(link.getAttribute('href')).toBe('https://github.com/paulo/app/issues/7')
+    expect(
+      within(screen.getByRole('region', { name: en.requests.columns.to_accept })).queryByText(
+        'The export button does nothing',
+      ),
+    ).toBeNull()
   })
 })
