@@ -8,7 +8,6 @@ import {
   improvementProposal,
   scorerBackfill,
   scorerCalibration,
-  scorerCalibrationResult,
   scorerVerdict,
   task,
 } from '../db/schema'
@@ -22,7 +21,7 @@ import {
   type LoopTraceJudges,
 } from '../trace/evaluators'
 import { loadPass } from '../trace/record'
-import { recordVerdict, type EnqueueVerdict } from '../trace/verdict-store'
+import { recordVerdict, type EnqueueCalibration, type EnqueueVerdict } from '../trace/verdict-store'
 
 import { parseVerdict, type DecidedAnswer } from './answer'
 import {
@@ -35,6 +34,7 @@ import {
   latestCalibrations,
   pendingCalibrations,
   queueStale,
+  recordCalibrationResult,
   type CurrentJudge,
 } from './calibration-store'
 import {
@@ -130,6 +130,8 @@ export type ScoringDeps = {
   /** Where the trace base is read from, for the verdict spans; `process.env` when not given. */
   traceEnv?: TraceEnv
   enqueueVerdict?: EnqueueVerdict
+  /** Queues the span of a calibration run's judgement (#1838); `queueCalibration` when not given. */
+  enqueueCalibration?: EnqueueCalibration
 }
 
 export type ScoringResult = {
@@ -474,11 +476,18 @@ async function judgeCalibrations(
         continue
       }
       const answer = asked?.answer
-      await deps.db
-        .update(scorerCalibrationResult)
-        .set({
+      await recordCalibrationResult(
+        deps.db,
+        {
+          id: entry.id,
+          runId: entry.runId,
+          scorer: run.scorer.key,
+          judge: { judgeModel: run.judgeModel, fingerprint: run.fingerprint },
+        },
+        {
           outcome: answer ? 'judged' : 'error',
           judgeLabel: answer?.label.value ?? null,
+          passProbability: asked?.passProbability ?? null,
           reason: answer
             ? answer.reason
             : asked
@@ -486,10 +495,10 @@ async function judgeCalibrations(
               : 'the pass kept no steps to read',
           costUsd: asked?.cost ?? null,
           judgedAt: now,
-        })
-        .where(
-          and(eq(scorerCalibrationResult.id, entry.id), isNull(scorerCalibrationResult.outcome)),
-        )
+        },
+        deps.traceEnv,
+        deps.enqueueCalibration,
+      )
       spent.recorded++
       result.calibrated++
       left--
