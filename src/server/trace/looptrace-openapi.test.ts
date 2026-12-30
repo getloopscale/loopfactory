@@ -1,15 +1,16 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { engineRoutePath, TRACE_ROUTES, type TraceRoute } from './contract'
+import { engineRoutePath, RECORDED_LOOPTRACE, TRACE_ROUTES, type TraceRoute } from './contract'
 import { calibrationAsk } from '../scoring/looptrace-calibration'
 import { scorerOf } from '../scoring/scorers'
 import {
   calibrationAnswerSchema,
   evaluationAnswerSchema,
   evaluatorAnswerSchema,
+  evaluatorsListSchema,
   runResultSchema,
 } from './evaluators'
 import { listItemSchema } from './search'
@@ -128,6 +129,21 @@ describe("the routes the factory calls are in LoopTrace's OpenAPI document", () 
     )
   })
 
+  it('the evaluator list and an evaluator update are read with exactly the fields the contract declares (#1885)', () => {
+    expect(Object.keys(evaluatorsListSchema.shape.evaluators.element.shape).sort()).toEqual(
+      [...TRACE_ROUTES.evaluators.reads.fields].sort(),
+    )
+    expect(Object.keys(evaluatorAnswerSchema.shape).sort()).toEqual(
+      [...TRACE_ROUTES.evaluatorUpdate.reads.fields].sort(),
+    )
+    const update = document.paths[engineRoutePath(TRACE_ROUTES.evaluatorUpdate.path)]!.put as {
+      responses: { '200': { content: { 'application/json': { schema: Schema } } } }
+    }
+    expect(update.responses['200'].content['application/json'].schema.$ref).toBe(
+      '#/components/schemas/EvaluatorRecord',
+    )
+  })
+
   it('a run is read with exactly the fields the contract declares (#1754)', () => {
     expect(Object.keys(runResultSchema.shape).sort()).toEqual(
       [...TRACE_ROUTES.evaluatorRun.reads.fields].sort(),
@@ -145,4 +161,9 @@ describe("the routes the factory calls are in LoopTrace's OpenAPI document", () 
     ).parameters.map((p) => p.name)
     expect(params).toEqual(expect.arrayContaining(['from', 'to', 'label', 'cursor', 'limit']))
   })
+})
+
+it('names the recorded copy by the git sha the doctor compares LoopTrace with (#1894)', () => {
+  const recorded = `../../test/recorded/looptrace-${RECORDED_LOOPTRACE.gitSha}-openapi.json`
+  expect(existsSync(join(__dirname, recorded))).toBe(true)
 })
