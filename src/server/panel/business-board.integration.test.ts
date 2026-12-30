@@ -1994,7 +1994,10 @@ describe('plans inside Requests', () => {
   it('preserves the requester and request kind on a plan follow-up', async () => {
     const { deps, first } = await shippedPlan()
     await reviewLive(deps, PM, first, change)
-    expect(await cardsOf(ALICE)).toHaveLength(2)
+    // The plan sent back for changes is shown inside its follow-up, not on its own (#1858).
+    expect(await cardsOf(ALICE)).toMatchObject([
+      { issueNumber: 103, column: 'queued', followUpOf: { issueNumber: null, versions: ['v1'] } },
+    ])
     expect(
       (await getDb().select().from(businessRequest).where(eq(businessRequest.issueNumber, 103)))[0],
     ).toMatchObject({ personId: 1, kind: 'bug' })
