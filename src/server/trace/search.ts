@@ -13,7 +13,7 @@ import {
   TRACE_ROUTES,
   type TraceEnv,
 } from './contract'
-import { traceIdOf } from './spans'
+import { passSpanName, traceIdOf } from './spans'
 
 export const PAGE_SIZE = 20
 
@@ -91,6 +91,18 @@ const taskOf = (session: string | null | undefined): number | undefined => {
   return match ? Number(match[1]) : undefined
 }
 
+/**
+ * LoopTrace's `span_query` for the repository and role filters: `attr:factory.repository=<repo>` matches the
+ * attribute every pass span carries, `name:"<role> pass"` the pass span's name. Empty with neither filter.
+ */
+export const spanQuery = (query: Pick<HistoryQuery, 'repository' | 'role'>): string =>
+  [
+    query.repository ? `attr:factory.repository=${query.repository}` : '',
+    query.role ? `name:"${passSpanName(query.role)}"` : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+
 async function readPage(
   base: string,
   query: HistoryQuery,
@@ -104,6 +116,8 @@ async function readPage(
     limit: String(PAGE_SIZE),
     offset: String(offset),
   })
+  const filter = spanQuery(query)
+  if (filter) params.set('span_query', filter)
   if (query.from) params.set('from', query.from)
   if (query.to) params.set('to', query.to)
   let response: Response
@@ -137,8 +151,9 @@ const isoOfNanos = (nanos: string): string =>
 
 /**
  * Searches Looptrace for the passes whose content matches, in its order, as the tasks they belong to. A trace
- * whose session names no known task is dropped. One page is one Looptrace page; the repository and role filters
- * apply after it answers, so a page can be short while `hasMore` says Looptrace has more.
+ * whose session names no known task is dropped. One page is one Looptrace page. The repository and role filters
+ * go to Looptrace as `span_query`, so it pages over matching traces only; they apply again after it answers, so a
+ * Looptrace that ignores them gives a short page rather than passes of another repository or role.
  */
 export async function searchHistory(
   query: HistoryQuery,
