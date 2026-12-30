@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { TaskDetail, TranscriptEvent } from '../../shared/panel'
 import { CopyProvider, LANGUAGE_KEY } from '../lib/copy'
 import { en } from '../lib/copy/en'
+import { ptBR } from '../lib/copy/pt-BR'
 
 import { Conversation } from './Conversation'
 
@@ -106,6 +107,30 @@ describe('the mode the box offers', () => {
     expect(modes()).toEqual(['ask'])
     expect(screen.getByText('not here')).toBeTruthy()
   })
+  it('says the refusal by its code, from the copy, over the English reason', () => {
+    const refused = { ...detail, guide: { available: false, reason: 'not here', why: 'merged' } }
+    render(<Conversation detail={refused as TaskDetail} onDone={() => {}} />)
+    expect(screen.getByText(en.conversation.guideRefused.merged)).toBeTruthy()
+    expect(screen.queryByText('not here')).toBeNull()
+  })
+  it.each(['not_guidable', 'merged'] as const)(
+    'says the %s refusal in Portuguese, with no English in the box',
+    (why) => {
+      window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
+      try {
+        const reason = 'a message can guide the agent only of a task that is done'
+        const refused = { ...detail, guide: { available: false, reason, why } }
+        render(<Conversation detail={refused as TaskDetail} onDone={() => {}} />)
+        const help = screen.getByText(ptBR.conversation.guideRefused[why]).parentElement!
+        expect(help.textContent).toBe(
+          `${ptBR.conversation.askHelp} ${ptBR.conversation.guideRefused[why]}`,
+        )
+        expect(screen.queryByText(reason)).toBeNull()
+      } finally {
+        window.localStorage.setItem(LANGUAGE_KEY, 'en')
+      }
+    },
+  )
 })
 
 describe('the scroll of the conversation', () => {

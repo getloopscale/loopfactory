@@ -1013,6 +1013,19 @@ export const ptBR: Copy = {
     askHelp: 'O agente só lê e responde. Nada do que ele fizer é mantido.',
     guideHelp:
       'O agente trabalha no que você escrever, e as verificações e a revisão rodam no resultado.',
+    guideRefused: {
+      not_guidable:
+        'Só dá para orientar o agente de uma tarefa concluída ou entregue a uma pessoa: pergunte, ou responda à pergunta dele.',
+      ended:
+        'Esta tarefa terminou, então não sobrou trabalho dela para orientar: pergunte sobre ela, ou abra um novo trabalho.',
+      merged:
+        'Este trabalho já foi integrado, então orientar o agente mudaria o que foi entregue: pergunte, ou abra um novo trabalho.',
+      no_branch:
+        'A tarefa não tem branch no GitHub para continuar: pergunte, ou tente a tarefa de novo.',
+      running: 'O agente desta tarefa está trabalhando: espere ele parar, depois escreva para ele.',
+      merging:
+        'O revisor aprovou este trabalho e a fábrica está fazendo o merge agora: espere até ele ser entregue.',
+    },
     label: 'Sua mensagem para o agente',
     placeholder: 'O que você quer saber, ou mudar?',
     send: 'Enviar',
