@@ -1,6 +1,7 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 
+import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -16,6 +17,7 @@ import {
   releaseCheckRound,
   stageEvent,
   task,
+  traceOutcome,
   watch,
 } from '../db/schema'
 import { settleOutcome, settleOutcomes } from './outcome-store'
@@ -100,7 +102,12 @@ async function aPass(taskId: number, role: 'builder' | 'reviewer', at: Date) {
   return row!.id
 }
 
-const stage = (taskId: number, s: 'intake' | 'released' | 'handoff', at: Date, detail?: unknown) =>
+const stage = (
+  taskId: number,
+  s: 'intake' | 'released' | 'handoff' | 'cancelled',
+  at: Date,
+  detail?: unknown,
+) =>
   getDb()
     .insert(stageEvent)
     .values({ taskId, stage: s, detail: detail ?? null, at })
@@ -305,6 +312,52 @@ describe('task outcome to Looptrace', () => {
 
     expect(await settleOutcomes(getDb(), minute(10))).toEqual({ outcomes: 0, queued: 0 })
     expect(queued).toEqual([])
+  })
+
+  it("a cancelled task's passes with no other outcome get one cancelled outcome, and a pass already sent back does not", async () => {
+    const t = await aTask()
+    const sentBack = await aPass(t.id, 'builder', minute(1))
+    await stage(t.id, 'intake', minute(2), { decision: 'request_changes', note: 'wrong file' })
+    const builder = await aPass(t.id, 'builder', minute(3))
+    await stage(t.id, 'cancelled', minute(4), { reason: 'the issue was closed', by: 'owner' })
+    await getDb().update(task).set({ stage: 'cancelled' }).where(eq(task.id, t.id))
+
+    expect(await settleOutcomes(getDb(), minute(10))).toEqual({ outcomes: 2, queued: 2 })
+    expect(queued.map((q) => q.input)).toEqual([
+      { runId: sentBack, outcome: 'sent_back' },
+      { runId: builder, outcome: 'cancelled' },
+    ])
+    expect(await settleOutcomes(getDb(), minute(11))).toEqual({ outcomes: 2, queued: 0 })
+
+    await runQueued()
+    const span = sentSpans().find((s) => s.traceId === traceIdOf(builder))!
+    expect(attr(span, 'eval.outcome.label')).toBe('cancelled')
+    expect(attr(span, 'eval.outcome.explanation')).toBe('cancelled: the issue was closed')
+    expect(span.attributes.map((a) => a.key)).not.toContain('eval.outcome.score')
+  })
+
+  it('a task that started over claims nothing cancelled, and its release scores its passes as before', async () => {
+    const t = await aTask()
+    const builder = await aPass(t.id, 'builder', minute(1))
+    await stage(t.id, 'cancelled', minute(2), { reason: 'closed' })
+    await stage(t.id, 'intake', minute(3), { reason: 'the factory label was added again' })
+    // The stage the task is in now: a cancelled outcome settled anyway claims nothing.
+    await getDb().update(task).set({ stage: 'intake' }).where(eq(task.id, t.id))
+    expect(
+      await settleOutcome({
+        taskId: t.id,
+        label: 'cancelled',
+        score: null,
+        reason: 'cancelled: closed',
+        at: minute(2),
+      }),
+    ).toEqual([])
+    await stage(t.id, 'released', minute(5))
+
+    await settleOutcomes(getDb(), minute(10))
+    expect(queued.map((q) => q.input)).toEqual([{ runId: builder, outcome: 'released' }])
+    const rows = await getDb().select().from(traceOutcome)
+    expect(rows.map((r) => [r.outcome, r.score])).toEqual([['released', 1]])
   })
 })
 

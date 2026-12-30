@@ -239,6 +239,55 @@ describe('ensureWatchMonitors', () => {
     expect(stub.monitors[0].request.rateThreshold).toBe(20 / 30)
   })
 
+  it('computes the same threshold with and without cancelled outcomes in the days before the integration', async () => {
+    const baseline = async (cancelled: number) => {
+      await getDb().delete(configurationWatchMonitor)
+      await getDb().delete(traceOutcome)
+      await getDb().delete(configurationWatch)
+      await getDb().delete(agentRun)
+      await watch()
+      await passes(60 + cancelled, new Date('2026-12-05T10:00:00Z'))
+      const ids = (await getDb().select({ id: agentRun.id }).from(agentRun))
+        .map((r) => r.id)
+        .sort((a, b) => a - b)
+      await getDb()
+        .insert(traceOutcome)
+        .values(
+          ids.map((runId, i) => ({
+            runId,
+            outcome:
+              i >= 60
+                ? ('cancelled' as const)
+                : i % 2 === 0
+                  ? ('sent_back' as const)
+                  : ('released' as const),
+            // A cancelled row keeps the placeholder 0 its NOT NULL column holds.
+            score: i >= 60 || i % 2 === 0 ? 0 : 1,
+            reason: 'r',
+            at: new Date('2026-12-06T10:00:00Z'),
+          })),
+        )
+      await ensure()
+      const [row] = await getDb().select().from(configurationWatchMonitor)
+      return {
+        windowSize: row.windowSize,
+        breachCount: row.breachCount,
+        baselineRate: row.baselineRate,
+        baselineOutcomes: row.baselineOutcomes,
+      }
+    }
+
+    const without = await baseline(0)
+    const withCancelled = await baseline(20)
+    expect(without).toEqual({
+      windowSize: 30,
+      breachCount: 20,
+      baselineRate: 0.5,
+      baselineOutcomes: 60,
+    })
+    expect(withCancelled).toEqual(without)
+  })
+
   it('creates no monitor for a watch that ended', async () => {
     const id = await watch()
     await getDb()

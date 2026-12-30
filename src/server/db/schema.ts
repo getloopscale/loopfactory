@@ -2281,6 +2281,10 @@ export const traceOutcome = pgTable(
       .notNull()
       .references(() => agentRun.id, { onDelete: 'cascade' }),
     outcome: text('outcome', { enum: OUTCOME_LABELS }).notNull(),
+    /**
+     * For an unscored outcome (`cancelled`, `isScored` in `trace/outcome.ts`) a placeholder 0 that no reader uses:
+     * filter by `outcome` before reading it as good or bad work (#1847).
+     */
     score: integer('score').notNull(),
     reason: text('reason').notNull(),
     /** When the outcome settled: the time of the span. */
