@@ -12,6 +12,7 @@ import {
   withWaivers,
   type ChangePlan,
 } from './change-plan'
+import { SUMMARY_RULE } from './harness'
 
 const plan: ChangePlan = {
   acceptance: [{ id: 'A1', statement: 'a negative max is refused', evidence: 'truncate.test.ts' }],
@@ -224,6 +225,17 @@ describe('the plan another agent wrote', () => {
     expect(prompt).toContain('# The plan')
     expect(prompt).toContain('codex read the code and wrote this plan')
     expect(prompt).toContain('`src/a.ts`')
+  })
+
+  it('has the builder account in its summary for each thing the issue asks (#1850)', () => {
+    const given = givenPlanPrompt(input, plan, 'codex')
+    expect(given).toContain(`- ${SUMMARY_RULE}\n`)
+    expect(given).not.toContain('- Finish with a short summary of what you changed.\n')
+    for (const askQuestions of [false, true]) {
+      expect(implementPlanPrompt({ discarded: false, askQuestions }).split('\n\n').at(-1)).toBe(
+        SUMMARY_RULE,
+      )
+    }
   })
 
   it('asks the builder to hold to the plan and to say why it leaves it', () => {

@@ -14,6 +14,7 @@ import {
   installFailureRule,
   providerRefusal,
   SUMMARY_MAX,
+  SUMMARY_RULE,
 } from './harness'
 import {
   anthropicEgress,
@@ -560,6 +561,15 @@ describe('buildPrompt', () => {
     const withBase = buildPrompt({ ...input, knowledgeDir: '/tmp/knowledge' })
     expect(withBase).not.toContain('KNOWLEDGE_GAP')
     expect(withBase).toContain('LEARNED:')
+  })
+
+  it('has the builder account in its summary for each thing the issue asks (#1850)', () => {
+    const input = { repo: 'o/r', issueNumber: 7, title: 'T', body: 'B', branch: 'factory/7' }
+    for (const prompt of [buildPrompt(input), buildPrompt({ ...input, knowledgeDir: '/tmp/k' })]) {
+      expect(prompt).toContain(`- ${SUMMARY_RULE}\n`)
+      expect(SUMMARY_RULE).toContain('For each thing the issue asks')
+      expect(prompt).not.toContain('- Finish with a short summary of what you changed.\n')
+    }
   })
 
   it('names the branch and the issue, and forbids the agent from pushing', () => {
