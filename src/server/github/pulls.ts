@@ -475,7 +475,20 @@ export type GithubApi = {
     issueNumber: number,
     since: Date,
   ): Promise<IssueComment[]>
+  /**
+   * The comments on every issue of a repository updated since a time, oldest first, each with its issue's number:
+   * one call per page for all of a repository's open questions (#1926). `complete` is false when the list ran past
+   * the pages it may read, so the newest comments may be missing.
+   */
+  listRepositoryIssueComments(
+    repo: string,
+    token: string,
+    since: Date,
+  ): Promise<{ comments: RepositoryIssueComment[]; complete: boolean }>
 }
+
+/** A comment of a repository-wide listing: the issue it was written on is part of it. */
+export type RepositoryIssueComment = IssueComment & { issueNumber: number }
 
 /**
  * How a pull request is merged. A squash names its own commit: left to GitHub, its message lists every
@@ -1633,27 +1646,53 @@ export function createGithubApi(
           createdAt: c.createdAt,
         }))
       }
-      const comments = await listPages<{
-        id: number
-        body?: string
-        user?: { login: string; type: string; id?: number } | null
-        author_association: string
-        created_at: string
-      }>(
+      const comments = await listPages<RawComment>(
         repo,
         token,
         `/issues/${issueNumber}/comments?since=${encodeURIComponent(since.toISOString())}`,
         `listing comments on ${repo}#${issueNumber}`,
       )
-      return comments.map((c) => ({
-        id: String(c.id),
-        body: c.body ?? '',
-        author: c.user?.login ?? '',
-        authorType: c.user?.type ?? '',
-        ...(typeof c.user?.id === 'number' ? { authorId: c.user.id } : {}),
-        association: c.author_association,
-        createdAt: new Date(c.created_at),
-      }))
+      return comments.map(commentOf)
     },
+
+    async listRepositoryIssueComments(repo, token, since) {
+      const path = `/issues/comments?since=${encodeURIComponent(since.toISOString())}&sort=created&direction=asc`
+      const what = `listing issue comments on ${repo}`
+      const comments: RepositoryIssueComment[] = []
+      const seen = new Set<string>()
+      for (let page = 1; page <= MAX_LIST_PAGES; page++) {
+        const response = await ensure(await call(repo, token, paged(path, page)), what, [200])
+        const got = (await response.json()) as (RawComment & { issue_url?: string })[]
+        for (const c of got) {
+          const id = String(c.id)
+          const issueNumber = Number(/\/issues\/(\d+)$/.exec(c.issue_url ?? '')?.[1])
+          if (seen.has(id) || !Number.isInteger(issueNumber)) continue
+          seen.add(id)
+          comments.push({ ...commentOf(c), issueNumber })
+        }
+        if (got.length < 100) return { comments, complete: true }
+      }
+      return { comments, complete: false }
+    },
+  }
+}
+
+type RawComment = {
+  id: number
+  body?: string
+  user?: { login: string; type: string; id?: number } | null
+  author_association: string
+  created_at: string
+}
+
+function commentOf(c: RawComment): IssueComment {
+  return {
+    id: String(c.id),
+    body: c.body ?? '',
+    author: c.user?.login ?? '',
+    authorType: c.user?.type ?? '',
+    ...(typeof c.user?.id === 'number' ? { authorId: c.user.id } : {}),
+    association: c.author_association,
+    createdAt: new Date(c.created_at),
   }
 }

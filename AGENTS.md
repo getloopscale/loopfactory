@@ -144,7 +144,14 @@ reads that file, not a convention.
   (`factory/stages.ts`), which asks `transitions.ts` (`run_step`) and throws `TaskCancelled` for a cancelled task, so
   the run stops at its next stage, records nothing more and does not fail it. An issue that receives the label again starts its cancelled, failed or handed-over task over when `outcome()` says `start_over` (`ingest/restart.ts`, in the same transaction, with a job key of its own). Nothing acts on the other routed deliveries yet. A new event is a new entry in `ROUTES` with a
   Zod schema that produces its intent, and the setup report reads `ROUTED_EVENTS` to say which events the
-  App does not subscribe to. Any other event or action keeps the code it always had.
+  App does not subscribe to. Any other event or action keeps the code it always had. A delivery whose GitHub read
+  is refused for the rate limit is never a 500: `recordDelivery` rolls its work back and records it as `ignored` with
+  the code `issue_read_deferred`, and the `catch-up` cron applies it again from its payload (`replayDeferred` in
+  `ingest/deferred.ts`) once the budget is back; only a row still deferred is applied again (#1926).
+- **`poll-answers` reads one listing of comments per repository, not one per question.** `commentsByIssue` in
+  `factory/waiting.ts` lists the repository's issue comments since the oldest due question
+  (`listRepositoryIssueComments`) and matches them by issue number; a Linear question, or a listing past its pages,
+  is read one by one. A question older than `OLD_QUESTION_MS` is read only on the pass at the top of the hour (#1926).
 - **A labelled issue is not permission.** The App is installed on every repository of the account, so ingestion
   turns an issue into a task only in a repository the owner enabled in the panel (`repository.enabled`).
   Listing what the App reaches is the one place a token is not limited to a repository, and it can only read
