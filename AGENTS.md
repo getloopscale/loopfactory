@@ -731,8 +731,29 @@ reads that file, not a convention.
   (none when the issue asks for approval). An evaluation that passes (`evaluationPassed`) enters `merge` through
   `recordMerge`, pinned to the evaluated head, once the issue still has no `needs-approval` label, and its comparison
   and cost notes go on the pull request. To pass, the comparison must refuse nothing, leave nothing unmeasured and
-  count every case as passed; no verdict of the judge (`failed`, `unverified`, `unmeasured`) attests a pass, so it is
-  reported and never counts, and `judgeTrial` records no case as passed: with today's judge nothing is integrated. One whose integration head moved since it started is queued again,
+  count every case as passed; only the judge's `passed` attests a pass (`failed`, `unverified` and `unmeasured` are
+  reported and never count). `judgeCase` (`evals/judge-case.ts`) answers `passed` only from reports the delivery
+  cannot write: its trusted reporter runs in Vitest's main process, starts every worker in a bubblewrap jail of its
+  own (new PID namespace, a tmpfs over the report directory), and writes the report outside the phase's writable
+  root with a nonce the host made for that run. Vitest's main process loads only the factory's packed runner and
+  its own config (`--config`, never the project's config, plugins, `globalSetup` or PostCSS config), is started
+  without a package manager and in no jail itself: the workers' jails are the only namespace layer, since Ubuntu's
+  AppArmor profile for bubblewrap refuses a jail nested in another. Every step starts with only standard input, output
+  and error open (`ALONE`), since bubblewrap hands a jail every descriptor it inherits. A jail that cannot start makes the case
+  `unverified` with bubblewrap's error in the reason. The `pre` and `post` scripts a package manager would run around the check run
+  apart in a jail of their own that cannot see the report directory either; delivered Vitest configs, setup files, reporters and `package.json`
+  are `unverified`, naming the file, and a pass needs no unhandled error and the reference's exit code. The delivery's
+  code runs in the same worker and realm as the reference tests, so the judge's config, made for each run and kept
+  beside the report where no worker can read it, appends a tripwire to Vitest's transformed copy of each withheld file
+  (never the file on disk): tests of its own, with names and values fresh for the run, whose one assertion must fail,
+  which the trusted reporter takes out before anything counts them; and after each test, under that test's name,
+  assertions that must fail. A tripwire test that is missing or passes, or a probe that passes, makes the case
+  `unverified`. That stops a delivery that disables `expect` or `assert` on import, for every test or only for the
+  reference's by name, path or state, and one that forces failing results to pass. The fs module cache is off, since
+  it lives in the checkout. What it does not stop: same-realm code that tells the tripwire from the withheld tests
+  (by reading the withheld file or the transformed module, the stack, the shape of the names, or the values its own
+  functions returned) and rewrites only the withheld tests' results, through Vitest's runner state or the worker's
+  IPC channel. That takes code written against the judge itself, and the work still goes to a person for review. One whose integration head moved since it started is queued again,
   and anything else is handed over as in trial.
   Use a spending-limited `FACTORY_EVALUATION_E2B_API_KEY`, a dedicated `FACTORY_EVALUATION_CLAUDE_TOKEN` and
   `FACTORY_EVALUATION_GITHUB_TOKEN` with read access only to the factory and case repositories.
