@@ -21,7 +21,7 @@ const TOKEN_VARIABLE = 'FACTORY_TRACE_TOKEN'
 export const CONSOLE_PREFIX = '/v1/lens'
 
 export type TraceRoute = {
-  method: 'GET' | 'POST'
+  method: 'GET' | 'POST' | 'PUT'
   /** Under the base, with `{name}` for a parameter. */
   path: string
   /** What the factory reads of the answer: the fields of the object at `at` under an OpenAPI component. */
@@ -47,6 +47,12 @@ export const PAIRED_MEAN_FIELDS = ['baselineMean', 'candidateMean', 'difference'
 export const TRACE_ROUTES = {
   /** OTLP JSON in; the factory reads only the status. */
   ingest: { method: 'POST', path: '/traces' },
+  /**
+   * Adds tags to a trace (#1891): facts learned after a pass, which a span cannot carry since LoopTrace never
+   * replaces one. Idempotent. The factory sends `{tags}`, the shape of `TraceTagsResponse`; the document gives this
+   * route no request body.
+   */
+  tags: { method: 'POST', path: '/traces/{traceId}/tags' },
   list: {
     method: 'GET',
     path: '/traces',
@@ -159,6 +165,29 @@ export const TRACE_ROUTES = {
       fields: ['id', 'name', 'kind', 'enabled', 'autoEnabled'],
     },
   },
+  /** Every evaluator LoopTrace holds, read to find the native evaluators of past judges (#1885). */
+  evaluators: {
+    method: 'GET',
+    path: '/evaluators',
+    reads: {
+      component: 'EvaluatorsListResponse',
+      at: ['evaluators'],
+      fields: ['id', 'name', 'kind', 'enabled', 'autoEnabled'],
+    },
+  },
+  /**
+   * Changes an evaluator (#1885): the factory sends only `{autoEnabled: false}`, to stop a past judge's native
+   * evaluator from running on its own. The document gives this route no request body.
+   */
+  evaluatorUpdate: {
+    method: 'PUT',
+    path: '/evaluators/{id}',
+    reads: {
+      component: 'EvaluatorRecord',
+      at: [],
+      fields: ['id', 'name', 'kind', 'enabled', 'autoEnabled'],
+    },
+  },
   /** A calibration of a scorer's verdicts against the outcome of each pass (#1670). */
   calibrate: {
     method: 'POST',
@@ -230,7 +259,17 @@ export const TRACE_ROUTES = {
     path: '/monitors',
     reads: { component: 'CreatedMonitorRecord', at: [], fields: ['id'] },
   },
+  /** Whether LoopTrace is ready, read by the repository doctor (#1894); a 2xx is ready. */
+  ready: { method: 'GET', path: '/health/ready' },
+  /** LoopTrace's name, version, git sha and build time, read by the repository doctor (#1894). */
+  version: { method: 'GET', path: '/version' },
 } as const satisfies Record<string, TraceRoute>
+
+/**
+ * The LoopTrace the recorded OpenAPI copy (`src/test/recorded/looptrace-<gitSha>-openapi.json`) came from. The
+ * document itself says only `dev`, so the version is the release it was recorded at and the sha its file name.
+ */
+export const RECORDED_LOOPTRACE = { version: 'v0.72.1', gitSha: 'c2702b1' } as const
 
 /** The path LoopTrace mounts a route at, behind the console's rewrite of `/v1/lens/*` to `/v1/*`. */
 export const engineRoutePath = (path: string) => `/v1${path}`

@@ -6,7 +6,7 @@ import { getDb } from '../db'
 import { agentRun, traceOutcome } from '../db/schema'
 import { jobBackend } from '../factory/job-backend'
 import { traceDestination } from '../trace/contract'
-import { exportTrace } from '../trace/export'
+import { exportTrace, tagTrace } from '../trace/export'
 import { isScored, OUTCOME_LABELS, outcomeToOtlp } from '../trace/outcome'
 import { loadPass } from '../trace/record'
 import {
@@ -18,7 +18,8 @@ import {
   type LimitDeps,
 } from '../trace/rate-limit'
 import { admitTrace, closeGate, openGate } from '../trace/rate-limit-store'
-import { passToOtlp } from '../trace/spans'
+import { passToOtlp, traceIdOf } from '../trace/spans'
+import { outcomeTagsOf } from '../trace/tags-store'
 import { truthPayloadOf } from '../trace/truth-store'
 import { calibrationPayloadOf, verdictPayloadOf } from '../trace/verdict-store'
 import { SCORER_KEYS } from '../scoring/scorers'
@@ -37,6 +38,8 @@ const Input = z.object({
     .optional(),
   // The attempts spent before the export was queued again to wait for the rate limit (#1906).
   spent: z.number().int().nonnegative().optional(),
+  // Tags learned after the pass (`trace/tags.ts`, #1891): `reverted` for a pass under a reverted configuration.
+  tags: z.array(z.string().min(1).max(200)).min(1).max(20).optional(),
 })
 type Input = z.infer<typeof Input>
 
@@ -98,6 +101,13 @@ function limitDeps(input: Input, spent: number): LimitDeps {
 
 /** Reads what `input` sends and posts it; says whether it sent. */
 async function exportOne(input: Input): Promise<boolean> {
+  if (input.tags) {
+    const sent = await tagTrace(traceIdOf(input.runId), input.tags)
+    console.log(
+      JSON.stringify({ event: 'trace_tagged', runId: input.runId, tags: input.tags, sent }),
+    )
+    return sent
+  }
   if (input.truth) {
     const payload = await truthPayloadOf(getDb(), input.runId, input.truth)
     // A pass deleted since: nothing to send.
@@ -165,12 +175,16 @@ async function exportOne(input: Input): Promise<boolean> {
         score: isScored(input.outcome) ? row.score : null,
       }),
     )
+    // The outcome, the configuration the pass ran under and a reverted merge, as tags to filter by (#1891).
+    const tags = await outcomeTagsOf(getDb(), input.runId, input.outcome)
+    const tagged = tags ? await tagTrace(traceIdOf(input.runId), tags) : false
     console.log(
       JSON.stringify({
         event: 'trace_outcome_exported',
         runId: input.runId,
         outcome: input.outcome,
         sent,
+        tags: tagged ? tags : [],
       }),
     )
     return sent
