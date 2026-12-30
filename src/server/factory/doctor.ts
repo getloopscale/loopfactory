@@ -92,11 +92,22 @@ export const DOCTOR_ITEMS = [
   'provider_checks',
   'security_model',
   'assistant_provider',
+  'looptrace',
   'agent_guide',
   'lockfile',
   'test_entry',
   'watch_monitor',
 ] as const satisfies readonly DoctorItemId[]
+
+/** What LoopTrace behind the Console says it is, whether it is ready, and the version the recorded copy came from. */
+export type LoopTraceFacts = {
+  name: string
+  version: string
+  gitSha: string
+  buildTime: string
+  ready: boolean
+  recorded: { version: string; gitSha: string }
+}
 
 /** Whether the App reaches the repository, what its installation was granted and what the factory asks for. */
 export type AccessFacts = {
@@ -215,6 +226,8 @@ export type DoctorFacts = {
     | undefined
   >
   securityPass: Read<{ model: string | null } | undefined>
+  /** LoopTrace behind the Console, beside the version its recorded OpenAPI copy came from; undefined when tracing is off. */
+  loopTrace: Read<LoopTraceFacts | undefined>
   /** Whether `AGENTS.md` or `CLAUDE.md` is at the root of the integration branch. */
   guide: Read<string | undefined>
   /** The root package.json of the integration branch, undefined when there is none. */
@@ -972,6 +985,33 @@ export function watchMonitorItem(repo: string, facts: Read<WatchMonitorFacts>): 
   return fine(id, 'ok_watch_monitor', { repo, deliveries })
 }
 
+const sameSha = (a: string, b: string) => {
+  const [x, y] = [a.trim().toLowerCase(), b.trim().toLowerCase()]
+  return x !== '' && y !== '' && (x.startsWith(y) || y.startsWith(x))
+}
+const bareVersion = (version: string) => version.trim().replace(/^v/, '')
+
+/** Whether LoopTrace behind the Console is ready and on the version the factory's recorded contract came from (#1894). */
+export function loopTraceItem(facts: DoctorFacts['loopTrace']): DoctorItem {
+  const id = 'looptrace'
+  if (!facts.read) return unknownItem(id, facts)
+  if (!facts.value) return fine(id, 'ok_looptrace_off')
+  const { version, gitSha, ready, recorded } = facts.value
+  const values: DoctorSayValues = {
+    version: version || '?',
+    gitSha: gitSha || '?',
+    recordedVersion: recorded.version,
+    recordedSha: recorded.gitSha,
+    ready: ready ? 'yes' : 'no',
+  }
+  const onRecorded = gitSha
+    ? sameSha(gitSha, recorded.gitSha)
+    : bareVersion(version) === bareVersion(recorded.version)
+  if (!onRecorded) return problem(id, 'warn', 'looptrace_other_version', values)
+  if (!ready) return problem(id, 'warn', 'looptrace_not_ready', values)
+  return fine(id, 'ok_looptrace', values)
+}
+
 /** The report: one item for each diagnosis, in the order of `DOCTOR_ITEMS`. */
 export function diagnose(facts: DoctorFacts): DoctorItem[] {
   const { repo, integration, required, settings } = facts
@@ -991,6 +1031,7 @@ export function diagnose(facts: DoctorFacts): DoctorItem[] {
     providerChecksItem(facts.providerProofs, facts.provider),
     securityModelItem(facts.securityPass),
     assistantProviderItem(facts.openRouter),
+    loopTraceItem(facts.loopTrace),
     agentGuideItem(facts),
     lockfileItem(facts),
     testEntryItem(facts),
@@ -1015,6 +1056,8 @@ const NOT_ITS_TO_REPAIR: Record<Exclude<DoctorItemId, Repairable>, string> = {
   recipe: 'the recipe changes by a commit on the default branch, and a domain by your approval',
   sandbox: 'the credit and the key of the sandbox provider are outside the factory',
   assistant_provider: 'the owner manages OpenRouter credit and assistant models',
+  looptrace:
+    'LoopTrace is deployed behind the Console, and its recorded OpenAPI copy changes by a commit',
   security_model: 'the owner chooses the security model on the Agents page',
   provider_checks:
     "which provider a recipe runs on is the owner's choice, and a proof is asked for in the panel",

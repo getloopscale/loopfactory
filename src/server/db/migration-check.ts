@@ -27,12 +27,15 @@ export function pendingMigrations(journal: Journal, applied: number): string[] {
  * Journal entries dated in the future when they were written, by hand with a round number instead of by
  * `drizzle-kit generate` (#1841). Production already applied them with these values, so they stay; they are the only
  * entries allowed a `when` after the present, and every later entry must still sort after them. 0114 was dated after
- * 0113 by hand so that drizzle would run it at all.
+ * 0113 by hand so that drizzle would run it at all, and 0115 after 0114 for the same reason, since a migration generated
+ * before 0114's date would sort before it; 0116 (#1884) follows 0115 by one millisecond the same way.
  */
 export const FUTURE_DATED_APPLIED: readonly string[] = [
   '0112_calibration_drawn',
   '0113_calibration_pass_probability',
   '0114_agent_run_own_cost',
+  '0115_agent_run_agent_version',
+  '0116_looptrace_calibration_destination',
 ]
 
 /**

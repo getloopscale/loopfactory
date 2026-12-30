@@ -61,6 +61,7 @@ import { E2B_SANDBOX_LIMIT, atWork } from './sandbox-reaper'
 import { readReaperFacts } from './sandbox-reaper-facts'
 import type { IsolatedSandboxProvider } from './sandbox'
 import { openRouterFacts } from './openrouter-health'
+import { loopTraceFacts } from './looptrace-health'
 import { loadRepoConfig, type RepoConfig } from './repo-config'
 import { ownMessage as message } from './error-message'
 
@@ -75,6 +76,8 @@ import { ownMessage as message } from './error-message'
  */
 export type DoctorSources = {
   openRouter?: typeof openRouterFacts
+  /** LoopTrace's version and readiness behind the Console; the shared cached read when unset. */
+  loopTrace?: typeof loopTraceFacts
   db: Database
   provider?: SandboxProviderName
   /** The sandbox provider, when it can list what the account has up. */
@@ -316,6 +319,7 @@ type RepositoryFacts = Omit<
   | 'provider'
   | 'providerProofs'
   | 'openRouter'
+  | 'loopTrace'
   | 'securityPass'
   | 'watchMonitors'
   | keyof Awaited<ReturnType<typeof readCodebase>>
@@ -537,22 +541,32 @@ export async function collectFacts(sources: DoctorSources, name: string): Promis
   const { db, github, api } = sources
   const config = await loadRepoConfig(db, name)
   const integration = integrationBranch(config)
-  const [access, events, sandbox, providerProofs, securityPass, openRouter, token, watchMonitors] =
-    await Promise.all([
-      attempt(triedOf('installation', { repo: name }), () => readAccess(github, name)),
-      attempt(triedOf('events'), () => github.subscriptions()),
-      attempt(triedOf('runs', { repo: name }), () =>
-        readSandbox(db, name, sources.sandboxes, config.sandboxImage),
-      ),
-      attempt(triedOf('proofs', { repo: name }), () => readProviderProofs(db, name)),
-      readSecurityPass(db, name),
-      (sources.openRouter ?? openRouterFacts)(),
-      attempt(
-        triedOf('token', { repo: name }),
-        async () => (await github.installationToken(name)).token,
-      ),
-      readWatchMonitors(db, name, sources.monitors),
-    ])
+  const [
+    access,
+    events,
+    sandbox,
+    providerProofs,
+    securityPass,
+    openRouter,
+    loopTrace,
+    token,
+    watchMonitors,
+  ] = await Promise.all([
+    attempt(triedOf('installation', { repo: name }), () => readAccess(github, name)),
+    attempt(triedOf('events'), () => github.subscriptions()),
+    attempt(triedOf('runs', { repo: name }), () =>
+      readSandbox(db, name, sources.sandboxes, config.sandboxImage),
+    ),
+    attempt(triedOf('proofs', { repo: name }), () => readProviderProofs(db, name)),
+    readSecurityPass(db, name),
+    (sources.openRouter ?? openRouterFacts)(),
+    (sources.loopTrace ?? loopTraceFacts)(),
+    attempt(
+      triedOf('token', { repo: name }),
+      async () => (await github.installationToken(name)).token,
+    ),
+    readWatchMonitors(db, name, sources.monitors),
+  ])
   const local = {
     repo: name,
     integration,
@@ -563,6 +577,7 @@ export async function collectFacts(sources: DoctorSources, name: string): Promis
     securityPass,
     openRouter,
     watchMonitors,
+    loopTrace,
     provider: sources.provider,
   }
   if (!token.read) {

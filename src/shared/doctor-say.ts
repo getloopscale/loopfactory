@@ -30,6 +30,10 @@ export const DOCTOR_SAY_CODES = [
   'openrouter_unknown',
   'ok_openrouter',
   'ok_openrouter_unused',
+  'looptrace_other_version',
+  'looptrace_not_ready',
+  'ok_looptrace',
+  'ok_looptrace_off',
   'security_model_missing',
   'provider_checks_failed',
   'provider_checks_untried',
@@ -88,6 +92,7 @@ export const DOCTOR_TRIED_CODES = [
   'proofs',
   'file',
   'monitor_deliveries',
+  'looptrace',
 ] as const
 
 export type DoctorTriedCode = (typeof DOCTOR_TRIED_CODES)[number]
@@ -118,6 +123,7 @@ export const DOCTOR_TRIED_EN: DoctorTriedSentences = {
   file: (v) => `reading ${v.path} on ${v.ref} of ${v.repo}`,
   monitor_deliveries: (v) =>
     `reading the deliveries of the LoopTrace monitors of the open configuration watches of ${v.repo}`,
+  looptrace: (v) => `reading LoopTrace's version and readiness behind the Console at ${v.urls}`,
 }
 
 /** Why a recipe cannot be used, as the three ways `RecipeError` has of saying it. */
@@ -340,6 +346,23 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
     repair: () => '',
   },
   ok_openrouter_unused: { cause: () => `No panel assistant uses OpenRouter.`, repair: () => '' },
+  looptrace_other_version: {
+    cause: (v) =>
+      `LoopTrace behind the Console is ${v.version} (${v.gitSha}), and the factory's contract is checked against the copy recorded from ${v.recordedVersion} (${v.recordedSha}).${v.ready === 'no' ? ' It is not ready.' : ''}`,
+    repair: () =>
+      "Record LoopTrace's OpenAPI document again from the version the Console serves, and check the factory's routes against it.",
+  },
+  looptrace_not_ready: {
+    cause: (v) =>
+      `LoopTrace behind the Console is ${v.version} (${v.gitSha}), the recorded version, and it answered that it is not ready.`,
+    repair: () => 'Check LoopTrace behind the Console; traces and judges wait until it is ready.',
+  },
+  ok_looptrace: {
+    cause: (v) =>
+      `LoopTrace behind the Console is ${v.version} (${v.gitSha}), ready, and on the recorded version ${v.recordedVersion} (${v.recordedSha}).`,
+    repair: () => '',
+  },
+  ok_looptrace_off: { cause: () => 'The factory does not send to LoopTrace.', repair: () => '' },
   security_model_missing: {
     cause: () => 'The latest security review has no recorded model.',
     repair: () => 'Choose a supported security model on the Agents page and run the review again.',

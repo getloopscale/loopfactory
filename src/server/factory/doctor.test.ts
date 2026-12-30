@@ -21,6 +21,7 @@ import {
   DOCTOR_ITEMS,
   providerChecksItem,
   assistantProviderItem,
+  loopTraceItem,
   securityModelItem,
   issuesItem,
   labelItem,
@@ -903,6 +904,7 @@ describe('the report', () => {
     recipe: readOf({ pending: [], url: 'https://github.com/o/r/blob/main/.factory/setup.json' }),
     sandbox: readOf({}),
     openRouter: readOf(undefined),
+    loopTrace: readOf(undefined),
     securityPass: readOf(undefined),
     providerProofs: providerHistory({
       vercel: { at: proofTime, sha: 'a', passed: ['test'], failed: [] },
@@ -938,12 +940,13 @@ describe('the report', () => {
       'provider_checks',
       'security_model',
       'assistant_provider',
+      'looptrace',
       'agent_guide',
       'lockfile',
       'test_entry',
       'watch_monitor',
     ])
-    expect(items.filter((i) => i.family === 'operation')).toHaveLength(16)
+    expect(items.filter((i) => i.family === 'operation')).toHaveLength(17)
     expect(items.filter((i) => i.family === 'codebase').map((i) => i.id)).toEqual([
       'agent_guide',
       'lockfile',
@@ -989,6 +992,7 @@ describe('the report', () => {
       sandbox: 'ok',
       provider_checks: 'ok',
       assistant_provider: 'ok',
+      looptrace: 'ok',
       security_model: 'ok',
       agent_guide: 'ok',
       lockfile: 'ok',
@@ -1018,6 +1022,7 @@ describe('the report', () => {
       sandbox: down,
       providerProofs: down,
       openRouter: down,
+      loopTrace: down,
       securityPass: down,
       guide: down,
       manifest: down,
@@ -1142,6 +1147,66 @@ it('links a low OpenRouter balance to the account without offering automatic rep
     link: 'https://openrouter.ai/settings/credits',
   })
   expect(item.cause).toContain('1.15')
+})
+
+describe('loopTraceItem', () => {
+  const recorded = { version: 'v0.72.1', gitSha: 'c2702b1' }
+  const served = (over: { version?: string; gitSha?: string; ready?: boolean } = {}) =>
+    readOf({
+      name: 'looptrace',
+      version: 'v0.72.1',
+      gitSha: 'c2702b1f00d',
+      buildTime: '2026-12-28T10:00:00Z',
+      ready: true,
+      recorded,
+      ...over,
+    })
+
+  it('is fine for a ready LoopTrace on the recorded version', () => {
+    const item = loopTraceItem(served())
+    expect(item.status).toBe('ok')
+    expect(item.say?.code).toBe('ok_looptrace')
+    expect(item.cause).toContain('v0.72.1 (c2702b1f00d)')
+  })
+
+  it('warns, naming both versions, when LoopTrace is on another version', () => {
+    const item = loopTraceItem(served({ version: 'develop-fff0776', gitSha: 'fff0776' }))
+    expect(item).toMatchObject({ status: 'warn', canRepair: false })
+    expect(item.say?.code).toBe('looptrace_other_version')
+    expect(item.cause).toContain('develop-fff0776 (fff0776)')
+    expect(item.cause).toContain('v0.72.1 (c2702b1)')
+  })
+
+  it('warns when LoopTrace is not ready', () => {
+    const item = loopTraceItem(served({ ready: false }))
+    expect(item.status).toBe('warn')
+    expect(item.say?.code).toBe('looptrace_not_ready')
+    expect(item.cause).toContain('not ready')
+  })
+
+  it('reads the version when LoopTrace gives no sha', () => {
+    expect(loopTraceItem(served({ gitSha: '', version: '0.72.1' })).status).toBe('ok')
+    expect(loopTraceItem(served({ gitSha: '', version: 'dev' })).status).toBe('warn')
+  })
+
+  it('is fine when the factory does not send to LoopTrace', () => {
+    expect(loopTraceItem(readOf(undefined))).toMatchObject({
+      status: 'ok',
+      say: { code: 'ok_looptrace_off' },
+    })
+  })
+
+  it('is unknown with what was tried when the Console does not answer', () => {
+    const what = { code: 'looptrace' as const, values: { urls: 'https://c/v1/lens/version' } }
+    const item = loopTraceItem(unread('asking', 'fetch failed', what))
+    expect(item.status).toBe('unknown')
+    expect(item.say?.values).toMatchObject({
+      what: 'looptrace',
+      urls: 'https://c/v1/lens/version',
+      error: 'fetch failed',
+      errorKind: 'network',
+    })
+  })
 })
 
 describe('securityModelItem', () => {
