@@ -1639,6 +1639,8 @@ export const en = {
       unusable: (problem: string) => `The Codex login found here cannot be used: ${problem}`,
       noAccount: 'Codex has no ChatGPT account yet. Sign in with one here.',
       connect: 'Connect Codex',
+      ownerOnly:
+        'Only the owner, signed in with their account, can change the Codex account. Sign in to change it.',
       open: 'Open',
       thenType: 'with the ChatGPT account you want to use and type the code',
       waitHint:
