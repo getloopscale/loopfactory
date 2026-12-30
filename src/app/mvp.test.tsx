@@ -1042,7 +1042,7 @@ describe('large requests', () => {
                   total: 2,
                   live: 1,
                   steps: [
-                    { title: 'First', issueNumber: 11, column: 'live' },
+                    { title: 'First', issueNumber: 11, column: 'to_accept' },
                     { title: 'Second', issueNumber: 12, column: 'queued' },
                   ],
                 },
