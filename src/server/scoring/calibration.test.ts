@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest'
 
 import {
   CALIBRATION_MIN_LABELS,
+  CALIBRATION_SET_MAX,
   agreementOf,
   calibrationStatus,
   candidateOrder,
+  drawCalibrationSet,
   labelProblem,
   outOfTime,
   rerunDue,
@@ -14,7 +16,7 @@ import {
   trusted,
   type CalibrationEntry,
 } from './calibration'
-import { scorerOf } from './scorers'
+import { failed, labelOf, scorerOf } from './scorers'
 
 const efficiency = scorerOf('efficiency')!
 const compliance = scorerOf('task_compliance')!
@@ -180,6 +182,93 @@ describe('a calibration over outcome labels (#1659)', () => {
       entry('fully_compliant', 'fully_compliant'),
     ])
     expect(a).toMatchObject({ humanFailed: 1, falsePasses: 1, falsePassRate: 1 })
+  })
+})
+
+describe('drawCalibrationSet (#1826)', () => {
+  type Label = { runId: number; source: string; label: string }
+  const fails = (l: Label) => failed(labelOf(efficiency, l.label)!)
+  /** Outcome labels on run ids `from` to `from + count - 1`, all with the same label. */
+  const outcomes = (from: number, count: number, label: string): Label[] =>
+    Array.from({ length: count }, (_, i) => ({ runId: from + i, source: 'outcome', label }))
+  const ids = (labels: readonly Label[]) => labels.map((l) => l.runId)
+
+  it('takes every failure of a truth whose failures are rare, then the newest passes', () => {
+    const labels = [...outcomes(1, 3, 'severely_wasteful'), ...outcomes(100, 200, 'efficient')]
+    const { set, drawnFailing, drawnPassing } = drawCalibrationSet(labels, fails)
+    expect(set).toHaveLength(CALIBRATION_SET_MAX)
+    expect([drawnFailing, drawnPassing]).toEqual([3, CALIBRATION_SET_MAX - 3])
+    expect(ids(set).slice(0, 3)).toEqual([1, 2, 3])
+    // The newest passes, judged oldest first.
+    expect(ids(set).slice(3)).toEqual(
+      Array.from({ length: CALIBRATION_SET_MAX - 3 }, (_, i) => 300 - CALIBRATION_SET_MAX + 3 + i),
+    )
+  })
+
+  it('holds at least 30 failures of an efficiency truth with 56 failures in 547', () => {
+    // The outcome truth of efficiency on 2026-12-30: one pass in ten failed, 56 of 547.
+    const labels: Label[] = Array.from({ length: 547 }, (_, i) => ({
+      runId: i + 1,
+      source: 'outcome',
+      label: i % 10 === 0 ? 'severely_wasteful' : 'efficient',
+    }))
+    expect(labels.filter(fails)).toHaveLength(55)
+    labels[546] = { runId: 547, source: 'outcome', label: 'severely_wasteful' }
+    expect(labels.filter(fails)).toHaveLength(56)
+    const { set, drawnFailing, drawnPassing } = drawCalibrationSet(labels, fails)
+    expect(set).toHaveLength(CALIBRATION_SET_MAX)
+    expect(drawnFailing).toBe(30)
+    expect(drawnPassing).toBe(30)
+    expect(set.filter(fails).length).toBeGreaterThanOrEqual(30)
+    expect(
+      agreementOf(
+        efficiency,
+        set.map((l) => entry(l.label, l.label)),
+      ).prevalence,
+    ).toBe(0.5)
+    // The newest failures, the newest one among them.
+    expect(ids(set)).toContain(547)
+    expect(ids(set)).not.toContain(1)
+  })
+
+  it("keeps every person's label, whatever it says, and draws the outcomes into the room left", () => {
+    const people: Label[] = [
+      { runId: 5, source: 'person', label: 'efficient' },
+      { runId: 6, source: 'person', label: 'severely_wasteful' },
+    ]
+    const labels = [
+      ...people,
+      ...outcomes(10, 40, 'severely_wasteful'),
+      ...outcomes(100, 40, 'efficient'),
+    ]
+    const { set, drawnFailing, drawnPassing } = drawCalibrationSet(labels, fails)
+    expect(set).toHaveLength(CALIBRATION_SET_MAX)
+    expect(ids(set)).toEqual(expect.arrayContaining([5, 6]))
+    expect([drawnFailing, drawnPassing]).toEqual([30, 28])
+    // Oldest pass first, as the judge reads them.
+    expect(ids(set)).toEqual([...ids(set)].sort((a, b) => a - b))
+  })
+
+  it('gives the room the passes leave to more failures, and draws nothing past a full set', () => {
+    const few = drawCalibrationSet(
+      [...outcomes(1, 50, 'severely_wasteful'), ...outcomes(100, 5, 'efficient')],
+      fails,
+    )
+    expect([few.drawnFailing, few.drawnPassing]).toEqual([50, 5])
+    const full = drawCalibrationSet(
+      [...outcomes(1, 10, 'severely_wasteful'), ...outcomes(100, 10, 'efficient')],
+      fails,
+      2,
+    )
+    expect([full.drawnFailing, full.drawnPassing]).toEqual([1, 1])
+    expect(ids(full.set)).toEqual([10, 109])
+    const people = drawCalibrationSet(
+      [{ runId: 1, source: 'person', label: 'efficient' }, ...outcomes(10, 5, 'severely_wasteful')],
+      fails,
+      1,
+    )
+    expect([people.drawnFailing, people.drawnPassing]).toEqual([0, 0])
+    expect(ids(people.set)).toEqual([1])
   })
 })
 

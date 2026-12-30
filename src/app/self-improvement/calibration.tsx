@@ -197,6 +197,14 @@ function ScorerCalibration({
       <Table.Cell numeric>{last ? rate(last.exact, last.entries) : k.none}</Table.Cell>
       <Table.Cell numeric>{last ? rate(last.passFail, last.entries) : k.none}</Table.Cell>
       <Table.Cell numeric>{last ? rate(last.falsePasses, last.humanFailed) : k.none}</Table.Cell>
+      <Table.Cell numeric>
+        {last ? rate(last.humanFailed, last.entries) : k.none}
+        {last && last.drawnFailing !== null && last.drawnPassing !== null ? (
+          <p className="mt-1 text-xs text-muted-foreground">
+            {k.drawn(last.drawnFailing, last.drawnPassing)}
+          </p>
+        ) : null}
+      </Table.Cell>
       <Table.Cell className="whitespace-nowrap text-muted-foreground">
         {last ? ago(last.doneAt, Date.now(), t.time) : k.statuses.never}
       </Table.Cell>
@@ -418,6 +426,7 @@ export function Calibration({
           <h3 className={HEAD}>{k.title}</h3>
           <p className="mt-1 max-w-3xl text-muted-foreground">{k.about}</p>
           <p className="mt-1 max-w-3xl text-muted-foreground">{k.threshold(max)}</p>
+          <p className="mt-1 max-w-3xl text-muted-foreground">{k.prevalenceAbout}</p>
         </div>
         <div className="overflow-x-auto rounded-lg border border-border">
           <Table aria-label={k.title}>
@@ -430,6 +439,7 @@ export function Calibration({
                 <Table.HeaderCell>{k.exact}</Table.HeaderCell>
                 <Table.HeaderCell>{k.passFail}</Table.HeaderCell>
                 <Table.HeaderCell>{k.falsePass}</Table.HeaderCell>
+                <Table.HeaderCell>{k.prevalence}</Table.HeaderCell>
                 <Table.HeaderCell>{k.lastRun}</Table.HeaderCell>
                 <Table.HeaderCell />
               </Table.Row>
