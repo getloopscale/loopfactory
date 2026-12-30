@@ -1085,6 +1085,7 @@ export type DoctorItemId =
   | 'provider_checks'
   | 'security_model'
   | 'assistant_provider'
+  | 'looptrace'
   | 'agent_guide'
   | 'lockfile'
   | 'test_entry'
