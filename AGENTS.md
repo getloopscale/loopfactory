@@ -579,7 +579,7 @@ reads that file, not a convention.
   reproduces it comments on the open issue with its evidence. A `trial` round files nothing on GitHub: what it reproduced is `held` on the board.
   Once a round ends in any state but `running` (`trial` included), `runRound` closes the open `factory` issues opened on the
   test repositories since it started (`startedIssues`, `closeStartedIssues`, #1927), so staging cancels their tasks
-  through `ingest/withdraw.ts` and none stays waiting on a question; a GitHub error there is logged and changes no result.
+  through `ingest/withdraw.ts` and none stays waiting on a question; a round the cron ends past its limit is cleaned up the same way by `releaseCheckPass` (`cleanup`), and a GitHub error there is logged and changes no result.
   In `auto` the round also reads the findings earlier rounds filed (`decideVerifications`): one whose issue is closed
   is `verified` only when the tagged commit contains the fixing task’s merge and a fresh pass repeats the finding’s
   steps and sees the expected result. A closed one reproduced again is `reopened`, its issue opened

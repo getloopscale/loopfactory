@@ -344,10 +344,24 @@ export async function releaseCheckPass(
   db: Database,
   source: ReleaseSource,
   repository: string,
-  env: { mode: ReleaseCheckMode; stagingUrl: string | undefined; now?: Date },
+  env: {
+    mode: ReleaseCheckMode
+    stagingUrl: string | undefined
+    now?: Date
+    /** Closes what a round this pass ends as `incomplete` started on these test repositories (#1927). */
+    cleanup?: CleanupDeps & { repositories: readonly string[] }
+  },
 ): Promise<ReleaseCheckPass> {
   if (env.mode === 'off') return { started: null, reason: 'off' }
-  await endExpiredRounds(db, repository, env.now)
+  const expired = await endExpiredRounds(db, repository, env.now)
+  if (env.cleanup && expired.length) {
+    const rounds = await db
+      .select({ id: releaseCheckRound.id, startedAt: releaseCheckRound.startedAt })
+      .from(releaseCheckRound)
+      .where(inArray(releaseCheckRound.id, expired))
+    for (const round of rounds)
+      await closeStartedIssues(env.cleanup, round, env.cleanup.repositories)
+  }
   const facts = await roundFacts(db, source, repository, env)
   const decision = decideRound(facts)
   if (decision.action === 'none') return { started: null, reason: decision.reason }
