@@ -730,6 +730,11 @@ export const agentRun = pgTable(
     eventTo: integer('event_to'),
     /** The pass answered a message of the owner (`agent_message`), it did not work on the task's issue. */
     conversation: boolean('conversation').notNull().default(false),
+    /**
+     * The configuration the pass ran under (`agentVersionOf` in `trace/spans.ts`): its repository's overlay revision
+     * and, for the factory's own repository, the build's commit. Sent as `agent.version` (#1886); null before then.
+     */
+    agentVersion: text('agent_version'),
     at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('agent_run_task_id_id').on(t.taskId, t.id)],

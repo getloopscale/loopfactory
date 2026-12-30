@@ -1,5 +1,5 @@
 {
-  "id": "be2b0eeb-e7fd-41e6-90d1-2f62e2ac689d",
+  "id": "0ffca62e-fd6c-45a8-b494-8443072b9e78",
   "prevId": "424a22c3-4294-4b16-983e-71a356ae10c7",
   "version": "7",
   "dialect": "postgresql",
@@ -375,6 +375,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
+        },
+        "agent_version": {
+          "name": "agent_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "at": {
           "name": "at",
@@ -6927,12 +6933,6 @@
         "truncated": {
           "name": "truncated",
           "type": "boolean",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "destination": {
-          "name": "destination",
-          "type": "text",
           "primaryKey": false,
           "notNull": false
         },
