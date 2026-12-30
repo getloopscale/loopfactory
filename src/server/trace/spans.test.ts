@@ -109,6 +109,45 @@ describe('passToOtlp', () => {
     expect(JSON.stringify(spans(passToOtlp(run, task, withSecrets)))).not.toContain(secret)
   })
 
+  // LoopTrace counts a tool's errors from the status of the spans that carry its `gen_ai.tool.name` (#1889).
+  it('counts a failed tool call as an error of that tool', () => {
+    const secret = 'ghp_' + 'a'.repeat(30)
+    for (const tool of [null, 'Bash']) {
+      const failed: PassEvent[] = [
+        { seq: 1, kind: 'tool_use', tool: 'Bash', content: 'command: make', at: at(1) },
+        { seq: 2, kind: 'error', tool, content: `make: failed with ${secret}`, at: at(2) },
+      ]
+      const [, ...children] = spans(passToOtlp(run, task, failed))
+      expect(children).toHaveLength(1)
+      const [call] = children
+      expect(call!.name).toBe('Bash')
+      expect(attr(call!, 'gen_ai.tool.name')).toEqual({ stringValue: 'Bash' })
+      expect(attr(call!, 'gen_ai.operation.name')).toEqual({ stringValue: 'execute_tool' })
+      expect(attr(call!, 'output.value')).toEqual({ stringValue: 'make: failed with [redacted]' })
+      expect(call!.status).toEqual({ code: 2, message: 'make: failed with [redacted]' })
+      expect(children.some((c) => c.name === 'error')).toBe(false)
+    }
+  })
+
+  it('answers the oldest open call with a result stored with no tool', () => {
+    const claude: PassEvent[] = [
+      { seq: 1, kind: 'tool_use', tool: 'Read', content: 'file_path: a.ts', at: at(1) },
+      { seq: 2, kind: 'tool_use', tool: 'Bash', content: 'command: ls', at: at(2) },
+      { seq: 3, kind: 'tool_result', tool: null, content: 'export {}', at: at(3) },
+      { seq: 4, kind: 'error', tool: null, content: 'ls: no such file', at: at(4) },
+      { seq: 5, kind: 'error', tool: null, content: 'usage limit reached', at: at(5) },
+    ]
+    const [, read, bash, error] = spans(passToOtlp(run, task, claude))
+    expect(read!.name).toBe('Read')
+    expect(read!.status.code).toBe(1)
+    expect(attr(read!, 'output.value')).toEqual({ stringValue: 'export {}' })
+    expect(bash!.name).toBe('Bash')
+    expect(bash!.status).toEqual({ code: 2, message: 'ls: no such file' })
+    expect(error!.name).toBe('error')
+    expect(error!.status.code).toBe(2)
+    expect(attr(error!, 'gen_ai.tool.name')).toBeUndefined()
+  })
+
   it('names the operation of each kind of span', () => {
     const [root, message, tool, error] = spans()
     expect(attr(root!, 'gen_ai.operation.name')).toEqual({ stringValue: 'invoke_agent' })
