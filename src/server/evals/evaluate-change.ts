@@ -87,7 +87,7 @@ async function pending(db: Database, input: Input) {
   const detail = event.detail as {
     pendingEvaluation?: boolean
     claimed?: boolean
-    /** The deploy attempt whose drain queued this evaluation again (#1870): a second one is handed over. */
+    /** The last deploy attempt whose drain queued this evaluation again (#1870, #1875). */
     deployRetry?: number
     draft: Draft
     comment: string
@@ -306,9 +306,10 @@ export async function evaluateChange(
 }
 
 /**
- * An evaluation whose worker the factory's own deploy stopped (its drain names this job) is queued again once for
- * the same head, as a drained run is retried (#1870). An evaluation the deploy already queued again, or one
- * interrupted with no drain record, is handed over, so a job that kills its worker cannot loop.
+ * An evaluation whose worker the factory's own deploy stopped (its drain names this job) is queued again for the
+ * same head, on every deploy that drained it, so the factory's own releases never cost an evaluation (#1870, #1875).
+ * Only a confirmed deploy kill writes a drain record, so one interrupted with no drain record is handed over and a
+ * job that kills its own worker cannot loop.
  */
 async function requeueAfterDeploy(input: Input, jobId: string): Promise<boolean> {
   const client = await getPool().connect()
@@ -317,7 +318,7 @@ async function requeueAfterDeploy(input: Input, jobId: string): Promise<boolean>
       const current = await pending(tx as never, input)
       if (!current) return false
       const attempt = await takeDrain(tx as never, input.taskId, 'evaluate-change', jobId)
-      if (!attempt || current.deployRetry) return false
+      if (!attempt) return false
       await recordEvaluation(tx as never, client, input.taskId, current.draft, current.comment, {
         deployRetry: attempt,
       })

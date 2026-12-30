@@ -237,17 +237,36 @@ describe('an evaluation the self-deploy stopped (#1870)', () => {
     expect(await evaluations()).toHaveLength(1)
   })
 
-  it('hands over an evaluation the deploy interrupts a second time', async () => {
+  it('queues the evaluation again on every deploy that drained it (#1875)', async () => {
     const input = await queue()
-    const run = vi.fn()
-    await evaluateChange(getDb(), input, signal, true, github, run, await drained(input, 250))
-    const again = (await evaluations()).find((j) => j.input.eventId !== input.eventId)!.input
-    const notice = await evaluateChange(getDb(), again, signal, true, github, run, await drained(again, 251))
-    expect(run).not.toHaveBeenCalled()
-    expect(notice?.comment).toContain('Evaluation interrupted')
+    const interrupted = vi.fn()
+    expect(
+      await evaluateChange(getDb(), input, signal, true, github, interrupted, await drained(input, 250)),
+    ).toBeUndefined()
+    const second = (await evaluations()).find((j) => j.input.eventId !== input.eventId)!.input
+    expect(
+      await evaluateChange(getDb(), second, signal, true, github, interrupted, await drained(second, 251)),
+    ).toBeUndefined()
+    expect(interrupted).not.toHaveBeenCalled()
+    expect(await handoffs()).toEqual([])
+    const queued = await evaluations()
+    expect(queued).toHaveLength(3)
+    expect(queued.map((j) => j.input.sha)).toEqual([sha, sha, sha])
+    const third = queued.find((j) => ![input.eventId, second.eventId].includes(j.input.eventId))!
+    const [event] = await getDb().select().from(stageEvent).where(eq(stageEvent.id, third.input.eventId))
+    expect(event.detail).toMatchObject({ pendingEvaluation: true, deployRetry: 251 })
+
+    const receipt = comparisonReceipt('failure')
+    const run = vi.fn(async () => receipt)
+    await deliver(third.id)
+    const notice = await evaluateChange(getDb(), third.input, signal, false, github, run, third.id)
+    expect(run).toHaveBeenCalledOnce()
+    expect(notice?.comment).toContain('Trial evaluation')
     const [row] = await getDb().select().from(task)
     expect(row.stage).toBe('handoff')
-    expect(await evaluations()).toHaveLength(2)
+    const results = await handoffs()
+    expect(results).toHaveLength(1)
+    expect(results[0].detail).toMatchObject({ sha, evaluation: receipt })
   })
 
   it('records its worker while the evaluation runs and forgets it after', async () => {
