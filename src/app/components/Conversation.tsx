@@ -389,6 +389,10 @@ function Composer({
   const stopsStep = liveRole !== undefined && lastRun(detail.runs, liveRole)?.harness === 'codex'
   /** Who the owner writes to: the agent that works now, else the builder, the only one a stopped task reaches. */
   const recipient: ThreadRole = liveRole ?? 'builder'
+  // Said in the owner's language by its code; the server's English text only from a server that sends none (#1817).
+  const guideRefusal = detail.guide?.why
+    ? t.conversation.guideRefused[detail.guide.why]
+    : detail.guide?.reason
   return (
     <div>
       <div className="rounded-xl border border-border bg-background focus-within:border-foreground/40">
@@ -427,10 +431,10 @@ function Composer({
             ) : (
               <>
                 {sendMode === 'ask' ? t.conversation.askHelp : t.conversation.guideHelp}
-                {!mayGuide && detail.guide?.reason ? (
+                {!mayGuide && guideRefusal ? (
                   <>
                     {' '}
-                    <span>{detail.guide.reason}</span>
+                    <span>{guideRefusal}</span>
                   </>
                 ) : null}
               </>

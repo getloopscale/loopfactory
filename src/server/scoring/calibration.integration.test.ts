@@ -26,8 +26,8 @@ import {
   requestCalibration,
   saveLabel,
 } from './calibration-store'
-import { CALIBRATION_MIN_LABELS } from './calibration'
-import { recordOutcomeLabels } from './outcome-store'
+import { CALIBRATION_MIN_LABELS, CALIBRATION_SET_MAX } from './calibration'
+import { passBandOf, recordOutcomeLabels } from './outcome-store'
 
 beforeAll(async () => {
   getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
@@ -285,6 +285,14 @@ describe('the passes offered for a label (#1235)', () => {
     expect(message).toContain('[1] message: starting')
     expect(await evidenceOf(getDb(), runId, 'taste')).toBeUndefined()
   })
+
+  it("shows an efficiency judge its role's band, and no other judge (#1812)", async () => {
+    const runId = await aPass(await aTask(1), { costUsd: 1.5 })
+    expect(await evidenceOf(getDb(), runId, 'efficiency')).toContain(
+      'band of the builder role over the period',
+    )
+    expect(await evidenceOf(getDb(), runId, 'verbosity')).not.toContain('band of the')
+  })
 })
 
 describe('requestCalibration (#1235)', () => {
@@ -323,6 +331,45 @@ describe('requestCalibration (#1235)', () => {
         outcome: null,
       },
     ])
+  })
+
+  it('draws the rare failures of the outcome labels and records how many of each it drew (#1826)', async () => {
+    const taskId = await aTask(1)
+    const person = await aPass(taskId)
+    await saveLabel(getDb(), {
+      runId: person,
+      scorer: 'efficiency',
+      label: 'efficient',
+      by: 'owner',
+    })
+    // Three old failures, then many newer passes: the newest labels alone would hold no failure.
+    const rows: (typeof scorerCalibrationLabel.$inferInsert)[] = []
+    for (let i = 0; i < 3 + CALIBRATION_SET_MAX; i++) {
+      rows.push({
+        runId: await aPass(taskId),
+        scorer: 'efficiency',
+        label: i < 3 ? 'severely_wasteful' : 'efficient',
+        labelledBy: 'outcome',
+        labelledAt: NOW,
+        source: 'outcome',
+      })
+    }
+    await getDb().insert(scorerCalibrationLabel).values(rows)
+    const id = await requestCalibration(getDb(), {
+      scorer: 'efficiency',
+      judgeModel: 'm',
+      fingerprint: 'f',
+      by: 'owner',
+    })
+    const entries = await getDb()
+      .select()
+      .from(scorerCalibrationResult)
+      .where(eq(scorerCalibrationResult.calibrationId, id))
+    expect(entries).toHaveLength(CALIBRATION_SET_MAX)
+    expect(entries.filter((e) => e.humanLabel === 'severely_wasteful')).toHaveLength(3)
+    expect(entries.map((e) => e.runId)).toContain(person)
+    const [run] = await getDb().select().from(scorerCalibration).where(eq(scorerCalibration.id, id))
+    expect(run).toMatchObject({ drawnFailing: 3, drawnPassing: CALIBRATION_SET_MAX - 4 })
   })
 
   it('refuses a scorer with nothing labelled', async () => {
@@ -441,5 +488,43 @@ describe('outcome labels (#1659)', () => {
     expect(entries).toHaveLength(CALIBRATION_MIN_LABELS)
     // No change of the judge, no second run.
     expect(await queueStale(getDb(), current, NOW)).toBe(0)
+  })
+})
+
+describe('the band an efficiency judge is shown (#1812)', () => {
+  it("reads the role's mean and upper band over the period, and whether the pass ran out of time", async () => {
+    const taskId = await aTask(1)
+    for (let i = 0; i < 7; i++) await aPass(taskId, { costUsd: 1 + (i % 2) })
+    // Another role, a conversation and a pass outside the period make no part of the builder's band.
+    await aPass(taskId, { role: 'merger', costUsd: 50 })
+    await aPass(taskId, { conversation: true, costUsd: 50 })
+    await aPass(taskId, { costUsd: 50, at: new Date(NOW.getTime() - 60 * 24 * HOUR) })
+    const last = await aPass(taskId, { costUsd: 1 })
+
+    const band = await passBandOf(getDb(), last, NOW)
+    expect(band).toMatchObject({ role: 'builder', outOfTime: false })
+    expect(band?.cost?.mean).toBeCloseTo(11 / 8)
+    expect(band?.cost?.upper).toBeGreaterThan(band!.cost!.mean)
+    expect(band?.steps).toEqual({ mean: 2, upper: 2 })
+
+    await getDb()
+      .insert(stageEvent)
+      .values({
+        taskId,
+        stage: 'failed',
+        detail: { error: 'the agent did not finish: it timed out after 40 minutes' },
+        at: new Date(NOW.getTime() - HOUR / 2),
+      })
+    expect((await passBandOf(getDb(), last, NOW))?.outOfTime).toBe(true)
+  })
+
+  it('gives no band for a pass with no task, and says when the role has too few passes', async () => {
+    expect(await passBandOf(getDb(), 999, NOW)).toBeUndefined()
+    const only = await aPass(await aTask(1), { costUsd: 1 })
+    expect(await passBandOf(getDb(), only, NOW)).toMatchObject({
+      role: 'builder',
+      cost: undefined,
+      steps: undefined,
+    })
   })
 })

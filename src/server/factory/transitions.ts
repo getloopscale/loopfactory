@@ -1,6 +1,7 @@
 import { TASK_STAGES, type TaskStage } from '../db/schema'
 import type { RoutedCode } from '../ingest/decide'
 import { ADJUSTMENT_STATES, type AdjustmentState } from '../../shared/overlay'
+import type { GuideRefusal } from '../../shared/panel'
 
 /**
  * What happens to a task for every stage it can be in and every event that can reach it, in one place.
@@ -237,6 +238,18 @@ const GUIDE_MERGED = refuse(
 const GUIDE_NO_BRANCH = refuse(
   'the task has no branch on GitHub to continue: ask instead, or retry the task',
 )
+/**
+ * Each refusal a guide message can get, by a code the panel shows in the owner's language (#1817). The reason
+ * text stays the English one the server speaks; the code is what a translation is looked up by.
+ */
+export const GUIDE_REFUSALS = {
+  not_guidable: NOT_GUIDABLE,
+  ended: GUIDE_ENDED,
+  merged: GUIDE_MERGED,
+  no_branch: GUIDE_NO_BRANCH,
+  running: AGENT_RUNNING,
+  merging: MERGING,
+} as const satisfies Record<GuideRefusal, Outcome>
 /** A question changes nothing, so it is allowed wherever the agent has stopped; guiding sends the work back. */
 const converse =
   (guidable: boolean, notGuidable = NOT_GUIDABLE): Rule =>

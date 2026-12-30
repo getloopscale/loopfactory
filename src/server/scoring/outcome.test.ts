@@ -6,7 +6,10 @@ import {
   OUTCOME_SCORERS,
   outcomeLabels,
   outcomeValues,
+  roleBand,
   sentBackForAcceptance,
+  seriesBand,
+  timedOutRuns,
   upperBand,
   type OutcomeEvent,
   type OutcomePass,
@@ -233,5 +236,50 @@ describe('the scorers an outcome labels (#1659)', () => {
       tasks: [task(1)],
     })
     expect(labels).toEqual([])
+  })
+})
+
+describe('the band a pass is held to (#1812)', () => {
+  it('gives the mean and the upper band of a series, the same upper band the label uses', () => {
+    const values = [1, 2, 3, 4, 5, 6, 7]
+    const band = seriesBand(values)!
+    expect(band.mean).toBe(4)
+    expect(band.upper).toBe(upperBand(values))
+    expect(seriesBand([1, 2])).toBeUndefined()
+    expect(seriesBand(Array(BANDS.minBaselinePoints).fill(3))).toEqual({ mean: 3, upper: 3 })
+  })
+
+  it('reads one role, and counts no conversation and no quota stop', () => {
+    const extra = [
+      pass(1, 1, 'builder', 1, { conversation: true, costUsd: 100, steps: 900 }),
+      pass(2, 1, 'builder', 1, { quota: true, costUsd: 100, steps: 900 }),
+    ]
+    const band = roleBand([...period, ...extra], 'builder')
+    const builders = period.filter((p) => p.role === 'builder')
+    expect(band.cost).toEqual(seriesBand(builders.map((p) => p.costUsd!)))
+    expect(band.steps).toEqual(seriesBand(builders.map((p) => p.steps!)))
+    expect(band.cost!.mean).toBeCloseTo(1.09)
+    expect(roleBand(period, 'planner')).toEqual({ cost: undefined, steps: undefined })
+  })
+
+  it('names the passes that ran out of time, the last of each role before the failure', () => {
+    const passes = [
+      pass(1, 1, 'builder', 1),
+      pass(2, 1, 'builder', 3),
+      pass(3, 2, 'builder', 3),
+      pass(4, 1, 'builder', 9),
+    ]
+    const failed = (taskId: number, error: string) => ({
+      taskId,
+      stage: 'failed',
+      at: at(5),
+      detail: { error },
+    })
+    expect([
+      ...timedOutRuns(passes, [
+        failed(1, 'the agent did not finish: it timed out after 40 minutes'),
+        failed(2, 'the checks failed'),
+      ]),
+    ]).toEqual([2])
   })
 })

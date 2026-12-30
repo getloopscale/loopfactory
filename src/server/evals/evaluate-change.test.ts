@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FakeSandbox } from '../factory/fake-sandbox'
 import type { EvalCase } from './cases'
 import type { TrialReceipt } from './check-receipt'
 import type { Baseline, Comparison } from './compare'
-import { evaluationPassed, judgeTrial } from './evaluate-change'
+import * as identity from '../factory/build-identity'
+import { evaluationPassed, judgeTrial, trustedInputs, unavailableCause } from './evaluate-change'
 import type { Judgement } from './judge-case'
 
 const c: EvalCase = JSON.parse(readFileSync('evals/cases.json', 'utf8'))[0]
@@ -77,7 +78,7 @@ it('keeps unavailable and unverified deliveries out of the pass count', async ()
 })
 
 it('counts a failing reference test against an approved branch and removes repository access before checks', async () => {
-  const sandbox = new FakeSandbox((command) => {
+  const sandbox: FakeSandbox = new FakeSandbox((command) => {
     if (command.includes('prepare.cjs'))
       return {
         stdout: JSON.stringify({
@@ -87,9 +88,18 @@ it('counts a failing reference test against an approved branch and removes repos
         }),
       }
     if (command.includes('dd if=')) {
-      const failed = command.includes('judge-candidate')
+      // The phases share a report directory: the candidate's reports come after its checkout.
+      const failed = sandbox.ran.some((r) => r.command.includes('git checkout'))
       const status = failed ? 'failed' : 'passed'
+      // The nonce the host put beside the report, as the trusted reporter copies it (#1755).
+      const nonce = [...sandbox.backend.files].find(
+        ([path]) => path.endsWith('.nonce') && command.includes(path.slice(0, -'.nonce'.length)),
+      )?.[1]
       const report = {
+        nonce,
+        // No tripwire test of the judge's passed or went missing.
+        tripped: [],
+        unhandledErrors: 0,
         success: !failed,
         numFailedTests: Number(failed),
         numFailedTestSuites: Number(failed),
@@ -97,7 +107,8 @@ it('counts a failing reference test against an approved branch and removes repos
         numPassedTests: Number(!failed),
         testResults: [
           {
-            name: '/tmp/judge-work/answer.test.js',
+            // The trusted reporter names files relative to the checkout.
+            name: 'answer.test.js',
             status,
             assertionResults: [{ title: 'answer', ancestorTitles: [], status }],
           },
@@ -105,7 +116,9 @@ it('counts a failing reference test against an approved branch and removes repos
       }
       return { stdout: Buffer.from(JSON.stringify(report)).toString('base64') + '.' }
     }
-    if (command.startsWith('bwrap ') && command.includes('judge-candidate')) return { exitCode: 1 }
+    // The candidate's check: the trusted Vitest, which runs outside any jail.
+    if (command.includes(' --outputFile=') && command.includes('JUDGE_ROOT=/tmp/judge-candidate'))
+      return { exitCode: 1 }
   })
   const example = {
     ...c,
@@ -125,7 +138,7 @@ it('counts a failing reference test against an approved branch and removes repos
   expect(judged.comparison.regressions).toEqual([c.id])
   expect(sandbox.ran[0].egress[0].headers).toBeDefined()
   expect(
-    sandbox.ran.filter((r) => r.command.startsWith('bwrap ')).map((r) => r.egress[0].headers),
+    sandbox.ran.filter((r) => r.command.includes(' --outputFile=')).map((r) => r.egress[0].headers),
   ).toEqual([undefined, undefined])
 }, 15000)
 
@@ -222,7 +235,8 @@ describe('evaluationPassed', () => {
     'Could not apply the delivery',
     'Invalid candidate Vitest report',
     'Command timed out',
-    "the report runs with the candidate's identity and cannot prove a pass",
+    "The candidate Vitest report does not carry the run's nonce",
+    'The candidate exited with 1 where the reference exited with 0',
   ])('refuses a pass that leaves out a case judged unverified: %s', (reason) => {
     const left: Judgement = { status: 'unverified', reason }
     // Within the comparison's own tolerance, so only the pass rule can refuse it.
@@ -245,12 +259,128 @@ describe('evaluationPassed', () => {
     expect(evaluationPassed(receipt([], { now: empty, before: empty }))).toBe(false)
   })
 
-  // The trial judge records every case it measured as not passed, so it can never integrate on its own.
+  // The judge's `passed` is the only verdict judgeTrial counts as a pass (#1755).
+  it('passes what judgeTrial measures when the judge attests every case passed', async () => {
+    const run = async () => ({ delivery, transcript: Buffer.from(''), result: {}, receipt: {} })
+    const pass: Judgement = { status: 'passed', reason: 'every reference test passed' }
+    const judged = await judgeTrial('o/r', delivery.sha, [c], baseline, access, signal, run, async () => pass)
+    expect(judged.comparison).toMatchObject({
+      ok: true,
+      unmeasured: [],
+      regressions: [],
+      now: { cases: 1, passed: 1 },
+    })
+    expect(evaluationPassed({ ...receipt(), ...judged })).toBe(true)
+  })
+
+  it('refuses a trial where one case passed and another was not attested', async () => {
+    const run = async () => ({ delivery, transcript: Buffer.from(''), result: {}, receipt: {} })
+    const other = { ...c, id: 'second' }
+    const verdicts: Judgement[] = [
+      { status: 'passed', reason: 'every reference test passed' },
+      { status: 'unverified', reason: "The candidate Vitest report does not carry the run's nonce" },
+    ]
+    const judged = await judgeTrial(
+      'o/r',
+      delivery.sha,
+      [c, other],
+      { ...baseline, results: [...baseline.results, { ...baseline.results[0], id: other.id }] },
+      access,
+      signal,
+      run,
+      async () => verdicts.shift()!,
+    )
+    expect(judged.comparison.now).toMatchObject({ passed: 1 })
+    expect(evaluationPassed({ ...receipt(), ...judged })).toBe(false)
+  })
+
+  // A judge that cannot attest a pass records every case it measured as not passed: it never integrates on its own.
   it('never passes what judgeTrial measures with a judge that cannot attest a pass', async () => {
     const run = async () => ({ delivery, transcript: Buffer.from(''), result: {}, receipt: {} })
     for (const verdict of [failed, { status: 'unverified' as const, reason: 'cannot prove' }]) {
       const judged = await judgeTrial('o/r', delivery.sha, [c], baseline, access, signal, run, async () => verdict)
       expect(evaluationPassed({ ...receipt(), ...judged })).toBe(false)
     }
+  })
+})
+
+describe('trustedInputs (#1805)', () => {
+  afterEach(() => vi.restoreAllMocks())
+  const head = 'b'.repeat(40)
+  const release = 'c'.repeat(40)
+  const quick = { id: 'q', quick: true }
+  const pinned = { commit: 'base', results: [{ id: 'q', passed: true }] }
+  const releaseHead = 'd'.repeat(40)
+  const github = (held: boolean, onRelease = false) => ({
+    token: async () => 'host',
+    api: {
+      branchHead: vi.fn(async (_r: string, _t: string, branch: string) =>
+        branch === 'stable' ? releaseHead : head,
+      ),
+      defaultBranch: vi.fn(async () => 'stable'),
+      contains: vi.fn(async (_r: string, _t: string, of: string) => (of === head ? held : onRelease)),
+      readFile: vi.fn(async (_r: string, _t: string, path: string, _ref: string) =>
+        JSON.stringify(path === 'evals/cases.json' ? [quick, { id: 'slow' }] : pinned),
+      ),
+    },
+  })
+  const call = (g: ReturnType<typeof github>) => trustedInputs(g as never, 'o/r', 'work')
+
+  it('reads the inputs at the head when the worker runs it', async () => {
+    vi.spyOn(identity, 'buildCommit').mockReturnValue(head)
+    const g = github(false)
+    expect(await call(g)).toEqual({
+      trustedCommit: head,
+      integrationHead: head,
+      quick: [quick],
+      baseline: pinned,
+    })
+    expect(g.api.contains).not.toHaveBeenCalled()
+  })
+
+  it('reads the inputs at a worker build the integration branch holds', async () => {
+    vi.spyOn(identity, 'buildCommit').mockReturnValue(release)
+    const g = github(true)
+    expect(await call(g)).toMatchObject({ trustedCommit: release, integrationHead: head })
+    expect(g.api.contains).toHaveBeenCalledWith('o/r', 'host', head, release)
+    for (const path of ['evals/cases.json', 'evals/baseline.json'])
+      expect(g.api.readFile).toHaveBeenCalledWith('o/r', 'host', path, release)
+  })
+
+  it('reads the inputs at a release merge commit only the release branch holds', async () => {
+    vi.spyOn(identity, 'buildCommit').mockReturnValue(release)
+    const g = github(false, true)
+    expect(await call(g)).toMatchObject({ trustedCommit: release, integrationHead: head })
+    expect(g.api.defaultBranch).toHaveBeenCalledWith('o/r', 'host')
+    expect(g.api.contains).toHaveBeenCalledWith('o/r', 'host', releaseHead, release)
+    for (const path of ['evals/cases.json', 'evals/baseline.json'])
+      expect(g.api.readFile).toHaveBeenCalledWith('o/r', 'host', path, release)
+  })
+
+  it('reads the release branch the owner named instead of the default branch', async () => {
+    vi.spyOn(identity, 'buildCommit').mockReturnValue(release)
+    const g = github(false, true)
+    g.api.branchHead.mockImplementation(async (_r, _t, branch) => (branch === 'named' ? releaseHead : head))
+    await trustedInputs(g as never, 'o/r', 'work', { releaseBranch: 'named' })
+    expect(g.api.defaultBranch).not.toHaveBeenCalled()
+    expect(g.api.branchHead).toHaveBeenCalledWith('o/r', 'host', 'named')
+  })
+
+  it.each([null, 'short', release])('refuses a worker build %s neither branch holds', async (build) => {
+    vi.spyOn(identity, 'buildCommit').mockReturnValue(build)
+    const g = github(false)
+    await expect(call(g)).rejects.toThrow('Unverified integration build')
+    expect(g.api.readFile).not.toHaveBeenCalled()
+  })
+
+})
+
+describe('unavailableCause (#1805)', () => {
+  it('redacts a credential and cuts a long cause', () => {
+    const cause = unavailableCause(new Error(`Authorization: Bearer abc123secret\n${'x'.repeat(1000)}`))
+    expect(cause).not.toContain('abc123secret')
+    expect(cause).toContain('[redacted]')
+    expect(Buffer.byteLength(cause)).toBeLessThanOrEqual(300)
+    expect(unavailableCause('plain')).toBe('plain')
   })
 })

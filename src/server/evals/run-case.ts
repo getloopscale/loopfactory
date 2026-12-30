@@ -460,7 +460,7 @@ class CaseRun {
         : builder.resume!(
             this.backend,
             this.sessionId!,
-            this.agentInput(implementPlanPrompt({ discarded }), Infinity, 'builder'),
+            this.agentInput(implementPlanPrompt({ discarded, askQuestions: false }), Infinity, 'builder'),
           )
     }, builder)
     this.settle(result, 'the agent did not finish')

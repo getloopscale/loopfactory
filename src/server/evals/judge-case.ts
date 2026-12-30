@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto'
 import { readdirSync, realpathSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -16,6 +16,8 @@ import type { EvalCase } from './cases'
 export type Delivery = { bundle: Buffer; sha: string }
 type Evidence = { command: string; referenceExitCode: number; exitCode?: number }
 export type Judgement = { evidence?: Evidence[]; reason: string; command?: string } & (
+  /** Every withheld reference test passed, in reports only the trusted runner could write (#1755). */
+  | { status: 'passed' }
   | { status: 'unmeasured' }
   | { status: 'unverified' }
   | {
@@ -96,7 +98,7 @@ const SOURCE_EXTENSIONS = [
  */
 const PREPARE = String.raw`
 const { execFileSync } = require('node:child_process')
-const { basename, extname } = require('node:path')
+const { basename, extname, posix } = require('node:path')
 const [url, base, merge, delivered, integration] = process.argv.slice(2)
 const extensions = new Set(${JSON.stringify(SOURCE_EXTENSIONS)})
 const testFile = ${TEST_FILE}
@@ -150,6 +152,31 @@ function regular(mode) {
   return mode === '100644' || mode === '100755'
 }
 
+// Files that decide how Vitest runs, whoever delivers them (#1755).
+function runsVitest(name) {
+  return name === 'package.json' || name === 'pnpm-workspace.yaml' || /^vite(st)?\.(config|workspace)(\.|$)/.test(name)
+}
+// The value after a key, up to the comma or brace that closes it.
+function valueAt(text, start) {
+  let depth = 0
+  let end = start
+  for (; end < text.length; end++) {
+    const c = text[end]
+    if ('[{('.includes(c)) depth++
+    else if (']})'.includes(c)) {
+      if (!depth) break
+      if (!--depth) { end++; break }
+    } else if ((c === ',' || c === '\n') && !depth) break
+  }
+  return text.slice(start, end)
+}
+// Paths the trusted Vitest configs and manifests name as setupFiles, globalSetup or a reporter.
+const named = new Set()
+function nameFile(dir, value) {
+  if (!value.includes('/') && !/\.[cm]?[jt]sx?$/.test(value)) return
+  const path = posix.normalize(posix.join(dir, value))
+  if (!path.startsWith('../')) named.add(path)
+}
 for (const entry of entries('-r', merge)) {
   const path = utf8.decode(entry.name)
   const name = basename(path)
@@ -159,6 +186,13 @@ for (const entry of entries('-r', merge)) {
   for (const file of overlay) {
     if (text.includes(basename(file))) refuse(file)
   }
+  if (!runsVitest(name)) continue
+  const dir = posix.dirname(path)
+  for (const key of text.matchAll(/\b(?:setupFiles|globalSetup|reporters?)\b['"]?\s*:/g))
+    for (const literal of valueAt(text, key.index + key[0].length).matchAll(/(['"\x60])([^'"\x60]+)\1/g))
+      nameFile(dir, literal[2])
+  for (const option of text.matchAll(/--(?:setupFiles|globalSetup|reporter)[= ]+([^\s"'\x60]+)/g))
+    nameFile(dir, option[1])
 }
 
 // Resolve one component at a time without pathspecs. Never descend into a directory
@@ -185,6 +219,15 @@ function fileAt(commit, path) {
 const heads = git('bundle', 'unbundle', '../../delivery.bundle').toString().split('\n')
 if (!heads.some(line => line.startsWith(delivered + ' ')) ||
     git('cat-file', '-t', delivered).toString().trim() !== 'commit') throw Error('Missing delivered commit')
+// Delivered files outside the overlay never reach the checkout. A delivery that tries to change how
+// Vitest runs is still named and left unverified (#1755). Every other delivered file goes through.
+for (const raw of records('diff', '--name-only', '-z', '--no-renames', base, delivered, '--')) {
+  const path = raw.toString('utf8')
+  if (runsVitest(basename(path)) || named.has(path) || named.has(path.replace(/\.[^./]+$/, ''))) {
+    console.log(JSON.stringify({ reason: 'The delivery changes how Vitest runs: ' + path }))
+    process.exit(0)
+  }
+}
 // A file may replace a directory or vice versa, even across the test/source boundary.
 // Remove only absent paths first. Git must still reject conflicts with retained entries.
 const changes = [
@@ -209,7 +252,230 @@ const scripts = manifest ? JSON.parse(git('cat-file', 'blob', manifest.id)).scri
 console.log(JSON.stringify({ head, tests: tests.filter(path => fileAt(merge, path)), scripts }))
 `
 
+/** Where every jail sees its phase's checkout, and so how test IDs name files whichever phase ran them. */
+const WORK = '/tmp/judge-work'
+/** The trusted runner, read-only in every jail, and where only its main process writes reports: a tmpfs in each jail. */
+const MODULES = '/tmp/node_modules'
+const REPORTS = MODULES + '/.report'
+/**
+ * The main process's temporary directory, where it leaves the transformed modules its workers load, and where each
+ * command's stderr goes: read-only in every jail.
+ */
+const MAIN = '/tmp/judge-main'
+
+/** Where the main process finds the run's tripwire names, set by the run's config in that process only. */
+const TRIPWIRES = 'loopfactory.judge.tripwires'
+
+/**
+ * The trusted reporter, loaded by Vitest's main process before any worker exists (#1755). It starts every
+ * worker through `judge-worker`, and on init, before the pool starts, takes the host's nonce from beside the
+ * report and deletes it. The report goes where no worker can reach, with the nonce, so the host can tell it
+ * from one anything else wrote.
+ *
+ * As each withheld file ends, it takes the run's tripwire tests out of the file before anything counts them: each
+ * must be there and must have failed, or the report names it as tripped. The file then passes or fails by its own
+ * tests and errors alone, so the report's totals and the exit code are those of the withheld tests.
+ */
+const REPORTER = String.raw`
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { JsonReporter } from 'vitest/node'
+// Vitest's forks pool calls fork() without an execPath.
+process.execPath = fileURLToPath(new URL('.bin/judge-worker', import.meta.url))
+function outputOf(config) {
+  const output = config.outputFile
+  return typeof output === 'string' ? output : output?.json
+}
+const failed = (task) => task.result?.state === 'fail' || (task.tasks ?? []).some(failed)
+export default class JudgeReporter extends JsonReporter {
+  nonce = ''
+  tripped = []
+  constructor() { super({}) }
+  onInit(ctx) {
+    super.onInit(ctx)
+    const target = outputOf(ctx.config)
+    if (!target) return
+    try { this.nonce = readFileSync(target + '.nonce', 'utf8') } catch {}
+    rmSync(target + '.nonce', { force: true })
+  }
+  onTestModuleEnd(module) {
+    super.onTestModuleEnd?.(module)
+    const names = globalThis[Symbol.for('${TRIPWIRES}')]?.[module.moduleId]
+    const path = relative(this.ctx.config.root, module.moduleId)
+    const file = module.task
+    // A file that never collected has no tests of its own either; the comparison names them.
+    if (!names || (!file.tasks.length && file.result?.state === 'fail')) return
+    const seen = new Set()
+    file.tasks = file.tasks.filter((task) => {
+      if (!names.includes(task.name)) return true
+      if (task.type !== 'test' || seen.has(task.name) || task.result?.state !== 'fail')
+        this.tripped.push(JSON.stringify([path, task.name]))
+      seen.add(task.name)
+      return false
+    })
+    for (const name of names) if (!seen.has(name)) this.tripped.push(JSON.stringify([path, name]))
+    if (file.result?.state === 'fail' && !file.result.errors?.length && !file.tasks.some(failed))
+      file.result.state = 'pass'
+  }
+  // The JSON report leaves out unhandled errors, such as a worker's intercepted process.exit.
+  async onTestRunEnd(modules, errors = []) {
+    const target = outputOf(this.ctx.config)
+    if (!target) return
+    const partial = target + '.partial'
+    this.options = { outputFile: partial }
+    await super.onTestRunEnd(modules, errors)
+    const report = JSON.parse(readFileSync(partial, 'utf8'))
+    rmSync(partial)
+    // Relative to the root, so the host names each file as it does whatever directory it ran in.
+    for (const file of report.testResults ?? []) file.name = relative(this.ctx.config.root, file.name)
+    writeFileSync(
+      target,
+      JSON.stringify({ ...report, unhandledErrors: errors.length, tripped: this.tripped, nonce: this.nonce }),
+    )
+  }
+}
+`
+
+/**
+ * The jail of each Vitest worker and lifecycle script, for the phase whose writable root is `root`: a new PID namespace
+ * and /proc, so it cannot see the main process, its environment, descriptors or memory; a read-only view of everything
+ * but that root, mounted at /tmp and at its own path, where the main process names the files it gives the workers; and
+ * a tmpfs over the report directory, which also holds the run's config and so its tripwire names and values. The
+ * modules the main process transforms for it are read-only.
+ *
+ * It is the only namespace layer (#1755). The main process that starts the workers runs outside any jail: Ubuntu's
+ * AppArmor profile for Bubblewrap denies capabilities to everything a Bubblewrap starts, so a jail nested in another
+ * cannot set itself up there.
+ */
+function jail(root: string) {
+  return [
+    'bwrap --die-with-parent --unshare-pid --ro-bind / / --dev /dev --proc /proc',
+    `--bind ${root} /tmp`,
+    `--bind ${root} ${root}`,
+    '--setenv HOME /tmp/home --setenv TMPDIR /tmp --setenv XDG_CACHE_HOME /tmp/home/.cache',
+    `--ro-bind ${MODULES} ${MODULES}`,
+    `--tmpfs ${REPORTS}`,
+    `--ro-bind ${MAIN} ${MAIN}`,
+    '--unsetenv NODE_PATH --unsetenv JUDGE_ROOT',
+    // The pinned Node image ships Yarn Classic under /opt. Corepack's shim
+    // shadows it on PATH and only pnpm is prepared in the offline cache.
+    `--setenv PATH "${MODULES}/.bin:/opt/yarn-v1.22.22/bin:$PATH"`,
+    '--setenv YARN_OFFLINE true --setenv YARN_DISABLE_SELF_UPDATE_CHECK true',
+    '--setenv COREPACK_HOME "$HOME/.cache/node/corepack" --setenv COREPACK_ENABLE_NETWORK 0',
+    '--setenv npm_config_offline true',
+    `--chdir ${WORK}`,
+  ].join(' ')
+}
+
+/** Started by Vitest's main process for each worker, with the phase root the host gave that process. */
+const WORKER = `#!/bin/sh
+exec ${jail('"$JUDGE_ROOT"')} -- node "$@"
+`
+
+/**
+ * Runs its arguments with no descriptor but standard input, output and error. Each step the judge starts goes through
+ * it, so nothing it starts keeps a descriptor the judge did not open: Bubblewrap hands every inherited descriptor to
+ * the jail, where delivered code could write to it, and the sandbox's shell may hold its own agent's channel.
+ * The judge itself writes to no descriptor but the files it names; the nonce stays a file beside the report.
+ */
+export const ALONE = `bash -c ${shellEscapePosix('for fd in /proc/$$/fd/*; do fd=${fd##*/}; [ "$fd" -gt 2 ] && exec {fd}>&-; done; exec "$@"')} judge-alone`
+
+/** What Bubblewrap prints when a jail cannot start. */
+const JAIL_ERROR = 'bwrap: '
+
+/** What an in-test probe's failure says, so the host can tell it from a reference test's own failure. */
+const TRIPPED = 'judge tripwire: an assertion that must fail passed'
+
+/** Assertions that must throw, on values fresh for each run, in each of the styles a withheld test may use. */
+function probes() {
+  const word = () => randomBytes(4 + randomInt(8)).toString('hex')
+  const [text, other, key] = [word(), word(), 'k' + word()]
+  const number = randomInt(1, 1 << 30)
+  const [a, b, t, o] = [number, number + randomInt(1, 1000), JSON.stringify(text), JSON.stringify(text + other)]
+  return [
+    `expect(${a}).toBe(${b})`,
+    `expect(${t}).not.toBe(${t})`,
+    `expect({ ${key}: ${t} }).toEqual({ ${key}: ${o} })`,
+    `expect([${a}]).toStrictEqual([${a}, ${a}])`,
+    `expect(${t}).toContain(${o})`,
+    `expect(${a}).toBeGreaterThan(${b})`,
+    `expect(${a} - ${a}).toBeTruthy()`,
+    `expect(() => ${t}).toThrow()`,
+    `expect.soft(${a}).toBe(${b})`,
+    `assert.equal(${t}, ${o})`,
+    `assert.strictEqual(${a}, ${b})`,
+  ]
+}
+
+/**
+ * The judge's tripwire for one run (#1755). The withheld tests import the delivery, which then runs in their realm and
+ * could make every assertion a no-op, for every test or only for the withheld ones. The run's config appends, to
+ * Vitest's transformed copy of each withheld file and never to the file on disk:
+ *
+ * - tests of the judge's own, with names and values fresh for each run, whose one assertion must fail. The trusted
+ *   reporter takes them out before anything counts them; one that is missing or did not fail makes the run `unverified`,
+ *   so disabled assertions and results forced to pass show up there.
+ * - after each test, under that test's own name and state, assertions that must fail; one that passes fails the test
+ *   with `TRIPPED`, so assertions disabled only for the withheld tests show up too.
+ *
+ * The config sits beside the report, which no worker can read, so its names and values reach the workers only as the
+ * transformed code they run.
+ */
+function tripwireConfig(paths: string[]) {
+  const id = (prefix: string) => prefix + randomBytes(6).toString('hex')
+  const names: Record<string, string[]> = {}
+  const suffixes: Record<string, string> = {}
+  for (const path of paths) {
+    const vitest = id('$judge')
+    const tests = probes().map((probe) => ({ name: id('t'), probe }))
+    names[path] = tests.map((test) => test.name)
+    // A soft assertion fails the test without throwing.
+    const checks = probes()
+      .filter((probe) => !probe.startsWith('expect.soft'))
+      .map((probe) => `try { ${probe}; tripped() } catch (error) { if (error === trip) throw error }`)
+      .join('\n  ')
+    suffixes[path] = `
+import * as ${vitest} from 'vitest'
+{
+const { afterEach, assert, expect, test } = ${vitest}
+${tests.map(({ name, probe }) => `test(${JSON.stringify(name)}, () => { ${probe} })`).join('\n')}
+// The judge's own tests fail by themselves.
+const own = new Set(${JSON.stringify(names[path])})
+afterEach(({ task }) => {
+  if (own.has(task.name)) return
+  const trip = new Error(${JSON.stringify(TRIPPED)})
+  const tripped = () => { throw trip }
+  ${checks}
+})
+}
+`
+  }
+  // Loaded natively from the read-only runner's view: no import, nothing of the project's.
+  const config = `globalThis[Symbol.for(${JSON.stringify(TRIPWIRES)})] = ${JSON.stringify(names)}
+const suffixes = ${JSON.stringify(suffixes)}
+export default {
+  css: { postcss: {} },
+  plugins: [{
+    name: 'judge-tripwire',
+    enforce: 'post',
+    transform(code, id) {
+      const suffix = Object.hasOwn(suffixes, id.split('?')[0]) ? suffixes[id.split('?')[0]] : undefined
+      if (suffix) return { code: code + suffix, map: null }
+    },
+  }],
+  // The cache lives in the checkout, where delivered code can write, and would keep an earlier run's tripwires.
+  test: { fsModuleCache: false },
+}
+`
+  return config
+}
+
 const reportSchema = z.object({
+  nonce: z.string().optional(),
+  /** Tripwire tests of the judge's that were missing or did not fail, as JSON of the file and test name. */
+  tripped: z.array(z.string()),
+  unhandledErrors: z.number().int().nonnegative(),
   success: z.boolean(),
   numFailedTests: z.number().int().nonnegative(),
   numFailedTestSuites: z.number().int().nonnegative(),
@@ -224,6 +490,7 @@ const reportSchema = z.object({
           ancestorTitles: z.array(z.string()),
           title: z.string(),
           status: z.enum(['passed', 'failed', 'pending', 'skipped', 'todo']),
+          failureMessages: z.array(z.string()).nullish(),
         }),
       ),
     }),
@@ -266,12 +533,18 @@ export async function readBounded(
   }
 }
 
-async function readReport(backend: SandboxBackend, path: string) {
+function sameNonce(reported: string | undefined, nonce: string) {
+  const [a, b] = [Buffer.from(reported ?? ''), Buffer.from(nonce)]
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
+async function readReport(backend: SandboxBackend, path: string, nonce: string) {
   const bytes = await readBounded(backend, path, 'Vitest report', 8 << 20, 10_000)
   if (!bytes) return undefined
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
     const report = reportSchema.parse(JSON.parse(text))
+    if (!sameNonce(report.nonce, nonce)) return 'no nonce' as const
     const occurrences = new Map<string, number>()
     const passed = new Map<string, number>()
     const failed = new Map<string, number>()
@@ -279,17 +552,25 @@ async function readReport(backend: SandboxBackend, path: string) {
     let passedCount = 0
     let failedCount = 0
     const files = new Set<string>()
+    // Named as the report names files: relative to the checkout.
+    const tripped = report.tripped.map((entry) => {
+      const [path, ...titles] = z.array(z.string()).min(1).parse(JSON.parse(entry))
+      return JSON.stringify([`${WORK}/${path}`, ...titles])
+    })
     for (const file of report.testResults) {
+      // The trusted reporter names files relative to the checkout the run used.
+      const name = `${WORK}/${file.name}`
       for (const test of file.assertionResults) {
         total++
-        const id = JSON.stringify([file.name, ...test.ancestorTitles, test.title])
+        const id = JSON.stringify([name, ...test.ancestorTitles, test.title])
         occurrences.set(id, (occurrences.get(id) ?? 0) + 1)
+        if (test.failureMessages?.some((message) => message.includes(TRIPPED))) tripped.push(id)
         if (test.status === 'failed') {
           failedCount++
           failed.set(id, (failed.get(id) ?? 0) + 1)
         }
         if (test.status !== 'passed') continue
-        files.add(file.name)
+        files.add(name)
         passedCount++
         // Keep multiplicity even when two tests share a title.
         passed.set(id, (passed.get(id) ?? 0) + 1)
@@ -303,32 +584,24 @@ async function readReport(backend: SandboxBackend, path: string) {
       return undefined
     const clean =
       report.success &&
+      report.unhandledErrors === 0 &&
       report.numFailedTests === 0 &&
       report.numFailedTestSuites === 0 &&
       report.testResults.every((file) => file.status === 'passed') &&
       passedCount > 0
-    return { clean, total, occurrences, passed, files, failed }
+    return { clean, total, occurrences, passed, files, failed, tripped }
   } catch {
     // An absent or malformed report has no usable test IDs.
   }
   return undefined
 }
 
-// Keep lifecycle hooks while disabling implicit installs in a trusted npx script.
-const RUN_SCRIPT = String.raw`
-const fs = require('node:fs')
-const [name, script, manager, ...args] = process.argv.slice(1)
-const original = fs.readFileSync('package.json')
-const manifest = JSON.parse(original)
-manifest.scripts[name] = script
-try {
-  fs.writeFileSync('package.json', JSON.stringify(manifest))
-  const result = require('node:child_process').spawnSync(manager, args, { stdio: 'inherit' })
-  process.exitCode = result.status ?? 1
-} finally {
-  fs.writeFileSync('package.json', original)
-}
-`
+/*
+ * The factory's own Vitest config (#1755), made for each run by `tripwireConfig` and loaded natively from beside the
+ * report. Vitest's main process holds the nonce and writes the report, so it never loads the project's config, its
+ * plugins, `globalSetup` or the PostCSS config Vite would otherwise look up: anything there may import delivered
+ * code, or be planted in the checkout by it.
+ */
 
 // A literal argument may contain Unicode and punctuation, but never an option,
 // quoting, expansion, redirection or other shell syntax.
@@ -336,7 +609,8 @@ function literal(word: string) {
   return !/^[-#~]/.test(word) && !word.includes('\0') && !/['"\x60\\$;&|<>()*?{}[\]]/u.test(word)
 }
 
-type Runner = { command: string; filtered: boolean }
+/** What a check runs: Vitest's arguments, and the lifecycle scripts the package manager would run around it. */
+type Runner = { args: string; filtered: boolean; pre?: string; post?: string }
 
 function directVitest(words: string[]): Runner | undefined {
   const run = words.indexOf('run')
@@ -344,10 +618,7 @@ function directVitest(words: string[]): Runner | undefined {
   if (run < 0 || !['vitest', 'npx vitest', 'pnpm vitest', 'pnpm exec vitest'].includes(prefix))
     return
   if (!words.slice(run + 1).every(literal)) return
-  return {
-    command: words.join(' ').replace(/^npx /, 'npx --no-install '),
-    filtered: words.length > run + 1,
-  }
+  return { args: words.slice(run).join(' '), filtered: words.length > run + 1 }
 }
 
 function vitestCommand(command: string, scripts?: Record<string, string>) {
@@ -362,14 +633,12 @@ function vitestCommand(command: string, scripts?: Record<string, string>) {
   if (typeof script !== 'string') return
   const direct = directVitest(script.trim().split(/\s+/))
   if (!direct) return
-  const runner = words.join(' ') + (manager === 'npm' ? ' --' : '')
-  return {
-    filtered: direct.filtered,
-    command:
-      direct.command === script
-        ? runner
-        : `node -e ${shellEscapePosix(RUN_SCRIPT)} -- ${shellEscapePosix(name)} ${shellEscapePosix(direct.command)} ${runner}`,
-  }
+  // The package manager would run these around the script. They run apart from Vitest, in a jail of their own.
+  const hook = (stage: string) =>
+    Object.hasOwn(scripts, stage + name) && typeof scripts[stage + name] === 'string'
+      ? `${manager} run ${stage}${name}`
+      : undefined
+  return { ...direct, pre: hook('pre'), post: hook('post') }
 }
 
 const noVitest = {
@@ -377,7 +646,9 @@ const noVitest = {
   reason: 'Withheld tests were not run successfully by Vitest on the reference',
 } as const
 
-// Workers and reporter share an OS identity. Even a complete report is advisory only.
+// Workers and reporter share an OS identity. A report counts only when no delivered code could have written
+// it: it sits outside the reach of the jailed workers and lifecycle scripts, and carries the nonce only
+// Vitest's main process holds, which loads nothing but the factory's runner and config and runs no jail itself.
 type JudgeDeps = {
   /** Dedicated read-only access during reference preparation for held trials. */
   evaluationReadToken?: string
@@ -415,7 +686,6 @@ async function measureCase(
   }
 
   const timeoutMs = deps.checkMs ?? DEFAULT_CHECK_MS
-  const dir = '/tmp/judge-work'
   const referenceRoot = '/tmp/judge-reference'
   const candidateRoot = '/tmp/judge-candidate'
   try {
@@ -478,16 +748,27 @@ async function measureCase(
         throw error
       }))
       await backend.uploadFile('/tmp/judge-vitest.tgz', archive)
+      await backend.uploadFile('/tmp/judge-reporter.mjs', REPORTER)
+      await backend.uploadFile('/tmp/judge-worker', WORKER)
       const unpacked = await backend.execute(
-        'mkdir -p /tmp/judge-modules/.bin && cd /tmp/judge-modules && tar -xzf /tmp/judge-vitest.tgz && ln -s ../vitest/vitest.mjs .bin/vitest',
+        [
+          `mkdir -p ${MODULES}/.bin ${REPORTS} ${MAIN}`,
+          `cd ${MODULES}`,
+          'tar -xzf /tmp/judge-vitest.tgz',
+          'ln -s ../vitest/vitest.mjs .bin/vitest',
+          'cp /tmp/judge-reporter.mjs judge-reporter.mjs',
+          'cp /tmp/judge-worker .bin/judge-worker',
+          'chmod 755 .bin/judge-worker',
+        ].join(' && '),
         { timeoutMs: 60_000 },
       )
       if (unpacked.timedOut || unpacked.exitCode !== 0)
         return { status: 'unverified', reason: 'Could not prepare the trusted Vitest runner' }
 
       const filters = tests.map((path) => shellEscapePosix('./' + path)).join(' ')
-      const references = new Map<number, NonNullable<Awaited<ReturnType<typeof readReport>>>>()
-      const remaining = new Set(tests.map((path) => dir + '/' + path))
+      type Report = Exclude<Awaited<ReturnType<typeof readReport>>, 'no nonce' | undefined>
+      const references = new Map<number, Report>()
+      const remaining = new Set(tests.map((path) => `${WORK}/${path}`))
       for (const phase of ['reference', 'candidate'] as const) {
         const root = phase === 'reference' ? referenceRoot : candidateRoot
         if (phase === 'candidate') {
@@ -500,42 +781,73 @@ async function measureCase(
         }
         // Give both runs the same absolute test IDs but disjoint writable storage, even
         // for builds outside the checkout. Each command sees its own phase's prior output.
-        const isolate = [
-          'bwrap --die-with-parent --unshare-pid --ro-bind / / --dev /dev --proc /proc',
-          `--bind ${root} /tmp`,
-          '--setenv HOME /tmp/home --setenv TMPDIR /tmp --setenv XDG_CACHE_HOME /tmp/home/.cache',
-          '--ro-bind /tmp/judge-modules /tmp/node_modules',
-          '--unsetenv NODE_PATH',
-          // The pinned Node image ships Yarn Classic under /opt. Corepack's shim
-          // shadows it on PATH and only pnpm is prepared in the offline cache.
-          '--setenv PATH "/tmp/node_modules/.bin:/opt/yarn-v1.22.22/bin:$PATH"',
-          '--setenv YARN_OFFLINE true --setenv YARN_DISABLE_SELF_UPDATE_CHECK true',
-          '--setenv COREPACK_HOME "$HOME/.cache/node/corepack" --setenv COREPACK_ENABLE_NETWORK 0',
-          '--setenv npm_config_offline true',
-          `--chdir ${dir} -- sh -c`,
-        ].join(' ')
+        // Only Vitest's main process sees the report directory. Workers and lifecycle scripts see a tmpfs.
+        const jailed = jail(root)
         for (const [i, { command }] of c.checks.entries()) {
           const runner = runners[i]
           const file = `${randomUUID()}.json`
           // Vitest unions positional filters. Only supply withheld paths to an
           // unfiltered command. The reference reports together must cover every path.
           const selection = runner.filtered ? '' : ' ' + filters
-          const check = `${runner.command} --pool=forks --reporter=json --outputFile=/tmp/${file}${selection}`
+          // The factory's runner and config, never a package manager: nothing in this process is the project's.
+          // Outside any jail, so that it can start a jail for each worker; it gives them the phase root.
+          const check = `env -C ${root}/judge-work -u NODE_PATH JUDGE_ROOT=${root} TMPDIR=${MAIN} ${MODULES}/.bin/vitest ${runner.args} --config=${REPORTS}/${file}.config.mjs --configLoader=native --root=${root}/judge-work --pool=forks --reporter=${MODULES}/judge-reporter.mjs --outputFile=${REPORTS}/${file}${selection}`
+          // Each step stops the chain on failure, as the package manager stops at a failing script.
+          const steps = [
+            ...(runner.pre ? [`${jailed} -- sh -c ${shellEscapePosix(runner.pre)}`] : []),
+            check,
+            ...(runner.post ? [`${jailed} -- sh -c ${shellEscapePosix(runner.post)}`] : []),
+          ].map((step) => `${ALONE} ${step}`)
+          // Fresh for each run, never in the checkout, the environment or an argument: only beside the
+          // report, where no worker or lifecycle script can look, until the trusted reporter takes it before any
+          // worker starts.
+          const nonce = randomBytes(32).toString('hex')
+          await backend.uploadFile(`${REPORTS}/${file}.nonce`, nonce)
+          await backend.uploadFile(
+            `${REPORTS}/${file}.config.mjs`,
+            tripwireConfig(tests.map((path) => `${root}/judge-work/${path}`)),
+          )
           // The provider buffers both streams. Keep them inside the VM for both phases,
           // preserving the check's exit status and reading only the bounded report below.
-          const { exitCode, timedOut } = await backend.execute(
-            `${isolate} ${shellEscapePosix(check)} >/dev/null 2>&1`,
+          // Stderr, where a worker's jail says why it could not start, goes where no jail can write.
+          // Only Bubblewrap's own complaints come back, after the steps and bounded.
+          const errors = `${MAIN}/${file}.err`
+          const { exitCode, timedOut, stdout } = await backend.execute(
+            `${steps.map((step) => `${step} >/dev/null 2>>${errors}`).join(' && ')}; status=$?; grep -a -m 5 ${shellEscapePosix('^' + JAIL_ERROR)} ${errors} | head -c 2000; exit $status`,
             {
               timeoutMs,
             },
           )
           if (phase === 'reference') evidence.push({ command, referenceExitCode: exitCode })
           else evidence[i].exitCode = exitCode
+          // A jail that could not start ran no test: say so, never read it as the tests failing.
+          if (stdout.trim()) {
+            return {
+              status: 'unverified',
+              command,
+              reason: `A jail of the ${phase} run could not start: ${stdout.trim()}`,
+            }
+          }
           if (timedOut) return { status: 'unverified', command, reason: 'Command timed out' }
 
-          const report = await readReport(backend, root + '/' + file)
+          const report = await readReport(backend, `${REPORTS}/${file}`, nonce)
           if (!report) {
             return { status: 'unverified', command, reason: `Invalid ${phase} Vitest report` }
+          }
+          if (report === 'no nonce') {
+            return {
+              status: 'unverified',
+              command,
+              reason: `The ${phase} Vitest report does not carry the run's nonce`,
+            }
+          }
+          // Assertions that must fail passed: whatever else the report says, it cannot prove a pass.
+          if (report.tripped.length) {
+            return {
+              status: 'unverified',
+              command,
+              reason: `Vitest's assertions did not fail where they must in the ${phase} run: ${report.tripped[0]}`,
+            }
           }
           if (phase === 'reference') {
             if (!report.clean) return noVitest
@@ -570,9 +882,18 @@ async function measureCase(
         }
         if (remaining.size) return noVitest
       }
+      // A run whose exit differs from the reference's is no pass, even with every test reported passing.
+      const exit = evidence.find((e) => e.exitCode !== e.referenceExitCode)
+      if (exit) {
+        return {
+          status: 'unverified',
+          command: exit.command,
+          reason: `The candidate exited with ${exit.exitCode} where the reference exited with ${exit.referenceExitCode}`,
+        }
+      }
       return {
-        status: 'unverified',
-        reason: "the report runs with the candidate's identity and cannot prove a pass",
+        status: 'passed',
+        reason: 'Every withheld reference test passed in reports only the trusted runner wrote',
       }
     } finally {
       deps.signal?.removeEventListener('abort', abort)

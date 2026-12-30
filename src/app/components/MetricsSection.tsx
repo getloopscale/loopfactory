@@ -1,5 +1,6 @@
 import { Table } from '@getloopscale/ui'
 import { Activity, TriangleAlert } from 'lucide-react'
+import { MetaLine } from 'loopzero-ui/meta-line'
 
 import type { MetricBand, MetricRow, MetricsReport } from '../../shared/panel'
 import { useCopy } from '../lib/copy'
@@ -16,6 +17,12 @@ const BAND: Record<MetricBand, string> = {
   act: 'text-destructive',
 }
 
+/**
+ * A column of short values: on one line, so the table keeps its four columns in a half-width pane and only the
+ * indicator's name wraps.
+ */
+const NOWRAP = 'whitespace-nowrap'
+
 function baseline(row: MetricRow): string {
   if (row.mean === null || row.sd === null) return '—'
   return `${metricValue(row.mean, row.unit)} ± ${metricValue(row.sd, row.unit)}`
@@ -26,6 +33,8 @@ export function MetricsSection() {
   const { t } = useCopy()
   const where = (repository: string) =>
     repository === '*' ? t.metrics.allRepositories : repository
+  // The server names an indicator in English; the panel names it in its own language, by the indicator's id.
+  const name = (metric: string, label: string) => t.metrics.labels[metric] ?? label
   const metrics = useResource<MetricsReport>('/api/panel/metrics', {
     stream: false,
     everyMs: 60_000,
@@ -42,27 +51,35 @@ export function MetricsSection() {
             <Table.Header>
               <Table.Row>
                 <Table.HeaderCell>{t.metrics.indicator}</Table.HeaderCell>
-                <Table.HeaderCell>{t.metrics.repository}</Table.HeaderCell>
-                <Table.HeaderCell>{t.metrics.day}</Table.HeaderCell>
-                <Table.HeaderCell align="right">{t.metrics.value}</Table.HeaderCell>
-                <Table.HeaderCell align="right">{t.metrics.baseline}</Table.HeaderCell>
-                <Table.HeaderCell>{t.metrics.band}</Table.HeaderCell>
+                <Table.HeaderCell align="right" className={NOWRAP}>
+                  {t.metrics.value}
+                </Table.HeaderCell>
+                <Table.HeaderCell align="right" className={NOWRAP}>
+                  {t.metrics.baseline}
+                </Table.HeaderCell>
+                <Table.HeaderCell className={NOWRAP}>{t.metrics.band}</Table.HeaderCell>
               </Table.Row>
             </Table.Header>
             <Table.Body>
               {data.rows.map((r) => (
                 <Table.Row key={`${r.metric}-${r.repository}`}>
-                  <Table.Cell className="font-medium">{r.label}</Table.Cell>
-                  <Table.Cell>{where(r.repository)}</Table.Cell>
-                  <Table.Cell className="font-mono text-xs">{r.day}</Table.Cell>
-                  <Table.Cell align="right" numeric>
+                  <Table.Cell>
+                    <span className="block font-medium">{name(r.metric, r.label)}</span>
+                    <MetaLine
+                      className="font-mono text-[11px] text-muted-foreground"
+                      items={[where(r.repository), r.day]}
+                    />
+                  </Table.Cell>
+                  <Table.Cell align="right" numeric className={NOWRAP}>
                     {metricValue(r.value, r.unit)}
                     <span className="text-xs text-muted-foreground"> ({r.samples})</span>
                   </Table.Cell>
-                  <Table.Cell align="right" numeric>
+                  <Table.Cell align="right" numeric className={NOWRAP}>
                     {baseline(r)}
                   </Table.Cell>
-                  <Table.Cell className={BAND[r.band]}>{t.metrics.bands[r.band]}</Table.Cell>
+                  <Table.Cell className={`${NOWRAP} ${BAND[r.band]}`}>
+                    {t.metrics.bands[r.band]}
+                  </Table.Cell>
                 </Table.Row>
               ))}
             </Table.Body>
@@ -96,7 +113,7 @@ export function MetricsSection() {
                 }
               >
                 <span className="block text-sm">
-                  <span className="font-medium">{s.label}</span>
+                  <span className="font-medium">{name(s.metric, s.label)}</span>
                   {t.metrics.brokeIn}
                   {where(s.repository)}
                   {t.metrics.broke}

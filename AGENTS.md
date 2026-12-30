@@ -226,6 +226,11 @@ reads that file, not a convention.
   `key:<name>`, and one outside it is a subject every policy refuses with 403 naming the scope it lacks. The scopes
   are a closed list of methods and paths (`SCOPE_RULES`); a new route a machine needs is a new rule there. No scope
   reaches the keys themselves (`ownerSession`) or a sign-in, and `redactSecrets` removes any `lfk_` value.
+- **A release that changes how the gate or the release check reach staging keeps the old way for one release (#1786).**
+  The self-deploy gate and the release check run the code of the release production runs, not of the release under
+  check, so the panel of release N must accept what they send in release N-1. `self-deploy/staging-sign-in.test.ts`
+  holds the panel to `RELEASED`, those requests written out by hand. Change it only in a release after the one that
+  starts sending the new form, once production runs it; that later release removes the old form from the panel.
 - **Approved work is merged by a job of its own.** When the review approves, `Run.approved` keeps the handover
   of work the factory never integrates (`heldFor`) and the settling of a closed pull request (`reopenedOrEmpty`),
   then enters `merge` and queues `merge-task` in one transaction (`enterMerge` in `factory/merge-task.ts`). The
@@ -494,12 +499,18 @@ reads that file, not a convention.
   pass before a send-back that stands (not a run that only merged the base), and the last builder pass of a task whose
   merge got a revert or whose release alone a release check found broken; it passes the builder passes of a task
   released with an approval in its first round. `efficiency` fails a pass out of time or above its role's upper band
-  (3 deviations over the period's mean, cost or stored steps) and passes one inside both of a finished task. A
+  (3 deviations over the period's mean, cost or stored steps) and passes one inside both of a finished task. An
+  `efficiency` judge is shown that band (#1812): `passBandOf` in `outcome-store.ts` reads its role's mean and upper
+  band of cost and steps over the same period, and whether the pass ran out of time, and `passFacts` prints them. A
   pass, the best judged label; a failure, the worst. An outcome not settled, or mixed (a finding on a release of
   several tasks), is no label. `verbosity` and `rework` get none, and `verbosity` is `calibrated: false`, so it never
   files. A person's label always wins: `saveLabel` replaces an outcome row, and the outcome never overwrites a
-  person's. A run copies every person's label and the newest outcome ones, `CALIBRATION_SET_MAX` in all; the
-  candidates keep only a person's labels.
+  person's. A run copies every person's label and outcome ones drawn by pass and fail (#1826, `drawCalibrationSet`):
+  every failure, newest first, up to half of `CALIBRATION_SET_MAX`, then the newest passes, `CALIBRATION_SET_MAX` in
+  all, and records how many of each it drew (`drawn_failing`, `drawn_passing`), so a scorer whose failures are rare is
+  still measured on enough of them. The set is not the production mix: the panel shows its share of failures
+  (`prevalence`) beside its agreement, and LoopTrace's calibration measures the production mix. The candidates keep
+  only a person's labels.
   With tracing on, LoopTrace calibrates each judge too (#1670). `recordVerdict` (`trace/verdict-store.ts`) queues an
   `export-trace` with `verdict` in the transaction that records a judged verdict, and the job sends one new span on
   the pass's trace with `eval.<evaluator>.label`, `abstain` for the label that could not tell (`trace/verdict.ts`),
@@ -715,14 +726,38 @@ reads that file, not a convention.
   `AGENT_CONFIGURATION` or under `src/server/agents/` (`heldForEvaluation`), or a quality gate or the test guard in
   `QUALITY_GATES` (`heldForReview`), approved work is handed over (`cause: agent_configuration`) as a draft pull
   request. A gate or any `CHECK_IMPLEMENTATION` file always goes straight to a person. For configuration alone,
-  `FACTORY_EVALUATION_MODE=trial` (default) queues one `evaluate-change` at a time before handover. The host judges
-  the bundles and records the comparison in the handover. Trial receipts never count as deploy passes.
+  `FACTORY_EVALUATION_MODE=trial` (default) queues one `evaluate-change` at a time before handover. The host reads
+  `evals/cases.json` and `evals/baseline.json` at its own build commit, which the integration branch or the release
+  branch (a release tag is a merge commit only it holds) must hold, judges
+  the bundles and records the comparison in the handover; an unavailable evaluation names its cause there and in the
+  log. Trial receipts never count as deploy passes.
   With `FACTORY_EVALUATION_MODE=auto`, the draft also keeps the `merge` detail the work would have been approved with
   (none when the issue asks for approval). An evaluation that passes (`evaluationPassed`) enters `merge` through
   `recordMerge`, pinned to the evaluated head, once the issue still has no `needs-approval` label, and its comparison
   and cost notes go on the pull request. To pass, the comparison must refuse nothing, leave nothing unmeasured and
-  count every case as passed; no verdict of the judge (`failed`, `unverified`, `unmeasured`) attests a pass, so it is
-  reported and never counts, and `judgeTrial` records no case as passed: with today's judge nothing is integrated. One whose integration head moved since it started is queued again,
+  count every case as passed; only the judge's `passed` attests a pass (`failed`, `unverified` and `unmeasured` are
+  reported and never count). `judgeCase` (`evals/judge-case.ts`) answers `passed` only from reports the delivery
+  cannot write: its trusted reporter runs in Vitest's main process, starts every worker in a bubblewrap jail of its
+  own (new PID namespace, a tmpfs over the report directory), and writes the report outside the phase's writable
+  root with a nonce the host made for that run. Vitest's main process loads only the factory's packed runner and
+  its own config (`--config`, never the project's config, plugins, `globalSetup` or PostCSS config), is started
+  without a package manager and in no jail itself: the workers' jails are the only namespace layer, since Ubuntu's
+  AppArmor profile for bubblewrap refuses a jail nested in another. Every step starts with only standard input, output
+  and error open (`ALONE`), since bubblewrap hands a jail every descriptor it inherits. A jail that cannot start makes the case
+  `unverified` with bubblewrap's error in the reason. The `pre` and `post` scripts a package manager would run around the check run
+  apart in a jail of their own that cannot see the report directory either; delivered Vitest configs, setup files, reporters and `package.json`
+  are `unverified`, naming the file, and a pass needs no unhandled error and the reference's exit code. The delivery's
+  code runs in the same worker and realm as the reference tests, so the judge's config, made for each run and kept
+  beside the report where no worker can read it, appends a tripwire to Vitest's transformed copy of each withheld file
+  (never the file on disk): tests of its own, with names and values fresh for the run, whose one assertion must fail,
+  which the trusted reporter takes out before anything counts them; and after each test, under that test's name,
+  assertions that must fail. A tripwire test that is missing or passes, or a probe that passes, makes the case
+  `unverified`. That stops a delivery that disables `expect` or `assert` on import, for every test or only for the
+  reference's by name, path or state, and one that forces failing results to pass. The fs module cache is off, since
+  it lives in the checkout. What it does not stop: same-realm code that tells the tripwire from the withheld tests
+  (by reading the withheld file or the transformed module, the stack, the shape of the names, or the values its own
+  functions returned) and rewrites only the withheld tests' results, through Vitest's runner state or the worker's
+  IPC channel. That takes code written against the judge itself, and the work still goes to a person for review. One whose integration head moved since it started is queued again,
   and anything else is handed over as in trial.
   Use a spending-limited `FACTORY_EVALUATION_E2B_API_KEY`, a dedicated `FACTORY_EVALUATION_CLAUDE_TOKEN` and
   `FACTORY_EVALUATION_GITHUB_TOKEN` with read access only to the factory and case repositories.

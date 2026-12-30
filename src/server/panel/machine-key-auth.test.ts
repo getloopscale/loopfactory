@@ -49,6 +49,25 @@ describe('a request with a machine key (#1756)', () => {
     expect(k.touched).toEqual([4])
   })
 
+  it('reaches the panel chat as the owner with the release check scope (#1816)', async () => {
+    const k = stored('release_check')
+    for (const [agent, method] of [
+      ['/api/agents/chat', 'POST'],
+      ['/api/agents/chat-codex', 'POST'],
+      ['/api/agents/chat/approve/appr_1', 'POST'],
+      ['/api/agents/chat-codex/approve/appr_1', 'POST'],
+      ['/api/agents/chat/runs/run_1/stream', 'GET'],
+    ]) {
+      const subject = await machineSubject(
+        request(agent, bearer(k.value), method),
+        k.lookup,
+        NOW,
+        silent,
+      )
+      expect(subject).toMatchObject({ id: 'owner', role: 'owner', actor: 'key:release_check key' })
+    }
+  })
+
   it('is a subject refused with the scope it lacks outside its scope', async () => {
     const k = stored('release_check')
     const subject = await machineSubject(

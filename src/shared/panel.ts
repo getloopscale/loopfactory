@@ -822,8 +822,14 @@ export type TaskDiff =
   | { state: 'no_pull_request' }
   | { state: 'ready'; pullRequestUrl: string; files: DiffFile[]; truncated: boolean }
 
-/** Whether the conversation box may offer `guide`, and why not. */
-export type GuideView = { available: boolean; reason?: string }
+/** Which refusal a guide message gets, so the panel says it in the owner's language (#1817). */
+export type GuideRefusal = 'not_guidable' | 'ended' | 'merged' | 'no_branch' | 'running' | 'merging'
+
+/**
+ * Whether the conversation box may offer `guide`, and why not: `why` names the refusal, `reason` is the server's
+ * English text, shown only when `why` is missing (an older server).
+ */
+export type GuideView = { available: boolean; reason?: string; why?: GuideRefusal }
 
 /**
  * What `GET /api/panel/inbox` answers: the tasks that wait for a person, and the assistants a provider refuses the
@@ -1736,6 +1742,15 @@ export type CalibrationRunView = {
   passFailRate: number | null
   /** The share of the passes a person failed that the judge passed; null when a person failed none. */
   falsePassRate: number | null
+  /**
+   * The share of failures in the set (#1826), null with no entry. A run draws failures apart from passes, so the set
+   * is not the production mix: its exact and pass-fail rates are read beside it, and LoopTrace's calibration measures
+   * the production mix.
+   */
+  prevalence: number | null
+  /** The failing and passing outcome labels the run drew; null for a run queued before it counted them. */
+  drawnFailing: number | null
+  drawnPassing: number | null
 }
 
 export type ScorerCalibrationView = {

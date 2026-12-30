@@ -4,7 +4,7 @@ import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
-import { ingress, stageEvent, task } from '../db/schema'
+import { ingress, repository, stageEvent, task } from '../db/schema'
 import * as identity from '../factory/build-identity'
 import { jobBackend } from '../factory/job-backend'
 import { evaluateChange, queueEvaluation } from './evaluate-change'
@@ -16,7 +16,7 @@ beforeAll(async () => {
   await jobBackend().migrate()
 })
 beforeEach(async () => {
-  await getPool().query('truncate loopzero_jobs,stage_event,task,ingress restart identity cascade')
+  await getPool().query('truncate loopzero_jobs,stage_event,task,ingress,repository restart identity cascade')
 })
 afterAll(() => getStorageManager().dispose())
 
@@ -48,7 +48,9 @@ const github = {
     convertToDraft: vi.fn(async () => {
       live.draft = true
     }),
-    branchHead: vi.fn(async () => trusted),
+    branchHead: vi.fn(async (_repo: string, _token: string, _branch: string): Promise<string | undefined> => trusted),
+    defaultBranch: vi.fn(async () => 'default'),
+    contains: vi.fn(async (_repo: string, _token: string, _head: string, _build: string) => false),
     readFile: vi.fn(async (_repo: string, _token: string, path: string, _ref: string) =>
       JSON.stringify(path === 'evals/cases.json' ? [quick, { id: 'slow' }] : baseline),
     ),
@@ -204,11 +206,72 @@ it('takes only quick cases and the baseline from the verified integration revisi
 it.each([null, 'c'.repeat(40)])(
   'refuses an unknown or different worker revision %s before spending',
   async (commit) => {
+    // A build with no commit, or one neither the integration nor the release branch holds: "Unverified integration build".
     vi.spyOn(identity, 'buildCommit').mockReturnValue(commit)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const run = vi.fn(async () => ({ error: 'wrong revision' }))
     const notice = await evaluateChange(getDb(), await queue(), signal, false, github, run)
     expect(run).not.toHaveBeenCalled()
-    expect(notice?.comment).toContain('unavailable')
+    expect(github.api.readFile).not.toHaveBeenCalled()
+    if (commit) expect(github.api.branchHead).toHaveBeenCalledWith('o/r', 'host', 'default')
+    expect(notice?.comment).toContain('Evaluation unavailable: Unverified integration build')
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Unverified integration build'))
+    warn.mockRestore()
+  },
+)
+
+it('runs the trial with the inputs read at a worker build the integration branch holds', async () => {
+  const release = 'c'.repeat(40)
+  vi.spyOn(identity, 'buildCommit').mockReturnValue(release)
+  github.api.contains.mockResolvedValueOnce(true)
+  const input = await queue()
+  const run = vi.fn(async () => ({ error: 'test' }))
+  await evaluateChange(getDb(), input, signal, false, github, run)
+  expect(github.api.contains).toHaveBeenCalledWith('o/r', 'host', trusted, release)
+  for (const path of ['evals/cases.json', 'evals/baseline.json'])
+    expect(github.api.readFile).toHaveBeenCalledWith('o/r', 'host', path, release)
+  expect(run).toHaveBeenCalledWith(
+    'o/r',
+    input,
+    signal,
+    { trustedCommit: release, quick: [quick], baseline },
+    expect.any(Function),
+  )
+})
+
+it.each([null, 'stable'])(
+  'runs the trial with the inputs read at a release merge commit the integration branch does not hold (release branch %s)',
+  async (saved) => {
+    // A release tag is a merge commit on the release branch, which the integration branch never holds.
+    if (saved) await getDb().insert(repository).values({ fullName: 'O/R', releaseBranch: saved })
+    const release = 'c'.repeat(40)
+    const releaseHead = 'd'.repeat(40)
+    const branch = saved ?? 'default'
+    vi.spyOn(identity, 'buildCommit').mockReturnValue(release)
+    github.api.branchHead.mockImplementation(async (_r, _t, name) =>
+      name === branch ? releaseHead : trusted,
+    )
+    github.api.contains.mockImplementation(async (_r, _t, head, build) => head === releaseHead && build === release)
+    try {
+      const input = await queue()
+      const run = vi.fn(async () => ({ error: 'test' }))
+      await evaluateChange(getDb(), input, signal, false, github, run)
+      expect(github.api.contains).toHaveBeenCalledWith('o/r', 'host', trusted, release)
+      expect(github.api.contains).toHaveBeenCalledWith('o/r', 'host', releaseHead, release)
+      expect(github.api.defaultBranch).toHaveBeenCalledTimes(saved ? 0 : 1)
+      for (const path of ['evals/cases.json', 'evals/baseline.json'])
+        expect(github.api.readFile).toHaveBeenCalledWith('o/r', 'host', path, release)
+      expect(run).toHaveBeenCalledWith(
+        'o/r',
+        input,
+        signal,
+        { trustedCommit: release, quick: [quick], baseline },
+        expect.any(Function),
+      )
+    } finally {
+      github.api.branchHead.mockImplementation(async () => trusted)
+      github.api.contains.mockImplementation(async () => false)
+    }
   },
 )
 
@@ -338,6 +401,17 @@ describe('in auto (#1482)', () => {
     expect(event.detail).toMatchObject({ ...merge, sha, evaluation: receipt })
     expect(await db.select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))).toEqual([])
     expect(await jobs('merge-task')).toEqual([{ input: { taskId: row.id, sha } }])
+  })
+
+  it('integrates a passing evaluation of a worker build behind the integration head, not queuing it again', async () => {
+    const release = 'c'.repeat(40)
+    vi.spyOn(identity, 'buildCommit').mockReturnValue(release)
+    github.api.contains.mockResolvedValueOnce(true)
+    const input = await queue(1, { ...draft, merge })
+    const receipt = { ...comparisonReceipt('pass'), trustedCommit: release }
+    await evaluateChange(getDb(), input, signal, false, github, async () => receipt)
+    expect((await getDb().select().from(task))[0].stage).toBe('merge')
+    expect(await jobs('evaluate-change')).toHaveLength(1)
   })
 
   it('hands over a passing evaluation in trial with the comparison', async () => {

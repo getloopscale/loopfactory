@@ -1,5 +1,5 @@
 {
-  "id": "c8c90a9c-e820-48cb-a9c7-0dbe87ec2c38",
+  "id": "b2790a31-3ddf-4632-b3c5-73ba5f7bf829",
   "prevId": "6ba4a86b-38a6-4157-8ceb-043c18f0adac",
   "version": "7",
   "dialect": "postgresql",
@@ -6533,6 +6533,18 @@
         "done_at": {
           "name": "done_at",
           "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "drawn_failing": {
+          "name": "drawn_failing",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "drawn_passing": {
+          "name": "drawn_passing",
+          "type": "integer",
           "primaryKey": false,
           "notNull": false
         }

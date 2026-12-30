@@ -1013,6 +1013,19 @@ export const ptBR: Copy = {
     askHelp: 'O agente só lê e responde. Nada do que ele fizer é mantido.',
     guideHelp:
       'O agente trabalha no que você escrever, e as verificações e a revisão rodam no resultado.',
+    guideRefused: {
+      not_guidable:
+        'Só dá para orientar o agente de uma tarefa concluída ou entregue a uma pessoa: pergunte, ou responda à pergunta dele.',
+      ended:
+        'Esta tarefa terminou, então não sobrou trabalho dela para orientar: pergunte sobre ela, ou abra um novo trabalho.',
+      merged:
+        'Este trabalho já foi integrado, então orientar o agente mudaria o que foi entregue: pergunte, ou abra um novo trabalho.',
+      no_branch:
+        'A tarefa não tem branch no GitHub para continuar: pergunte, ou tente a tarefa de novo.',
+      running: 'O agente desta tarefa está trabalhando: espere ele parar, depois escreva para ele.',
+      merging:
+        'O revisor aprovou este trabalho e a fábrica está fazendo o merge agora: espere até ele ser entregue.',
+    },
     label: 'Sua mensagem para o agente',
     placeholder: 'O que você quer saber, ou mudar?',
     send: 'Enviar',
@@ -2381,6 +2394,32 @@ export const ptBR: Copy = {
   },
   metrics: {
     heading: 'Métricas',
+    /** Each indicator's name by its id; a test keeps them in step with `METRIC_NAMES`. */
+    labels: {
+      first_pass_checks: 'Verificações verdes na primeira vez',
+      rework_rounds: 'Rodadas de retrabalho por execução',
+      first_review_approval: 'Aprovadas na primeira revisão',
+      minutes_to_first_review: 'Minutos do início de uma execução à primeira revisão',
+      minutes_to_delivery: 'Minutos do início de uma execução à entrega',
+      cost_per_delivery: 'Custo por execução entregue',
+      change_failure: 'Trabalho entregue que voltou',
+      change_failure_required_checks:
+        'Trabalho entregue que voltou: as verificações obrigatórias falharam',
+      change_failure_merge_conflict: 'Trabalho entregue que voltou: um conflito de merge',
+      change_failure_release_red: 'Trabalho entregue que voltou: a release ficou vermelha',
+      change_failure_other: 'Trabalho entregue que voltou: outra causa',
+      change_failure_low: 'Trabalho entregue que voltou: mudanças de risco baixo',
+      change_failure_medium: 'Trabalho entregue que voltou: mudanças de risco médio',
+      change_failure_high: 'Trabalho entregue que voltou: mudanças de risco alto',
+      hours_to_release: 'Horas da tarefa até a release',
+      handoff_share: 'Execuções terminadas entregues a uma pessoa',
+      person_decisions_per_delivery: 'Decisões de uma pessoa por execução entregue',
+      net_lines_per_delivery:
+        'Linhas adicionadas menos removidas fora dos testes, por execução entregue',
+      test_share_of_change: 'Parte das linhas adicionadas que está em arquivos de teste',
+      repeat_touch_share:
+        'Execuções entregues que mudaram um arquivo que outra entrega mudou nos 14 dias anteriores',
+    } as Record<string, string>,
     conflictSessions: (last: number, before: number) =>
       `Sessões do construtor iniciadas por um conflito com a branch de integração: ${last} nos últimos 14 dias, ${before} nos 14 anteriores.`,
     empty: 'Ainda não há trabalho concluído o bastante para medir.',
@@ -3331,6 +3370,11 @@ export const ptBR: Copy = {
       exact: 'Mesmo rótulo',
       passFail: 'Mesma aprovação',
       falsePass: 'Falsas aprovações',
+      prevalence: 'Reprovações no conjunto',
+      prevalenceAbout:
+        'Uma rodada leva todas as passagens que você rotulou e depois os rótulos de resultado sorteados com as reprovações à parte das aprovações, até metade do conjunto cada, para que um juiz com falhas raras ainda seja medido sobre reprovações suficientes. O conjunto não é a mistura da produção: leia a concordância dele ao lado da parcela de reprovações. A calibração no LoopTrace abaixo compara cada veredito com o resultado e mede a mistura da produção.',
+      drawn: (failing: number, passing: number) =>
+        `rótulos de resultado sorteados: ${failing} reprovações, ${passing} aprovações`,
       lastRun: 'Última rodada',
       judgedHead: 'Julgado',
       judgedBy: { factory: 'Na fábrica', looptrace: 'Pelo LoopTrace' },

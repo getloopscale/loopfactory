@@ -756,6 +756,19 @@ export const en = {
     askHelp: 'The agent only reads and answers. Nothing it does is kept.',
     guideHelp:
       'The agent works on what you write, and the checks and the review run on its result.',
+    /** Why a message cannot guide the agent, by the code the server sends (#1817). */
+    guideRefused: {
+      not_guidable:
+        'A message can guide the agent only of a task that is done or was handed over: ask instead, or answer its question.',
+      ended:
+        'This task has ended, so there is no work of it left to guide: ask about it, or open a new job.',
+      merged:
+        'This work is already integrated, so guiding the agent would change work that was delivered: ask instead, or open a new job.',
+      no_branch: 'The task has no branch on GitHub to continue: ask instead, or retry the task.',
+      running: 'The agent of this task is working: wait until it stops, then write to it.',
+      merging:
+        'The reviewer approved this work and the factory is merging it now: wait until it is delivered.',
+    },
     label: 'Your message to the agent',
     placeholder: 'What do you want to know, or to change?',
     send: 'Send',
@@ -1755,6 +1768,30 @@ export const en = {
   },
   metrics: {
     heading: 'Metrics',
+    /** Each indicator's name by its id (`METRIC_NAMES` in `server/metrics/config.ts`); a test keeps them in step. */
+    labels: {
+      first_pass_checks: 'Checks green on the first verification',
+      rework_rounds: 'Rework rounds per run',
+      first_review_approval: 'Approved on the first review',
+      minutes_to_first_review: 'Minutes from the start of a run to its first review',
+      minutes_to_delivery: 'Minutes from the start of a run to its delivery',
+      cost_per_delivery: 'Cost per delivered run',
+      change_failure: 'Delivered work that came back',
+      change_failure_required_checks: 'Delivered work that came back: the required checks failed',
+      change_failure_merge_conflict: 'Delivered work that came back: a merge conflict',
+      change_failure_release_red: 'Delivered work that came back: the release went red',
+      change_failure_other: 'Delivered work that came back: another cause',
+      change_failure_low: 'Delivered work that came back: low-risk changes',
+      change_failure_medium: 'Delivered work that came back: medium-risk changes',
+      change_failure_high: 'Delivered work that came back: high-risk changes',
+      hours_to_release: 'Hours from the task to its release',
+      handoff_share: 'Finished runs handed to a person',
+      person_decisions_per_delivery: "A person's decisions per delivered run",
+      net_lines_per_delivery: 'Lines added minus removed outside tests, per delivered run',
+      test_share_of_change: 'Share of the added lines that are in test files',
+      repeat_touch_share:
+        'Delivered runs that changed a file another delivery changed in the 14 days before',
+    } as Record<string, string>,
     conflictSessions: (last: number, before: number) =>
       `Builder sessions started by a conflict with the integration branch: ${last} in the last 14 days, ${before} in the 14 before.`,
     empty: 'Not enough finished work to measure yet.',
@@ -2691,6 +2728,11 @@ export const en = {
       exact: 'Same label',
       passFail: 'Same pass or fail',
       falsePass: 'False passes',
+      prevalence: 'Failures in the set',
+      prevalenceAbout:
+        'A run takes every pass you labelled, then the outcome labels drawn failures apart from passes, up to half of the set each, so a judge whose failures are rare is still measured on enough of them. The set is not the mix of production: read its agreement beside its share of failures. The calibration in LoopTrace below pairs every verdict with its outcome and measures the mix of production.',
+      drawn: (failing: number, passing: number) =>
+        `outcome labels drawn: ${failing} failing, ${passing} passing`,
       lastRun: 'Last run',
       judgedHead: 'Judged',
       judgedBy: { factory: 'In the factory', looptrace: 'By LoopTrace' },

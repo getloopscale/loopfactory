@@ -103,6 +103,33 @@ describe('passFacts', () => {
     expect(quiet).toContain('cost: not recorded')
     expect(quiet).toContain('tool calls: none')
   })
+
+  it('prints the band of its role beside the numbers (#1812)', () => {
+    const band = {
+      role: 'builder',
+      cost: { mean: 0.9, upper: 1.5 },
+      steps: undefined,
+      outOfTime: true,
+    }
+    const lines = passFacts(run, task, [], band).split('\n')
+    expect(lines.slice(0, 10)).toEqual(passFacts(run, task, []).split('\n'))
+    expect(lines.slice(10)).toEqual([
+      'band of the builder role over the period, past which a pass is held to be wasteful:',
+      "cost of the role's passes: mean 0.90 USD, upper band 1.50 USD",
+      "steps of the role's passes: too few passes for a band",
+      'ran out of time: yes',
+    ])
+    const text = judgeMessage({
+      scorer: scorerOf('efficiency')!,
+      run,
+      task,
+      events: [],
+      band: { ...band, steps: { mean: 40.4, upper: 61.6 }, outOfTime: false },
+    })
+    expect(text).toContain(
+      "steps of the role's passes: mean 40, upper band 62\nran out of time: no\n</pass-facts>",
+    )
+  })
 })
 
 describe('judgeMessage', () => {

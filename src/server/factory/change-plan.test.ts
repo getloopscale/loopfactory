@@ -182,10 +182,25 @@ describe('the prompts', () => {
   })
 
   it('tells the builder to hold to the plan and to say why it left it', () => {
-    const prompt = implementPlanPrompt({ discarded: false })
+    const prompt = implementPlanPrompt({ discarded: false, askQuestions: false })
     expect(prompt).toContain('Implement the plan')
     expect(prompt).toContain('say why')
     expect(prompt.split('\n\n')).toHaveLength(3)
+  })
+
+  it('has the builder ask a decision the plan left open, not take its option (#1792)', () => {
+    for (const askQuestions of [undefined, true]) {
+      const prompt = implementPlanPrompt({ discarded: false, askQuestions })
+      expect(prompt).toContain('If the plan leaves undecided a decision only a person can make')
+      expect(prompt).toContain('`QUESTION:`')
+      expect(prompt.split('\n\n')).toHaveLength(4)
+    }
+  })
+
+  it('asks nothing of the open decisions when nobody is there to answer', () => {
+    expect(implementPlanPrompt({ discarded: false, askQuestions: false })).not.toContain(
+      'If the plan leaves undecided',
+    )
   })
 
   it('says so when the edits made while planning were thrown away', () => {
@@ -215,6 +230,21 @@ describe('the plan another agent wrote', () => {
     const prompt = givenPlanPrompt(input, plan, 'codex')
     expect(prompt).toContain('Hold to the files the plan names')
     expect(prompt).toContain('say why in your final summary')
+  })
+
+  it('has the builder ask a decision the plan left open (#1792)', () => {
+    expect(givenPlanPrompt(input, plan, 'codex')).toContain(
+      'If the plan leaves undecided a decision only a person can make',
+    )
+    expect(givenPlanPrompt({ ...input, askQuestions: true }, plan, 'codex')).toContain(
+      'If the plan leaves undecided',
+    )
+  })
+
+  it('asks nothing of the open decisions when questions are off', () => {
+    expect(givenPlanPrompt({ ...input, askQuestions: false }, plan, 'codex')).not.toContain(
+      'If the plan leaves undecided',
+    )
   })
 
   it('lets the builder correct a plan that is wrong about the code, saying so', () => {

@@ -1,5 +1,6 @@
 import type { PassEvent, PassRun, PassTask } from '../trace/spans'
 
+import type { SeriesBand } from './outcome'
 import type { Scorer } from './scorers'
 
 /**
@@ -61,8 +62,39 @@ export function toolCalls(events: readonly PassEvent[]): [string, number][] {
 const known = (value: number | string | null, unit = '') =>
   value === null ? 'not recorded' : `${value}${unit}`
 
-/** The numbers of the pass, one per line. */
-export function passFacts(run: PassRun, task: PassTask, events: readonly PassEvent[]): string {
+/**
+ * The band an `efficiency` pass is held to (#1812): for its role over the period its outcome label reads, the mean
+ * and the upper band of cost and of steps (undefined with too few passes), and whether the pass ran out of time.
+ */
+export type PassBand = {
+  role: string
+  cost: SeriesBand | undefined
+  steps: SeriesBand | undefined
+  outOfTime: boolean
+}
+
+const bandLine = (name: string, band: SeriesBand | undefined, show: (n: number) => string) =>
+  band
+    ? `${name} of the role's passes: mean ${show(band.mean)}, upper band ${show(band.upper)}`
+    : `${name} of the role's passes: too few passes for a band`
+
+/** The band of the pass as lines. */
+export function bandFacts(band: PassBand): string[] {
+  return [
+    `band of the ${band.role} role over the period, past which a pass is held to be wasteful:`,
+    bandLine('cost', band.cost, (n) => `${n.toFixed(2)} USD`),
+    bandLine('steps', band.steps, (n) => String(Math.round(n))),
+    `ran out of time: ${band.outOfTime ? 'yes' : 'no'}`,
+  ]
+}
+
+/** The numbers of the pass, one per line, with the band of its role when given. */
+export function passFacts(
+  run: PassRun,
+  task: PassTask,
+  events: readonly PassEvent[],
+  band?: PassBand,
+): string {
   const tools = toolCalls(events)
   return [
     `role: ${run.role}`,
@@ -75,6 +107,7 @@ export function passFacts(run: PassRun, task: PassTask, events: readonly PassEve
     `cost: ${known(run.costUsd === null ? null : run.costUsd.toFixed(2), ' USD')}`,
     `steps: ${events.length} (${count(events, 'message')} messages, ${count(events, 'tool_use')} tool calls, ${count(events, 'error')} errors)`,
     `tool calls: ${tools.length ? tools.map(([tool, n]) => `${tool} ${n}`).join(', ') : 'none'}`,
+    ...(band ? bandFacts(band) : []),
   ].join('\n')
 }
 
@@ -92,13 +125,15 @@ export function judgeMessage(input: {
   task: PassTask
   events: readonly PassEvent[]
   issue?: PassIssue
+  /** The band of the pass's role, given to an `efficiency` judge (#1812). */
+  band?: PassBand
 }): string {
-  const { scorer, run, task, events, issue } = input
+  const { scorer, run, task, events, issue, band } = input
   const parts = [
     `Scorer: ${scorer.key}`,
     '',
     '<pass-facts>',
-    passFacts(run, task, events),
+    passFacts(run, task, events, band),
     '</pass-facts>',
   ]
   if (issue) {

@@ -12,9 +12,9 @@ import {
 import { loadPass } from '../trace/record'
 
 import {
-  CALIBRATION_SET_MAX,
   agreementOf,
   candidateOrder,
+  drawCalibrationSet,
   labelProblem,
   outOfTime,
   rerunDue,
@@ -28,6 +28,7 @@ import {
 } from './calibration'
 import { SETTLE_MS } from './decide'
 import { judgeMessage } from './evidence'
+import { passBandOf } from './outcome-store'
 import {
   SCORED_ROLES,
   SCORERS,
@@ -240,8 +241,9 @@ export async function candidates(
 
 /**
  * Queues a calibration run of a scorer: the labelled set as it is now is copied into its entries, so a label
- * changed while it runs does not change what it measures. Every person's label is copied, then the newest outcome
- * labels (#1659) up to `CALIBRATION_SET_MAX` entries in all; a judge measures both the same way.
+ * changed while it runs does not change what it measures. Every person's label is copied, then outcome labels (#1659)
+ * drawn by pass and fail (`drawCalibrationSet`, #1826), and the run records how many of each it drew; a judge
+ * measures both the same way.
  */
 export async function requestCalibration(
   db: Database,
@@ -260,12 +262,12 @@ export async function requestCalibration(
       .where(eq(scorerCalibrationLabel.scorer, input.scorer))
       .orderBy(desc(scorerCalibrationLabel.runId))
     if (labels.length === 0) throw new NothingLabelled(input.scorer)
-    const people = labels.filter((l) => l.source === 'person')
-    const outcomes = labels
-      .filter((l) => l.source === 'outcome')
-      .slice(0, Math.max(0, CALIBRATION_SET_MAX - people.length))
+    const scorer = scorerOf(input.scorer)!
     // Judged oldest pass first, as the set was before outcome labels.
-    const set = [...people, ...outcomes].sort((a, b) => a.runId - b.runId)
+    const { set, drawnFailing, drawnPassing } = drawCalibrationSet(labels, (l) => {
+      const label = labelOf(scorer, l.label)
+      return label !== undefined && failed(label)
+    })
     const [run] = await tx
       .insert(scorerCalibration)
       .values({
@@ -274,6 +276,8 @@ export async function requestCalibration(
         fingerprint: input.fingerprint,
         requestedBy: input.by,
         createdAt: input.now ?? new Date(),
+        drawnFailing,
+        drawnPassing,
       })
       .returning({ id: scorerCalibration.id })
     await tx.insert(scorerCalibrationResult).values(
@@ -324,6 +328,9 @@ export type LatestCalibration = CompletedCalibration & {
   scorer: ScorerKey
   createdAt: Date
   doneAt: Date
+  /** The failing and passing outcome labels the run drew (#1826); null for a run queued before it counted them. */
+  drawnFailing: number | null
+  drawnPassing: number | null
 }
 
 /** The last completed run of each scorer, with its agreement. */
@@ -357,6 +364,8 @@ export async function latestCalibrations(db: Database): Promise<Map<ScorerKey, L
       fingerprint: run.fingerprint,
       createdAt: run.createdAt,
       doneAt: run.doneAt!,
+      drawnFailing: run.drawnFailing,
+      drawnPassing: run.drawnPassing,
       agreement: agreementOf(scorerOf(key)!, own),
     })
   }
@@ -435,5 +444,6 @@ export async function evidenceOf(
   if (!scorer) return undefined
   const pass = await loadPass(db, runId)
   if (!pass) return undefined
-  return judgeMessage({ scorer, ...pass })
+  const band = scorer.key === 'efficiency' ? await passBandOf(db, runId, new Date()) : undefined
+  return judgeMessage({ scorer, ...pass, band })
 }

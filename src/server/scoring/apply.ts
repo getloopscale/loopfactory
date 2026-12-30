@@ -53,7 +53,7 @@ import {
   nativeStandings,
   recordNativeUnread,
 } from './looptrace-store'
-import { recordOutcomeLabels } from './outcome-store'
+import { passBandOf, recordOutcomeLabels } from './outcome-store'
 import {
   BACKFILL_FIRST,
   JUDGE_WINDOW_MS,
@@ -181,7 +181,12 @@ async function askJudge(
   const issue = scorer.needsIssue
     ? await deps.readIssue(pass.task.repository, pass.task.issueNumber)
     : undefined
-  const reply = await deps.judge(scorer.key)(judgeMessage({ scorer, ...pass, issue }))
+  // An efficiency judge is shown the band its truth label holds the pass to (#1812).
+  const band =
+    scorer.key === 'efficiency'
+      ? await passBandOf(deps.db, runId, deps.now?.() ?? new Date())
+      : undefined
+  const reply = await deps.judge(scorer.key)(judgeMessage({ scorer, ...pass, issue, band }))
   return { taskId: pass.task.id, ...decidedOf(scorer, reply), cost: reply.cost }
 }
 
@@ -394,13 +399,16 @@ async function judgeBackfills(
   handed: Handed,
 ) {
   let taken = 0
-  for (const backfill of await pendingBackfills(deps.db)) {
+  // LoopTrace judges these scorers now (#1745): their backfills wait, open, for the factory's judge to take them back.
+  const open = (await pendingBackfills(deps.db)).filter((b) => !handed.has(b.scorer.key))
+  for (const [i, backfill] of open.entries()) {
     if (taken >= limit || full(spent)) break
-    // LoopTrace judges this scorer now (#1745): the backfill waits, open, for the factory's judge to take it back.
-    if (handed.has(backfill.scorer.key)) continue
+    // An even share of what is left, so a long backfill never holds back the ones queued after it.
+    const room = Math.min(limit - taken, PER_PASS - spent.recorded)
+    const share = Math.ceil(room / (open.length - i))
     const before = spent.recorded
     const pairs = await backfillPairs(deps, backfill, now)
-    const left = await judgePairs(deps, pairs, limit - taken, spent, result)
+    const left = await judgePairs(deps, pairs, share, spent, result)
     taken += spent.recorded - before
     if (left > 0) continue
     await deps.db
