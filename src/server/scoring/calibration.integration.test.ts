@@ -27,7 +27,7 @@ import {
   saveLabel,
 } from './calibration-store'
 import { CALIBRATION_MIN_LABELS } from './calibration'
-import { recordOutcomeLabels } from './outcome-store'
+import { passBandOf, recordOutcomeLabels } from './outcome-store'
 
 beforeAll(async () => {
   getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
@@ -285,6 +285,14 @@ describe('the passes offered for a label (#1235)', () => {
     expect(message).toContain('[1] message: starting')
     expect(await evidenceOf(getDb(), runId, 'taste')).toBeUndefined()
   })
+
+  it("shows an efficiency judge its role's band, and no other judge (#1812)", async () => {
+    const runId = await aPass(await aTask(1), { costUsd: 1.5 })
+    expect(await evidenceOf(getDb(), runId, 'efficiency')).toContain(
+      'band of the builder role over the period',
+    )
+    expect(await evidenceOf(getDb(), runId, 'verbosity')).not.toContain('band of the')
+  })
 })
 
 describe('requestCalibration (#1235)', () => {
@@ -441,5 +449,43 @@ describe('outcome labels (#1659)', () => {
     expect(entries).toHaveLength(CALIBRATION_MIN_LABELS)
     // No change of the judge, no second run.
     expect(await queueStale(getDb(), current, NOW)).toBe(0)
+  })
+})
+
+describe('the band an efficiency judge is shown (#1812)', () => {
+  it("reads the role's mean and upper band over the period, and whether the pass ran out of time", async () => {
+    const taskId = await aTask(1)
+    for (let i = 0; i < 7; i++) await aPass(taskId, { costUsd: 1 + (i % 2) })
+    // Another role, a conversation and a pass outside the period make no part of the builder's band.
+    await aPass(taskId, { role: 'merger', costUsd: 50 })
+    await aPass(taskId, { conversation: true, costUsd: 50 })
+    await aPass(taskId, { costUsd: 50, at: new Date(NOW.getTime() - 60 * 24 * HOUR) })
+    const last = await aPass(taskId, { costUsd: 1 })
+
+    const band = await passBandOf(getDb(), last, NOW)
+    expect(band).toMatchObject({ role: 'builder', outOfTime: false })
+    expect(band?.cost?.mean).toBeCloseTo(11 / 8)
+    expect(band?.cost?.upper).toBeGreaterThan(band!.cost!.mean)
+    expect(band?.steps).toEqual({ mean: 2, upper: 2 })
+
+    await getDb()
+      .insert(stageEvent)
+      .values({
+        taskId,
+        stage: 'failed',
+        detail: { error: 'the agent did not finish: it timed out after 40 minutes' },
+        at: new Date(NOW.getTime() - HOUR / 2),
+      })
+    expect((await passBandOf(getDb(), last, NOW))?.outOfTime).toBe(true)
+  })
+
+  it('gives no band for a pass with no task, and says when the role has too few passes', async () => {
+    expect(await passBandOf(getDb(), 999, NOW)).toBeUndefined()
+    const only = await aPass(await aTask(1), { costUsd: 1 })
+    expect(await passBandOf(getDb(), only, NOW)).toMatchObject({
+      role: 'builder',
+      cost: undefined,
+      steps: undefined,
+    })
   })
 })

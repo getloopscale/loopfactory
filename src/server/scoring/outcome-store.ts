@@ -21,7 +21,15 @@ import { queueTruth, truthKey, type EnqueueTruth } from '../trace/truth-store'
 
 import { CANDIDATE_DAYS } from './calibration-store'
 import { SETTLE_MS } from './decide'
-import { OUTCOME_SCORERS, outcomeLabels, type OutcomePass, type OutcomeTask } from './outcome'
+import type { PassBand } from './evidence'
+import {
+  OUTCOME_SCORERS,
+  outcomeLabels,
+  roleBand,
+  timedOutRuns,
+  type OutcomePass,
+  type OutcomeTask,
+} from './outcome'
 import { scorerOf, type ScorerKey } from './scorers'
 
 /**
@@ -72,17 +80,10 @@ async function writeLabel(
 }
 
 /**
- * Reads what became of the settled passes of the last `CANDIDATE_DAYS` and keeps their outcome labels in step: a new
- * or changed outcome is written, and an outcome no longer settled or now mixed is removed. A person's label of the
- * pass and scorer stays as it is. Returns how many rows it wrote or removed.
+ * The passes of the period an outcome label reads, newest first: the settled passes of the last `CANDIDATE_DAYS` of
+ * the roles an outcome labels, no conversation and no quota stop, `read` at most. Each role's band is made of them.
  */
-export async function recordOutcomeLabels(
-  db: Database,
-  now: Date,
-  options: { read?: number; env?: TraceEnv; enqueue?: EnqueueTruth } = {},
-): Promise<number> {
-  const read = options.read ?? OUTCOME_READ
-  const trace = { env: options.env ?? process.env, enqueue: options.enqueue ?? queueTruth }
+async function periodPasses(db: Database, now: Date, read: number): Promise<OutcomePass[]> {
   const rows = await db
     .select({
       runId: agentRun.id,
@@ -107,8 +108,7 @@ export async function recordOutcomeLabels(
     )
     .orderBy(desc(agentRun.id))
     .limit(read)
-  if (rows.length === 0) return 0
-  const window: OutcomePass[] = rows.map((r) => ({
+  return rows.map((r) => ({
     runId: r.runId,
     taskId: r.taskId!,
     role: r.role,
@@ -117,6 +117,64 @@ export async function recordOutcomeLabels(
     costUsd: r.costUsd,
     steps: r.eventFrom !== null && r.eventTo !== null ? r.eventTo - r.eventFrom + 1 : null,
   }))
+}
+
+/**
+ * The band an `efficiency` judge is shown for a pass (#1812): its role's band over the period the outcome label
+ * reads (`periodPasses`, as of `now`), and whether the pass ran out of time, read as the label reads it. Undefined
+ * for a pass with no task.
+ */
+export async function passBandOf(
+  db: Database,
+  runId: number,
+  now: Date,
+  read = OUTCOME_READ,
+): Promise<PassBand | undefined> {
+  const [own] = await db
+    .select({ taskId: agentRun.taskId, role: agentRun.role })
+    .from(agentRun)
+    .where(eq(agentRun.id, runId))
+  if (!own || own.taskId === null) return undefined
+  const band = roleBand(await periodPasses(db, now, read), own.role)
+  const passes = (
+    await db
+      .select({
+        runId: agentRun.id,
+        taskId: agentRun.taskId,
+        role: agentRun.role,
+        at: agentRun.at,
+        conversation: agentRun.conversation,
+        quota: agentRun.quota,
+      })
+      .from(agentRun)
+      .where(eq(agentRun.taskId, own.taskId))
+  ).map((p) => ({ ...p, taskId: p.taskId! }))
+  const failures = await db
+    .select({
+      taskId: stageEvent.taskId,
+      stage: stageEvent.stage,
+      at: stageEvent.at,
+      detail: stageEvent.detail,
+    })
+    .from(stageEvent)
+    .where(and(eq(stageEvent.taskId, own.taskId), eq(stageEvent.stage, 'failed')))
+  return { role: own.role, ...band, outOfTime: timedOutRuns(passes, failures).has(runId) }
+}
+
+/**
+ * Reads what became of the settled passes of the last `CANDIDATE_DAYS` and keeps their outcome labels in step: a new
+ * or changed outcome is written, and an outcome no longer settled or now mixed is removed. A person's label of the
+ * pass and scorer stays as it is. Returns how many rows it wrote or removed.
+ */
+export async function recordOutcomeLabels(
+  db: Database,
+  now: Date,
+  options: { read?: number; env?: TraceEnv; enqueue?: EnqueueTruth } = {},
+): Promise<number> {
+  const read = options.read ?? OUTCOME_READ
+  const trace = { env: options.env ?? process.env, enqueue: options.enqueue ?? queueTruth }
+  const window = await periodPasses(db, now, read)
+  if (window.length === 0) return 0
   const taskIds = [...new Set(window.map((p) => p.taskId))]
 
   // Every pass of these tasks, so a send-back or a failure finds the pass before it.

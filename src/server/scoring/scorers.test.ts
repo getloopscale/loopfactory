@@ -96,6 +96,13 @@ describe('the scorers', () => {
     expect(labelOf(scorer, 'concise')).toBeUndefined()
   })
 
+  it("hold an efficiency pass to its role's band (#1812)", () => {
+    const system = scorerInstructions(scorerOf('efficiency')!)
+    expect(system).toContain("When <pass-facts> gives the band of the pass's role")
+    expect(system).toContain('is waste unless its steps show the work needed it')
+    expect(scorerInstructions(scorerOf('task_compliance')!)).not.toContain('band')
+  })
+
   it('describe each label of a scorer in its instructions, and no label of another', () => {
     for (const scorer of SCORERS) {
       const system = scorerInstructions(scorer)
