@@ -373,6 +373,14 @@ const WORKER = `#!/bin/sh
 exec ${jail('"$JUDGE_ROOT"')} -- node "$@"
 `
 
+/**
+ * Runs its arguments with no descriptor but standard input, output and error. Each step the judge starts goes through
+ * it, so nothing it starts keeps a descriptor the judge did not open: Bubblewrap hands every inherited descriptor to
+ * the jail, where delivered code could write to it, and the sandbox's shell may hold its own agent's channel.
+ * The judge itself writes to no descriptor but the files it names; the nonce stays a file beside the report.
+ */
+export const ALONE = `bash -c ${shellEscapePosix('for fd in /proc/$$/fd/*; do fd=${fd##*/}; [ "$fd" -gt 2 ] && exec {fd}>&-; done; exec "$@"')} judge-alone`
+
 /** What Bubblewrap prints when a jail cannot start. */
 const JAIL_ERROR = 'bwrap: '
 
@@ -789,7 +797,7 @@ async function measureCase(
             ...(runner.pre ? [`${jailed} -- sh -c ${shellEscapePosix(runner.pre)}`] : []),
             check,
             ...(runner.post ? [`${jailed} -- sh -c ${shellEscapePosix(runner.post)}`] : []),
-          ]
+          ].map((step) => `${ALONE} ${step}`)
           // Fresh for each run, never in the checkout, the environment or an argument: only beside the
           // report, where no worker or lifecycle script can look, until the trusted reporter takes it before any
           // worker starts.

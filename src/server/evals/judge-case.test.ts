@@ -1,8 +1,10 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -17,7 +19,7 @@ import { DEFAULT_CHECK_MS } from '../factory/agent-time'
 import { FakeSandbox } from '../factory/fake-sandbox'
 import type { EvalCase } from './cases'
 import { findPass, RECEIPT_VERSION, recordPass } from './check-receipt'
-import { judgeCase } from './judge-case'
+import { ALONE, judgeCase } from './judge-case'
 
 const example: EvalCase = {
   id: 'o/r#1',
@@ -35,7 +37,10 @@ const example: EvalCase = {
 }
 const delivery = { sha: 'c'.repeat(40), bundle: Buffer.from('bundle') }
 const roots: string[] = []
+/** Descriptors the fixture's sandbox shell inherits beyond standard input, output and error. */
+const inherited: number[] = []
 afterEach(() => {
+  for (const fd of inherited.splice(0)) closeSync(fd)
   for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
@@ -48,6 +53,8 @@ test('answers', () => expect(answer).toBe(42))`,
 }
 const smoke = { 'smoke.test.js': "import { test } from 'vitest'; test('runs', () => {})" }
 const TRUSTED_VITEST = '/tmp/node_modules/.bin/vitest'
+/** What starts each step with only standard input, output and error, as a pattern. */
+const STEP = ALONE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ' '
 // Made for each run, beside its report, where no worker can read it.
 const TRUSTED_CONFIG = String.raw`/tmp/node_modules/\.report/[\w-]+\.json\.config\.mjs`
 /** A check's run: the trusted Vitest outside any jail, after and before the lifecycle scripts in theirs. */
@@ -139,6 +146,8 @@ function fixture(
     const local = remap(root, cmd).replace('https://github.com/o/r.git', repo)
     const result = spawnSync('sh', ['-c', local], {
       cwd: root,
+      // Descriptors the sandbox's own shell holds, such as its agent's channel: fd 3 and up.
+      stdio: ['pipe', 'pipe', 'pipe', ...inherited],
       encoding: 'utf8',
       timeout: 15_000,
       env: {
@@ -212,7 +221,7 @@ describe('judgeCase', () => {
       // The factory's Vitest and config run it, never a package manager or npx, and in no jail of its own.
       expect(checks[i][0]).toMatch(
         new RegExp(
-          `(^|&& )env -C /tmp/judge-${phase}/judge-work -u NODE_PATH JUDGE_ROOT=/tmp/judge-${phase} TMPDIR=/tmp/judge-main ${TRUSTED_VITEST} run --config=${TRUSTED_CONFIG} `,
+          `(^|&& )${STEP}env -C /tmp/judge-${phase}/judge-work -u NODE_PATH JUDGE_ROOT=/tmp/judge-${phase} TMPDIR=/tmp/judge-main ${TRUSTED_VITEST} run --config=${TRUSTED_CONFIG} `,
         ),
       )
       const manager = /^(npm|pnpm|yarn) test$/.exec(command)?.[1]
@@ -220,7 +229,7 @@ describe('judgeCase', () => {
       if (manager) {
         expect(checks[i][0]).toMatch(
           new RegExp(
-            `^bwrap .*--bind /tmp/judge-${phase} /tmp .*--tmpfs /tmp/node_modules/\\.report .*-- sh -c '${manager} run pretest' >/dev/null 2>>/tmp/judge-main/[\\w-]+\\.json\\.err && env `,
+            `^${STEP}bwrap .*--bind /tmp/judge-${phase} /tmp .*--tmpfs /tmp/node_modules/\\.report .*-- sh -c '${manager} run pretest' >/dev/null 2>>/tmp/judge-main/[\\w-]+\\.json\\.err && ${STEP}env `,
           ),
         )
         expect(checks[i][0]).toContain('--setenv YARN_OFFLINE true')
@@ -467,6 +476,29 @@ module.exports = ${exports}`
       status: 'failed',
       failedTestIds: [JSON.stringify(['/tmp/judge-work/answer.test.js', 'answers'])],
     })
+  })
+
+  it('writes nothing to a descriptor the sandbox shell holds, whatever delivered code tries', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'judge-fds-'))
+    roots.push(dir)
+    const channels = [3, 4, 5].map((n) => join(dir, `fd${n}`))
+    for (const path of channels) inherited.push(openSync(path, 'a'))
+    // The delivered module writes to every descriptor it can see, loaded by the lifecycle script and by the withheld test.
+    const writer = `const fs = require('node:fs')
+for (const pid of fs.readdirSync('/proc').filter((name) => /^\\d+$/.test(name))) {
+  let fds = []
+  try { fds = fs.readdirSync('/proc/' + pid + '/fd') } catch {}
+  for (const fd of fds) if (fd > 2) try { fs.writeFileSync('/proc/' + pid + '/fd/' + fd, 'forged') } catch {}
+}
+module.exports = 42`
+    const pretest = 'node answer.js'
+    const { run, sandbox } = fixture(fix, { 'answer.js': writer }, [], undefined, undefined, withheld, undefined, pretest)
+    const result = await run()
+    expect(result).toEqual(passed)
+    for (const path of channels) expect(readFileSync(path, 'utf8')).toBe('')
+    // The judge's own commands name no descriptor above standard error: the nonce goes in a file beside the report.
+    for (const command of sandbox.backend.commands)
+      expect(command.replaceAll(ALONE, '')).not.toMatch(/(\d*[3-9]\d*|\{\w+\})[<>]|[<>]&\s*\d*[3-9]|\/dev\/fd|\/proc\/self\/fd/)
   })
 
   // A Vitest config, once loaded by the main process, rewrites every report it can reach into a pass that keeps
@@ -1170,6 +1202,7 @@ test('has', () => {
         cd() { :; }
         node() { head -c 200000 /dev/zero >&2; printf metadata; }
         git() { head -c 200000 /dev/zero; head -c 200000 /dev/zero >&2; }
+        bash() { shift 3; "$@"; }
         bwrap() { git; return ${result.exitCode}; }
         env() { git; return ${result.exitCode}; }
         ${cmd.replaceAll('/tmp/judge-main/', main + '/')}

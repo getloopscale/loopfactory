@@ -718,7 +718,8 @@ reads that file, not a convention.
   root with a nonce the host made for that run. Vitest's main process loads only the factory's packed runner and
   its own config (`--config`, never the project's config, plugins, `globalSetup` or PostCSS config), is started
   without a package manager and in no jail itself: the workers' jails are the only namespace layer, since Ubuntu's
-  AppArmor profile for bubblewrap refuses a jail nested in another. A jail that cannot start makes the case
+  AppArmor profile for bubblewrap refuses a jail nested in another. Every step starts with only standard input, output
+  and error open (`ALONE`), since bubblewrap hands a jail every descriptor it inherits. A jail that cannot start makes the case
   `unverified` with bubblewrap's error in the reason. The `pre` and `post` scripts a package manager would run around the check run
   apart in a jail of their own that cannot see the report directory either; delivered Vitest configs, setup files, reporters and `package.json`
   are `unverified`, naming the file, and a pass needs no unhandled error and the reference's exit code. The delivery's
