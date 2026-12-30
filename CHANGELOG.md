@@ -179,6 +179,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The panel's chat answers a release check's machine key again: the `release_check` scope reaches `POST /api/agents/chat` and `/api/agents/chat-codex`, whose every change asks for approval and is an action the scope already has, so a round can open an issue from the chat; the approval of that change (`/approve/<id>`) and the reconnect to a run's stream are in the scope too. A refused chat request now tells the owner to sign in again instead of showing the server's message about `server/context.ts` (#1816)
 - A decision only a person can make that the plan left open under its risks is asked as a question in the build turn, so the task waits for the owner with the question on the issue and in the inbox. The builder used to take the option the planner would take, and an issue such as "Add a LICENSE file" that names no license went to ready with no question. A repository whose owner turned questions off still decides alone (#1792)
 - An evaluation of held agent configuration that could not run now says why in the handover and logs `evaluation_unavailable` with the cause, instead of the same message for a wrong integration build, a changed draft and missing credentials (#1805)
 - A release check round deploys staging again from a production that still has the retired `*_STAGING_TOKEN` variables beside their machine keys. Staging's commands inherited the old token without its key and its build refused it, so every round since v0.46.4 ended blocked (#1802)

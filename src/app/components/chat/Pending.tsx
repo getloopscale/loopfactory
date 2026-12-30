@@ -70,12 +70,17 @@ function RepositoryCard({ call, conversation }: { call: Pending; conversation: C
   return <Card call={call} conversation={conversation} repository={current} />
 }
 
+/** A refusal of the request itself, whose text names the server's internals (#1816). */
+const REFUSED = /\bfailed: 40[13]\b|access denied by the policy/i
+
 /**
  * The server hides why a model call failed behind a generic message, so what the owner is told is what
- * usually causes it and where to look, not the message itself.
+ * usually causes it and where to look, not the message itself. A request the panel refused tells the owner to
+ * sign in again, never the server's own words.
  */
-function explain(error: Error | undefined, hint: string): string {
+function explain(error: Error | undefined, hint: string, signIn: string): string {
   const message = error?.message ?? ''
+  if (REFUSED.test(message)) return signIn
   const generic = message === '' || /^an error occurred\.?$/i.test(message)
   return generic ? hint : message
 }
@@ -92,7 +97,7 @@ export function Pending({ conversation }: { conversation: Conversation }) {
             title={t.chat.failedTitle}
             detail={
               openRouterProblem(conversation.error, t.assistProblems) ??
-              explain(conversation.error, t.chat.failedHint)
+              explain(conversation.error, t.chat.failedHint, t.assistProblems.signIn)
             }
           />
           {conversation.error?.message === 'openrouter:credit' ? (

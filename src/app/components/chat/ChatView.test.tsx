@@ -788,6 +788,18 @@ describe('what the assistant asks the owner', () => {
     expect(screen.getByText('Não consegui responder')).toBeDefined()
     expect(screen.getByText(/sem chave/)).toBeDefined()
   })
+
+  it('tells the owner to sign in again when the panel refuses the request, never its internals (#1816)', () => {
+    agent.thread = [text('u', 'user', 'abra uma issue')]
+    agent.status = 'error'
+    agent.error = new Error(
+      'Agent request to /api/agents/chat failed: 403. Access denied by the policy exported from agent "chat". Send the credential your app turns into `ctx.subject` in server/context.ts; the server log records which check refused this request.',
+    )
+    render(tree())
+    expect(screen.getByText('Não consegui responder')).toBeDefined()
+    expect(screen.getByText(ptBR.assistProblems.signIn)).toBeDefined()
+    expect(screen.queryByText(/context\.ts|server log|403/)).toBeNull()
+  })
 })
 
 describe('choosing the ChatGPT subscription', () => {
