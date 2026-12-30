@@ -129,6 +129,8 @@ let seen: Seen[]
 /** What the stub answers a calibration with, or a status code for a refusal. */
 let calibration: (name: string) => ReturnType<typeof record> | number
 let evaluator: (name: string) => ReturnType<typeof evaluatorRecord>
+/** The evaluators the stub holds by name, as LoopTrace does (#1885): POST upserts, GET lists, PUT changes one. */
+let held: Map<string, ReturnType<typeof evaluatorRecord>>
 /** What the stub answers a run with (#1754): a status code and its headers for a refusal. */
 let runAnswer: (
   traceIds: string[],
@@ -155,6 +157,7 @@ beforeEach(async () => {
   queued.length = 0
   enqueueInTransaction.mockClear()
   seen = []
+  held = new Map()
   calibration = () => record()
   runAnswer = (traceIds) => ({
     evaluator: 'e',
@@ -180,7 +183,27 @@ beforeEach(async () => {
       seen.push({ method: req.method!, path, auth: req.headers.authorization, body })
       res.setHeader('content-type', 'application/json')
       if (req.method === 'POST' && path === '/v1/lens/evaluators') {
-        res.end(JSON.stringify(evaluator((body as { name: string }).name)))
+        const made = evaluator((body as { name: string }).name)
+        held.set(made.name, made)
+        res.end(JSON.stringify(made))
+        return
+      }
+      if (req.method === 'GET' && path === '/v1/lens/evaluators') {
+        res.end(JSON.stringify({ evaluators: [...held.values()] }))
+        return
+      }
+      const updated = /^\/v1\/lens\/evaluators\/([^/]+)$/.exec(path)
+      if (req.method === 'PUT' && updated) {
+        const id = decodeURIComponent(updated[1]!)
+        const found = [...held.values()].find((e) => e.id === id)
+        if (!found) {
+          res.statusCode = 404
+          res.end('{"code":"NOT_FOUND","message":"no evaluator"}')
+          return
+        }
+        const changed = { ...found, ...(body as Record<string, unknown>) }
+        held.set(changed.name, changed)
+        res.end(JSON.stringify(changed))
         return
       }
       if (req.method === 'POST' && path === '/v1/lens/traces') {
@@ -1464,6 +1487,97 @@ describe('a scorer LoopTrace judges leaves the factory judge and, after 14 days,
         .filter((v) => v.scorer === 'task_compliance')
         .every((v) => v.judgeModel === 'judge-model'),
     ).toBe(true)
+  })
+})
+
+describe('the native evaluator of a past judge stops running on its own (#1885)', () => {
+  const decisions = (scorer: ScorerKey) => ({
+    judgeModel: DECISIONS_JUDGE_MODEL,
+    fingerprint: instructionsFingerprint(scorer, DECISIONS_JUDGE_MODEL),
+  })
+  const CURRENT = nativeEvaluatorName('efficiency', decisions('efficiency'))
+  const PAST = nativeEvaluatorName('efficiency', { ...decisions('efficiency'), fingerprint: 'old' })
+  const onDecisions = (fake: Fake, efficiency = DECISIONS_JUDGE_MODEL) =>
+    fake.deps({
+      modelOf: (scorer) =>
+        scorer === 'efficiency'
+          ? efficiency
+          : scorer === 'task_compliance'
+            ? DECISIONS_JUDGE_MODEL
+            : 'judge-model',
+    })
+  const pastNative = (name: string) =>
+    evaluatorRecord(name, { kind: 'decisions', enabled: true, autoEnabled: true, sampling: 0.1 })
+  const stops = () => seen.filter((s) => s.method === 'PUT')
+  /** What `GET /v1/lens/evaluators` on the console lists after the pass. */
+  async function listed() {
+    const response = await fetch(`${process.env.FACTORY_TRACE_BASE_URL}/evaluators`, {
+      headers: { authorization: `Bearer ${process.env.FACTORY_TRACE_TOKEN}` },
+    })
+    return ((await response.json()) as { evaluators: ReturnType<typeof evaluatorRecord>[] })
+      .evaluators
+  }
+  const running = async (scorer: ScorerKey) =>
+    (await listed())
+      .filter((e) => e.name.startsWith(`${scorer}_native_`) && e.autoEnabled)
+      .map((e) => e.name)
+
+  it("stops a past judge's native evaluator found by the list, keeps it, and leaves the current one running", async () => {
+    held.set(PAST, pastNative(PAST))
+    const fake = new Fake()
+    await scorePasses(onDecisions(fake), 'trial')
+
+    const list = seen.findIndex((s) => s.method === 'GET' && s.path === '/v1/lens/evaluators')
+    expect(list).toBeGreaterThanOrEqual(0)
+    expect(stops()).toEqual([
+      {
+        method: 'PUT',
+        path: `/v1/lens/evaluators/ev-${PAST}`,
+        auth: 'Bearer loopscale_live_test',
+        body: { autoEnabled: false },
+      },
+    ])
+    expect(seen.indexOf(stops()[0]!)).toBeGreaterThan(list)
+
+    const after = await listed()
+    expect(after.find((e) => e.name === PAST)).toMatchObject({ enabled: true, autoEnabled: false })
+    expect(await running('efficiency')).toEqual([CURRENT])
+    expect(await running('task_compliance')).toEqual([
+      nativeEvaluatorName('task_compliance', decisions('task_compliance')),
+    ])
+  })
+
+  it('stops the native evaluator of a judge that left Decisions, on the next pass after the change', async () => {
+    const fake = new Fake()
+    await scorePasses(onDecisions(fake), 'trial')
+    expect(stops()).toEqual([])
+    expect(await running('efficiency')).toEqual([CURRENT])
+
+    fake.at = new Date(NOW.getTime() + 10 * 60_000)
+    await scorePasses(onDecisions(fake, 'judge-model'), 'trial')
+    expect(stops().map((s) => s.path)).toEqual([`/v1/lens/evaluators/ev-${CURRENT}`])
+    expect(await running('efficiency')).toEqual([])
+    expect((await listed()).some((e) => e.name === CURRENT)).toBe(true)
+
+    // Once stopped, a later pass sends nothing more.
+    fake.at = new Date(NOW.getTime() + 20 * 60_000)
+    await scorePasses(onDecisions(fake, 'judge-model'), 'trial')
+    expect(stops()).toHaveLength(1)
+  })
+
+  it('goes on with the pass when LoopTrace does not answer the list', async () => {
+    held.set(PAST, pastNative(PAST))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const fake = new Fake()
+    const base = process.env.FACTORY_TRACE_BASE_URL!
+    const looptrace = loopTraceJudges(process.env, (async (url: string, init: RequestInit) =>
+      String(url) === `${base}/evaluators` && (init.method ?? 'GET') === 'GET'
+        ? new Response('{"code":"UNAVAILABLE"}', { status: 503 })
+        : fetch(url, init)) as typeof fetch)
+    await expect(scorePasses({ ...onDecisions(fake), looptrace }, 'trial')).resolves.toBeDefined()
+    expect(stops()).toEqual([])
+    expect(await running('efficiency')).toEqual(expect.arrayContaining([PAST, CURRENT]))
+    vi.restoreAllMocks()
   })
 })
 

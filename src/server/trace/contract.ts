@@ -21,7 +21,7 @@ const TOKEN_VARIABLE = 'FACTORY_TRACE_TOKEN'
 export const CONSOLE_PREFIX = '/v1/lens'
 
 export type TraceRoute = {
-  method: 'GET' | 'POST'
+  method: 'GET' | 'POST' | 'PUT'
   /** Under the base, with `{name}` for a parameter. */
   path: string
   /** What the factory reads of the answer: the fields of the object at `at` under an OpenAPI component. */
@@ -153,6 +153,29 @@ export const TRACE_ROUTES = {
   evaluator: {
     method: 'POST',
     path: '/evaluators',
+    reads: {
+      component: 'EvaluatorRecord',
+      at: [],
+      fields: ['id', 'name', 'kind', 'enabled', 'autoEnabled'],
+    },
+  },
+  /** Every evaluator LoopTrace holds, read to find the native evaluators of past judges (#1885). */
+  evaluators: {
+    method: 'GET',
+    path: '/evaluators',
+    reads: {
+      component: 'EvaluatorsListResponse',
+      at: ['evaluators'],
+      fields: ['id', 'name', 'kind', 'enabled', 'autoEnabled'],
+    },
+  },
+  /**
+   * Changes an evaluator (#1885): the factory sends only `{autoEnabled: false}`, to stop a past judge's native
+   * evaluator from running on its own. The document gives this route no request body.
+   */
+  evaluatorUpdate: {
+    method: 'PUT',
+    path: '/evaluators/{id}',
     reads: {
       component: 'EvaluatorRecord',
       at: [],
