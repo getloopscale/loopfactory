@@ -1,12 +1,13 @@
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
-import { ingress, repository, stageEvent, task } from '../db/schema'
+import { ingress, repository, setting, stageEvent, task } from '../db/schema'
 import * as identity from '../factory/build-identity'
 import { jobBackend } from '../factory/job-backend'
+import { recordDrainSql, recordWorker, workerKey } from '../self-deploy/drain-record'
 import { evaluateChange, queueEvaluation } from './evaluate-change'
 import type { TrialReceipt } from './check-receipt'
 
@@ -17,6 +18,7 @@ beforeAll(async () => {
 })
 beforeEach(async () => {
   await getPool().query('truncate loopzero_jobs,stage_event,task,ingress,repository restart identity cascade')
+  await getPool().query("delete from setting where key like 'self-deploy:drain:%'")
 })
 afterAll(() => getStorageManager().dispose())
 
@@ -170,6 +172,103 @@ it('settles an expired lease without paying for another run', async () => {
   const notice = await evaluateChange(getDb(), input, signal, true, github, run)
   expect(run).not.toHaveBeenCalled()
   expect(notice?.comment).toContain('interrupted')
+})
+
+describe('an evaluation the self-deploy stopped (#1870)', () => {
+  const invocation = 'c'.repeat(32)
+  const evaluations = async () =>
+    (
+      await getPool().query<{ id: string; input: { taskId: number; eventId: number; sha: string } }>(
+        "select id, input from loopzero_jobs where name = 'evaluate-change' order by created_at, id",
+      )
+    ).rows
+  const jobOf = async (eventId: number) => (await evaluations()).find((j) => j.input.eventId === eventId)!.id
+  /** What `dequeue` does to the job a worker takes: one more attempt, under a lease. */
+  const deliver = (jobId: string) =>
+    getPool().query(
+      `update loopzero_jobs set attempts = attempts + 1, locked_until = now() + interval '120 seconds' where id = $1`,
+      [jobId],
+    )
+  /** A first delivery that claimed the evaluation in a worker the deploy then drained and killed. */
+  async function drained(input: { taskId: number; eventId: number; sha: string }, attemptId: number) {
+    const jobId = await jobOf(input.eventId)
+    await deliver(jobId)
+    await getDb()
+      .update(stageEvent)
+      .set({ detail: sql`detail || '{"claimed": true}'::jsonb` })
+      .where(eq(stageEvent.id, input.eventId))
+    await recordWorker(getDb(), jobId, invocation)
+    const { record, confirm } = recordDrainSql(attemptId, [invocation])
+    await getPool().query(record)
+    await getPool().query(confirm(invocation))
+    await deliver(jobId)
+    return jobId
+  }
+  const handoffs = () => getDb().select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
+
+  it('queues the evaluation again when the deploy drained its worker', async () => {
+    const input = await queue()
+    const jobId = await drained(input, 250)
+    const run = vi.fn()
+    expect(await evaluateChange(getDb(), input, signal, true, github, run, jobId)).toBeUndefined()
+    expect(run).not.toHaveBeenCalled()
+    const [row] = await getDb().select().from(task)
+    expect(row.stage).toBe('pr')
+    expect(await handoffs()).toEqual([])
+    const queued = await evaluations()
+    expect(queued).toHaveLength(2)
+    const again = queued.find((j) => j.input.eventId !== input.eventId)!
+    expect(again.input).toMatchObject({ taskId: row.id, sha })
+    const [event] = await getDb().select().from(stageEvent).where(eq(stageEvent.id, again.input.eventId))
+    expect(event.detail).toMatchObject({ pendingEvaluation: true, deployRetry: 250, draft })
+    expect(await getDb().select().from(setting).where(eq(setting.key, `self-deploy:drain:evaluate-change:${row.id}:${jobId}`))).toEqual([])
+  })
+
+  it('hands over an interrupted evaluation with no drain record', async () => {
+    const input = await queue()
+    const jobId = await jobOf(input.eventId)
+    await deliver(jobId)
+    await deliver(jobId)
+    const run = vi.fn()
+    const notice = await evaluateChange(getDb(), input, signal, true, github, run, jobId)
+    expect(run).not.toHaveBeenCalled()
+    expect(notice?.comment).toContain('Evaluation interrupted')
+    expect(await handoffs()).toHaveLength(1)
+    expect(await evaluations()).toHaveLength(1)
+  })
+
+  it('hands over an evaluation the deploy interrupts a second time', async () => {
+    const input = await queue()
+    const run = vi.fn()
+    await evaluateChange(getDb(), input, signal, true, github, run, await drained(input, 250))
+    const again = (await evaluations()).find((j) => j.input.eventId !== input.eventId)!.input
+    const notice = await evaluateChange(getDb(), again, signal, true, github, run, await drained(again, 251))
+    expect(run).not.toHaveBeenCalled()
+    expect(notice?.comment).toContain('Evaluation interrupted')
+    const [row] = await getDb().select().from(task)
+    expect(row.stage).toBe('handoff')
+    expect(await evaluations()).toHaveLength(2)
+  })
+
+  it('records its worker while the evaluation runs and forgets it after', async () => {
+    const input = await queue()
+    const jobId = await jobOf(input.eventId)
+    await deliver(jobId)
+    vi.stubEnv('INVOCATION_ID', invocation)
+    try {
+      let during: unknown[] = []
+      const run = vi.fn(async () => {
+        during = await getDb().select().from(setting).where(eq(setting.key, workerKey(jobId)))
+        return { error: 'stopped here' }
+      })
+      await evaluateChange(getDb(), input, signal, false, github, run, jobId)
+      expect(run).toHaveBeenCalled()
+      expect(during).toMatchObject([{ value: invocation }])
+      expect(await getDb().select().from(setting).where(eq(setting.key, workerKey(jobId)))).toEqual([])
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
 })
 
 it('ignores a superseded approval of the same SHA and cancellation during evaluation', async () => {
