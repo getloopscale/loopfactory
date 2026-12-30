@@ -102,6 +102,12 @@ export const TRACE_ROUTES = {
     path: '/datasets/{datasetId}/items',
     reads: { component: 'DatasetDetail', at: ['items'], fields: ['traceId', 'split', 'metadata'] },
   },
+  /** Deletes the item of a case the suite no longer has (#1896); needs `observability:delete` on the key. */
+  datasetItemDelete: {
+    method: 'DELETE',
+    path: '/datasets/{datasetId}/items/{traceId}',
+    reads: { component: 'DatasetDetail', at: [], fields: ['id', 'version', 'items'] },
+  },
   /** Called with `?datasetId=`, which loop-trace's handler reads and its document does not list. */
   experimentRuns: {
     method: 'GET',

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { TRACE_ROUTES } from '../trace/contract'
 import type { Pass } from './check-receipt'
@@ -104,13 +104,18 @@ type StubItem = { traceId: string; split: string; metadata?: Record<string, unkn
 type StubRun = Record<string, unknown> & { id: string; datasetId: string; status: string; datasetVersion: number }
 
 /** LoopTrace over `/v1/lens` as the recorded document describes it, holding what it was sent. */
-function stubLooptrace(verdict: Verdict = 'non_inferior', minimumDetectableEffect = 0.35) {
+function stubLooptrace(
+  verdict: Verdict = 'non_inferior',
+  minimumDetectableEffect = 0.35,
+  options: { refuseDelete?: boolean } = {},
+) {
   const createdAt = '2026-12-28T12:00:00.000Z'
   const datasets = new Map<string, { id: string; name: string; version: number; items: StubItem[] }>()
   const runs = new Map<string, StubRun>()
   const posted = new Map<string, Record<string, unknown>[]>()
   const comparisons: string[] = []
   const created: Record<string, unknown>[] = []
+  const deleted: string[] = []
   let next = 0
   const answer = (body: unknown, schema: string) => {
     const wrong = violations(body, component(schema))
@@ -160,6 +165,17 @@ function stubLooptrace(verdict: Verdict = 'non_inferior', minimumDetectableEffec
         ...(body!.metadata ? { metadata: body!.metadata as Record<string, unknown> } : {}),
         createdAt,
       })
+      d.version += 1
+      return answer(detail(d), 'DatasetDetail')
+    }
+    if (method === 'DELETE' && (match = /^\/datasets\/([^/]+)\/items\/([^/]+)$/.exec(path))) {
+      // The key needs `observability:delete`; one without it is refused as the console refuses a scope.
+      if (options.refuseDelete) return refuse(403, 'FORBIDDEN')
+      const d = datasets.get(match[1]!)
+      const at = d?.items.findIndex((i) => i.traceId === decodeURIComponent(match![2]!)) ?? -1
+      if (!d || at < 0) return refuse(404, 'NOT_FOUND')
+      deleted.push(d.items[at]!.traceId)
+      d.items.splice(at, 1)
       d.version += 1
       return answer(detail(d), 'DatasetDetail')
     }
@@ -291,7 +307,7 @@ function stubLooptrace(verdict: Verdict = 'non_inferior', minimumDetectableEffec
     }
     return refuse(404, 'NOT_FOUND')
   }
-  return { send, datasets, runs, posted, comparisons, created }
+  return { send, datasets, runs, posted, comparisons, created, deleted }
 }
 
 const caseOf = (n: number): DatasetCase => ({
@@ -342,7 +358,12 @@ async function check(options: {
   pool?: DatasetCase[]
   count?: number
   heldOutPassed?: boolean
+  /** The fixed cases of this check; the four of the baseline unless told otherwise. */
+  fixed?: DatasetCase[]
+  /** Every case of `evals/cases.json`, given to the draw and the experiment (#1896). */
+  suite?: DatasetCase[]
 }) {
+  const fixedCases = options.fixed ?? fixed
   const records: Pass[] = []
   const pool = options.pool ?? heldOut
   const count = options.count ?? 2
@@ -360,7 +381,8 @@ async function check(options: {
       drawn = await looptraceDraw({
         env: options.env ?? env,
         send: options.send,
-        fixed,
+        fixed: fixedCases,
+        ...(options.suite ? { suite: options.suite } : {}),
         pool,
         count,
         seed: 'feed',
@@ -368,7 +390,15 @@ async function check(options: {
       })
       const choice = heldOutChoice(drawn, pool, count, 'feed')
       const results = choice.cases.map((c) => result(c.issueNumber, options.heldOutPassed ?? true))
-      return { ...ran, heldOut: { seed: choice.seed, ids: choice.ids, results } }
+      return {
+        ...ran,
+        heldOut: {
+          seed: choice.seed,
+          ids: choice.ids,
+          results,
+          ...(choice.missing.length ? { missing: choice.missing } : {}),
+        },
+      }
     },
     runJudge: async () => [],
     fingerprint: () => 'print',
@@ -383,7 +413,8 @@ async function check(options: {
             pairedExperiment({
               env: options.env ?? env,
               send: options.send,
-              fixed,
+              fixed: fixedCases,
+              ...(options.suite ? { suite: options.suite } : {}),
               draw: drawn,
               baseline,
               candidate: 'c'.repeat(40),
@@ -678,7 +709,7 @@ describe("the held-out draw of an evals:check is LoopTrace's (#1769)", () => {
     expect(drawnCheck.records).toEqual([])
   })
 
-  it('leaves a drawn item no case of the pool holds unmeasured, and runs only the cases LoopTrace drew', () => {
+  it('names a drawn item no case of the pool holds as missing, and runs only the cases LoopTrace drew', () => {
     const drawn: HeldOutDraw = {
       status: 'reached',
       datasetId: 'ds',
@@ -695,12 +726,88 @@ describe("the held-out draw of an evals:check is LoopTrace's (#1769)", () => {
       seed: '42',
       ids: ['o/app#9', 'o/app#7'],
       cases: [pool[2]],
+      missing: ['o/app#7'],
     })
     expect(heldOutChoice({ status: 'unreached', reason: 'down' }, pool, 2, 'feed')).toEqual({
       seed: 'feed',
       ids: ['o/app#7', 'o/app#8'],
       cases: [pool[0], pool[1]],
+      missing: [],
     })
+  })
+})
+
+describe('the dataset holds only the cases the suite has (#1896)', () => {
+  const caseIds = (looptrace: ReturnType<typeof stubLooptrace>, split: string) =>
+    [...looptrace.datasets.values()][0]!.items
+      .filter((i) => i.split === split)
+      .map((i) => String(i.metadata?.caseId))
+      .sort()
+
+  it('deletes the item of a case taken out of evals/cases.json, which a check without the suite keeps', async () => {
+    const looptrace = stubLooptrace()
+    const send = looptrace.send as typeof fetch
+    await check({ send, suite: fixed })
+    const remaining = fixed.slice(0, 3)
+    // Today's behaviour: o/app#4 is out of cases.json, and a check not given the suite keeps its item.
+    await check({ send, fixed: remaining })
+    expect(caseIds(looptrace, 'fixed')).toEqual(['o/app#1', 'o/app#2', 'o/app#3', 'o/app#4'])
+    expect(looptrace.deleted).toEqual([])
+
+    const next = await check({ send, fixed: remaining, suite: remaining })
+    expect(caseIds(looptrace, 'fixed')).toEqual(['o/app#1', 'o/app#2', 'o/app#3'])
+    expect(looptrace.deleted).toHaveLength(1)
+    expect(next.checked.looptrace?.status).toBe('reached')
+    // A check of the same suite deletes nothing more.
+    await check({ send, fixed: remaining, suite: remaining })
+    expect(looptrace.deleted).toHaveLength(1)
+  })
+
+  it('deletes the held-out item of a case that became a case of the suite, so it is never drawn as held out', async () => {
+    const looptrace = stubLooptrace()
+    const send = looptrace.send as typeof fetch
+    await check({ send, suite: fixed, pool: [7, 8].map(caseOf), count: 2 })
+    const suite = [...fixed, caseOf(7)]
+    const next = await check({ send, fixed: suite, suite, pool: [8, 9].map(caseOf), count: 2 })
+    expect(caseIds(looptrace, 'held_out')).toEqual(['o/app#8', 'o/app#9'])
+    expect(caseIds(looptrace, 'fixed')).toContain('o/app#7')
+    expect(next.checked.heldOut!.ids.sort()).toEqual(['o/app#8', 'o/app#9'])
+  })
+
+  it('fails a check whose draw names a case the suite does not have, with its id', async () => {
+    const looptrace = stubLooptrace()
+    const send = looptrace.send as typeof fetch
+    await check({ send, suite: fixed, pool: [7, 8].map(caseOf), count: 2 })
+    // o/app#7 is no case of this check any more, and its item is still in split `held_out`: LoopTrace draws it.
+    const next = await check({ send, suite: fixed, pool: [8, 9].map(caseOf), count: 3 })
+    expect(next.checked.heldOut!.ids.sort()).toEqual(['o/app#7', 'o/app#8', 'o/app#9'])
+    // Before #1896 it was only unmeasured, and the check passed.
+    expect(next.checked.heldOut!.unmeasured).toEqual(['o/app#7'])
+    expect(next.checked.ok).toBe(false)
+    expect(next.checked.reasons).toContain('the held-out draw named 1 case(s) the suite does not have: o/app#7')
+    expect(next.records).toEqual([])
+  })
+
+  it('goes on when LoopTrace refuses the delete, and logs it', async () => {
+    const looptrace = stubLooptrace('non_inferior', 0.35, { refuseDelete: true })
+    const send = looptrace.send as typeof fetch
+    await check({ send, suite: fixed })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const remaining = fixed.slice(0, 3)
+      const next = await check({ send, fixed: remaining, suite: remaining })
+      expect(next.checked.looptrace?.status).toBe('reached')
+      expect(caseIds(looptrace, 'fixed')).toEqual(['o/app#1', 'o/app#2', 'o/app#3', 'o/app#4'])
+      const events = warn.mock.calls.map(([line]) => JSON.parse(String(line)) as { event: string; reason: string })
+      // The draw and the experiment each try it once.
+      const refused = expect.objectContaining({
+        event: 'eval_looptrace_prune_failed',
+        reason: expect.stringContaining('403 FORBIDDEN'),
+      })
+      expect(events).toEqual([refused, refused])
+    } finally {
+      warn.mockRestore()
+    }
   })
 })
 
