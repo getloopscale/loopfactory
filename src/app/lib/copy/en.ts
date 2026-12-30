@@ -1755,6 +1755,30 @@ export const en = {
   },
   metrics: {
     heading: 'Metrics',
+    /** Each indicator's name by its id (`METRIC_NAMES` in `server/metrics/config.ts`); a test keeps them in step. */
+    labels: {
+      first_pass_checks: 'Checks green on the first verification',
+      rework_rounds: 'Rework rounds per run',
+      first_review_approval: 'Approved on the first review',
+      minutes_to_first_review: 'Minutes from the start of a run to its first review',
+      minutes_to_delivery: 'Minutes from the start of a run to its delivery',
+      cost_per_delivery: 'Cost per delivered run',
+      change_failure: 'Delivered work that came back',
+      change_failure_required_checks: 'Delivered work that came back: the required checks failed',
+      change_failure_merge_conflict: 'Delivered work that came back: a merge conflict',
+      change_failure_release_red: 'Delivered work that came back: the release went red',
+      change_failure_other: 'Delivered work that came back: another cause',
+      change_failure_low: 'Delivered work that came back: low-risk changes',
+      change_failure_medium: 'Delivered work that came back: medium-risk changes',
+      change_failure_high: 'Delivered work that came back: high-risk changes',
+      hours_to_release: 'Hours from the task to its release',
+      handoff_share: 'Finished runs handed to a person',
+      person_decisions_per_delivery: "A person's decisions per delivered run",
+      net_lines_per_delivery: 'Lines added minus removed outside tests, per delivered run',
+      test_share_of_change: 'Share of the added lines that are in test files',
+      repeat_touch_share:
+        'Delivered runs that changed a file another delivery changed in the 14 days before',
+    } as Record<string, string>,
     conflictSessions: (last: number, before: number) =>
       `Builder sessions started by a conflict with the integration branch: ${last} in the last 14 days, ${before} in the 14 before.`,
     empty: 'Not enough finished work to measure yet.',

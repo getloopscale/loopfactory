@@ -2381,6 +2381,32 @@ export const ptBR: Copy = {
   },
   metrics: {
     heading: 'Métricas',
+    /** Each indicator's name by its id; a test keeps them in step with `METRIC_NAMES`. */
+    labels: {
+      first_pass_checks: 'Verificações verdes na primeira vez',
+      rework_rounds: 'Rodadas de retrabalho por execução',
+      first_review_approval: 'Aprovadas na primeira revisão',
+      minutes_to_first_review: 'Minutos do início de uma execução à primeira revisão',
+      minutes_to_delivery: 'Minutos do início de uma execução à entrega',
+      cost_per_delivery: 'Custo por execução entregue',
+      change_failure: 'Trabalho entregue que voltou',
+      change_failure_required_checks:
+        'Trabalho entregue que voltou: as verificações obrigatórias falharam',
+      change_failure_merge_conflict: 'Trabalho entregue que voltou: um conflito de merge',
+      change_failure_release_red: 'Trabalho entregue que voltou: a release ficou vermelha',
+      change_failure_other: 'Trabalho entregue que voltou: outra causa',
+      change_failure_low: 'Trabalho entregue que voltou: mudanças de risco baixo',
+      change_failure_medium: 'Trabalho entregue que voltou: mudanças de risco médio',
+      change_failure_high: 'Trabalho entregue que voltou: mudanças de risco alto',
+      hours_to_release: 'Horas da tarefa até a release',
+      handoff_share: 'Execuções terminadas entregues a uma pessoa',
+      person_decisions_per_delivery: 'Decisões de uma pessoa por execução entregue',
+      net_lines_per_delivery:
+        'Linhas adicionadas menos removidas fora dos testes, por execução entregue',
+      test_share_of_change: 'Parte das linhas adicionadas que está em arquivos de teste',
+      repeat_touch_share:
+        'Execuções entregues que mudaram um arquivo que outra entrega mudou nos 14 dias anteriores',
+    } as Record<string, string>,
     conflictSessions: (last: number, before: number) =>
       `Sessões do construtor iniciadas por um conflito com a branch de integração: ${last} nos últimos 14 dias, ${before} nos 14 anteriores.`,
     empty: 'Ainda não há trabalho concluído o bastante para medir.',
