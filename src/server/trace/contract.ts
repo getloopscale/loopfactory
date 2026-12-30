@@ -47,6 +47,12 @@ export const PAIRED_MEAN_FIELDS = ['baselineMean', 'candidateMean', 'difference'
 export const TRACE_ROUTES = {
   /** OTLP JSON in; the factory reads only the status. */
   ingest: { method: 'POST', path: '/traces' },
+  /**
+   * Adds tags to a trace (#1891): facts learned after a pass, which a span cannot carry since LoopTrace never
+   * replaces one. Idempotent. The factory sends `{tags}`, the shape of `TraceTagsResponse`; the document gives this
+   * route no request body.
+   */
+  tags: { method: 'POST', path: '/traces/{traceId}/tags' },
   list: {
     method: 'GET',
     path: '/traces',
