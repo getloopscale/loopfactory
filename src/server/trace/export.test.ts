@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { exportTrace } from './export'
+import { DEFAULT_RETRY_AFTER_MS, TraceRateLimited } from './rate-limit'
 
 const BASE = 'https://app.staging.getloopscale.com/v1/lens'
 
@@ -34,5 +35,52 @@ describe('exportTrace', () => {
     await expect(exportTrace({}, { FACTORY_TRACE_BASE_URL: BASE }, send as never)).rejects.toThrow(
       '500',
     )
+  })
+
+  const answer = (status: number, retryAfter?: string) =>
+    vi.fn().mockResolvedValue({
+      ok: false,
+      status,
+      headers: new Headers(retryAfter === undefined ? {} : { 'retry-after': retryAfter }),
+    })
+
+  it('a 429 with Retry-After is a rate limit, not a failure', async () => {
+    const error = await exportTrace(
+      {},
+      { FACTORY_TRACE_BASE_URL: BASE },
+      answer(429, '30') as never,
+    ).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(TraceRateLimited)
+    expect((error as TraceRateLimited).retryAfterMs).toBe(30_000)
+    expect((error as TraceRateLimited).message).toBe('the trace endpoint answered 429')
+  })
+
+  it('a 429 with no Retry-After waits the default', async () => {
+    const error = await exportTrace(
+      {},
+      { FACTORY_TRACE_BASE_URL: BASE },
+      answer(429) as never,
+    ).catch((e: unknown) => e)
+    expect((error as TraceRateLimited).retryAfterMs).toBe(DEFAULT_RETRY_AFTER_MS)
+  })
+
+  it('a 503 with Retry-After waits too', async () => {
+    const error = await exportTrace(
+      {},
+      { FACTORY_TRACE_BASE_URL: BASE },
+      answer(503, '12') as never,
+    ).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(TraceRateLimited)
+    expect((error as TraceRateLimited).retryAfterMs).toBe(12_000)
+  })
+
+  it('a 503 without Retry-After, or a 500 with one, is a failure the queue retries', async () => {
+    for (const send of [answer(503), answer(500, '30')]) {
+      const error = await exportTrace({}, { FACTORY_TRACE_BASE_URL: BASE }, send as never).catch(
+        (e: unknown) => e,
+      )
+      expect(error).not.toBeInstanceOf(TraceRateLimited)
+      expect((error as Error).message).toMatch(/the trace endpoint answered 50[03]/)
+    }
   })
 })
