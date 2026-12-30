@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, inArray, lte } from 'drizzle-orm'
+import { and, asc, eq, gte, inArray, lte, notExists } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 
 import { getPool, type Database } from '../db'
@@ -35,7 +35,8 @@ export const queueOutcome: EnqueueOutcome = (client, runId, label) =>
 export type Settled = {
   taskId: number
   label: OutcomeLabel
-  score: number
+  /** Null for an outcome that is not scored (`cancelled`). */
+  score: number | null
   reason: string
   /** When it settled: the passes recorded up to then carry it. */
   at: Date
@@ -53,6 +54,9 @@ const END_OF_TIME = new Date(8.64e15)
  * Claims the outcome for each pass of the task recorded up to `settled.at` that does not carry it yet, and queues
  * one `export-trace` for each claim, in one transaction. Returns the passes queued: settling the same outcome again
  * queues none. With no trace base set it claims nothing, as `recordPass` queues nothing.
+ *
+ * `cancelled` is claimed only while the task is still cancelled, and only for passes that carry no other outcome:
+ * a task that started over is scored by what happens to it next, and a pass already sent back keeps that.
  */
 export async function settleOutcome(
   settled: Settled,
@@ -64,6 +68,14 @@ export async function settleOutcome(
   const client = await getPool().connect()
   try {
     return await drizzle(client, { schema }).transaction(async (tx) => {
+      const cancelled = settled.label === 'cancelled'
+      if (cancelled) {
+        const [own] = await tx
+          .select({ stage: task.stage })
+          .from(task)
+          .where(eq(task.id, settled.taskId))
+        if (own?.stage !== 'cancelled') return []
+      }
       const recorded = await tx
         .select({
           id: agentRun.id,
@@ -73,7 +85,20 @@ export async function settleOutcome(
           quota: agentRun.quota,
         })
         .from(agentRun)
-        .where(and(eq(agentRun.taskId, settled.taskId), lte(agentRun.at, settled.at)))
+        .where(
+          and(
+            eq(agentRun.taskId, settled.taskId),
+            lte(agentRun.at, settled.at),
+            cancelled
+              ? notExists(
+                  tx
+                    .select({ runId: traceOutcome.runId })
+                    .from(traceOutcome)
+                    .where(eq(traceOutcome.runId, agentRun.id)),
+                )
+              : undefined,
+          ),
+        )
         .orderBy(asc(agentRun.id))
       const passes =
         settled.blame === 'last_builder'
@@ -92,7 +117,8 @@ export async function settleOutcome(
           passes.map(({ id }) => ({
             runId: id,
             outcome: settled.label,
-            score: settled.score,
+            // The column is NOT NULL: an unscored outcome keeps a placeholder no reader uses (`isScored`).
+            score: settled.score ?? 0,
             reason: settled.reason.slice(0, 2000),
             at: settled.at,
           })),
@@ -159,7 +185,9 @@ function ciRedOf(stage: string, detail: unknown): string | undefined {
  * The outcomes settled in the window, as stage events tell them: each send-back that stands (`isSendBack`, the
  * calibration's reading) is `sent_back` for the passes before it, a required check that failed after review
  * (`ciRedOf`) is `ci_red` for them too, and a task's first release is `released`, scored 1 only when no send-back
- * stood before it. Pure, so the reading is tested without a database.
+ * stood before it. A task whose last event is `cancelled`, never released, is `cancelled` with no score, naming why
+ * (#1847); one that started over after it has an `intake` event after it and is not. Pure, so the reading is
+ * tested without a database.
  */
 export function outcomesOf(
   events: readonly { taskId: number; stage: string; detail: unknown; at: Date }[],
@@ -210,12 +238,27 @@ export function outcomesOf(
         break
       }
     }
+    const last = sorted[sorted.length - 1]
+    if (
+      last?.stage === 'cancelled' &&
+      last.at >= since &&
+      !sorted.some((e) => e.stage === 'released')
+    ) {
+      const why = textOf((last.detail as { reason?: unknown } | null)?.reason).trim()
+      out.push({
+        taskId,
+        label: 'cancelled',
+        score: null,
+        reason: why ? `cancelled: ${why}` : 'cancelled',
+        at: last.at,
+      })
+    }
   }
   return out
 }
 
 /** The stage events the outcomes are read from. */
-const STAGES = ['intake', 'released', 'handoff'] as const
+const STAGES = ['intake', 'released', 'handoff', 'cancelled'] as const
 
 /**
  * The outcomes of the tasks' merges, from the facts `task_compliance` reads (#1659): a revert pull request opened
@@ -273,8 +316,8 @@ async function mergeOutcomesOf(db: Database, since: Date): Promise<Settled[]> {
 }
 
 /**
- * Sends the outcomes settled in the last `OUTCOME_WINDOW_MS`: `released`, `sent_back` and `ci_red` from the stage
- * events (`outcomesOf`), `reverted` and `release_check_found` from the merges (`mergeOutcomesOf`). Each is claimed
+ * Sends the outcomes settled in the last `OUTCOME_WINDOW_MS`: `released`, `sent_back`, `ci_red` and `cancelled` from
+ * the stage events (`outcomesOf`), `reverted` and `release_check_found` from the merges (`mergeOutcomesOf`). Each is claimed
  * per pass, so a sweep that sees one again queues nothing.
  */
 export async function settleOutcomes(
@@ -310,7 +353,10 @@ export async function settleOutcomes(
               inArray(stageEvent.stage, [...STAGES]),
             ),
           )
-  const outcomes = [...outcomesOf(events, since), ...(await mergeOutcomesOf(db, since))]
+  // `cancelled` last: it is claimed only by passes that no other outcome of this sweep claimed.
+  const outcomes = [...outcomesOf(events, since), ...(await mergeOutcomesOf(db, since))].sort(
+    (a, b) => Number(a.label === 'cancelled') - Number(b.label === 'cancelled'),
+  )
   let queued = 0
   for (const settled of outcomes) queued += (await settleOutcome(settled, env, enqueue)).length
   return { outcomes: outcomes.length, queued }

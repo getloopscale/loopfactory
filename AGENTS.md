@@ -796,6 +796,9 @@ reads that file, not a convention.
   trace (`trace/outcome.ts`, `eval.outcome.label/score/explanation`): the `self-improve` cron reads the outcomes
   that settled (`settleOutcomes` in `trace/outcome-store.ts`) and claims each pass and outcome in `trace_outcome`,
   which is what sends it once, queuing `export-trace` with `outcome` in the same transaction.
+  A pass of a task still `cancelled`, with no other outcome, carries `cancelled` with the reason of its `cancelled`
+  stage event and no `eval.outcome.score` (#1847): `trace_outcome.score` holds a placeholder for it, so a reader of
+  scores filters by outcome (`isScored`, `SCORED_LABELS`), as `outcomesBefore` in `factory/watch-monitor.ts` does.
   What is queued is also recorded per destination, the host of the base (`traceDestination`), in `trace_sent`
   (`trace/sent-store.ts`, #1748). When the factory moves to another LoopTrace, the owner's `POST
 /api/panel/trace/resend` (`trace/resend.ts`) queues again a period of at most `CANDIDATE_DAYS`: its passes, then

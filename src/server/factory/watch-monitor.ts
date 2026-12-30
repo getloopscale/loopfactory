@@ -1,4 +1,4 @@
-import { and, eq, gt, gte, isNull, lt, lte, sql } from 'drizzle-orm'
+import { and, eq, gt, gte, inArray, isNull, lt, lte, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
 import {
@@ -30,7 +30,7 @@ import {
   type Breach,
 } from '../trace/monitor-webhook'
 import type { LoopTraceMonitors } from '../trace/monitors'
-import { OUTCOME_EVALUATION } from '../trace/outcome'
+import { OUTCOME_EVALUATION, SCORED_LABELS } from '../trace/outcome'
 import { traceIdOf } from '../trace/spans'
 import {
   databaseStore,
@@ -105,7 +105,10 @@ export function ensureMonitorsLog(result: EnsureMonitorsResult): string | null {
   return JSON.stringify({ event: 'configuration_watch_monitor', ...result })
 }
 
-/** The outcomes of the factory's passes that settled in the days before an integration, and how many were bad. */
+/**
+ * The outcomes of the factory's passes that settled in the days before an integration, and how many were bad. Only
+ * scored ones: a `cancelled` pass is neither good nor bad work (#1847).
+ */
 async function outcomesBefore(
   db: Database,
   integratedAt: Date,
@@ -121,6 +124,7 @@ async function outcomesBefore(
       and(
         gte(traceOutcome.at, new Date(integratedAt.getTime() - days * 86_400_000)),
         lt(traceOutcome.at, integratedAt),
+        inArray(traceOutcome.outcome, [...SCORED_LABELS]),
       ),
     )
   return { bad: counts?.bad ?? 0, total: counts?.total ?? 0 }
