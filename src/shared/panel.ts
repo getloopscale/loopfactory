@@ -1742,6 +1742,15 @@ export type CalibrationRunView = {
   passFailRate: number | null
   /** The share of the passes a person failed that the judge passed; null when a person failed none. */
   falsePassRate: number | null
+  /**
+   * The share of failures in the set (#1826), null with no entry. A run draws failures apart from passes, so the set
+   * is not the production mix: its exact and pass-fail rates are read beside it, and LoopTrace's calibration measures
+   * the production mix.
+   */
+  prevalence: number | null
+  /** The failing and passing outcome labels the run drew; null for a run queued before it counted them. */
+  drawnFailing: number | null
+  drawnPassing: number | null
 }
 
 export type ScorerCalibrationView = {

@@ -26,7 +26,7 @@ import {
   requestCalibration,
   saveLabel,
 } from './calibration-store'
-import { CALIBRATION_MIN_LABELS } from './calibration'
+import { CALIBRATION_MIN_LABELS, CALIBRATION_SET_MAX } from './calibration'
 import { passBandOf, recordOutcomeLabels } from './outcome-store'
 
 beforeAll(async () => {
@@ -331,6 +331,45 @@ describe('requestCalibration (#1235)', () => {
         outcome: null,
       },
     ])
+  })
+
+  it('draws the rare failures of the outcome labels and records how many of each it drew (#1826)', async () => {
+    const taskId = await aTask(1)
+    const person = await aPass(taskId)
+    await saveLabel(getDb(), {
+      runId: person,
+      scorer: 'efficiency',
+      label: 'efficient',
+      by: 'owner',
+    })
+    // Three old failures, then many newer passes: the newest labels alone would hold no failure.
+    const rows: (typeof scorerCalibrationLabel.$inferInsert)[] = []
+    for (let i = 0; i < 3 + CALIBRATION_SET_MAX; i++) {
+      rows.push({
+        runId: await aPass(taskId),
+        scorer: 'efficiency',
+        label: i < 3 ? 'severely_wasteful' : 'efficient',
+        labelledBy: 'outcome',
+        labelledAt: NOW,
+        source: 'outcome',
+      })
+    }
+    await getDb().insert(scorerCalibrationLabel).values(rows)
+    const id = await requestCalibration(getDb(), {
+      scorer: 'efficiency',
+      judgeModel: 'm',
+      fingerprint: 'f',
+      by: 'owner',
+    })
+    const entries = await getDb()
+      .select()
+      .from(scorerCalibrationResult)
+      .where(eq(scorerCalibrationResult.calibrationId, id))
+    expect(entries).toHaveLength(CALIBRATION_SET_MAX)
+    expect(entries.filter((e) => e.humanLabel === 'severely_wasteful')).toHaveLength(3)
+    expect(entries.map((e) => e.runId)).toContain(person)
+    const [run] = await getDb().select().from(scorerCalibration).where(eq(scorerCalibration.id, id))
+    expect(run).toMatchObject({ drawnFailing: 3, drawnPassing: CALIBRATION_SET_MAX - 4 })
   })
 
   it('refuses a scorer with nothing labelled', async () => {
