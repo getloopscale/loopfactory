@@ -4,6 +4,7 @@ import { readOf, unread, type Read } from '../factory/doctor'
 
 import {
   attemptDue,
+  awaitsRun,
   bumpFor,
   COORDINATOR_ACTOR,
   passingRefusal,
@@ -426,6 +427,100 @@ describe('a red release branch that the release itself fixes', () => {
       expect(recogniseRelease(red(readOf(r)))?.kind).toBe('release_blocked')
       expect(attemptDue(red(readOf(r)))).toBeUndefined()
     }
+  })
+
+  describe('whose failing check never ran on the head of develop (#1867)', () => {
+    const unrun = (over: Partial<RedRecovery> = {}) =>
+      recovery({ developRuns: [{ name: 'check', ...ok }], ...over })
+
+    it('releases when the release branch requires that check, so the release pull request runs it on the head', () => {
+      const f = red(readOf(unrun({ required: ['check', 'quality'] })))
+      expect(awaitsRun(unrun({ required: ['check', 'quality'] }))).toBe(true)
+      expect(attemptDue(f)).toBe('release_ready')
+      const found = recogniseRelease(f)
+      expect(found).toMatchObject({ kind: 'release_ready', verifiedHead: HEAD })
+      expect(found?.evidence).toContain('quality never ran on dev1234')
+      expect(found?.evidence).toContain('the release pull request runs them')
+    })
+
+    it('releases when no failing check ran on the head at all', () => {
+      const f = red(readOf(recovery({ developRuns: [], required: ['check', 'quality'] })))
+      expect(recogniseRelease(f)).toMatchObject({ kind: 'release_ready', verifiedHead: HEAD })
+    })
+
+    it('stays blocked, naming the check, when the release branch does not require it', () => {
+      for (const required of [undefined, [], ['check']]) {
+        const r = unrun(required ? { required } : {})
+        expect(awaitsRun(r)).toBe(false)
+        const found = recogniseRelease(red(readOf(r)))
+        expect(found?.kind).toBe('release_blocked')
+        expect(found?.evidence).toContain('quality never ran on dev1234')
+        expect(found?.evidence).toContain('does not require them')
+        expect(attemptDue(red(readOf(r)))).toBeUndefined()
+      }
+    })
+
+    it('stays blocked when another failing check ran on the head and did not pass, even if required', () => {
+      const required = ['check', 'quality']
+      const bad = [
+        recovery({
+          developRuns: [{ name: 'check', status: 'completed', conclusion: 'failure' }],
+          required,
+        }),
+        recovery({
+          developRuns: [{ name: 'check', status: 'in_progress', conclusion: null }],
+          required,
+        }),
+        unrun({ required, developStatuses: 'pending' }),
+        unrun({ required, developStatuses: 'failure' }),
+        recovery({ developRuns: [], required: [], failing: [] }),
+      ]
+      for (const r of bad) {
+        expect(awaitsRun(r)).toBe(false)
+        expect(recogniseRelease(red(readOf(r)))?.kind).toBe('release_blocked')
+      }
+    })
+
+    it('stays blocked when the required check ran on the head and failed', () => {
+      const r = recovery({
+        developRuns: [
+          { name: 'check', ...ok },
+          { name: 'quality', status: 'completed', conclusion: 'failure' },
+        ],
+        required: ['check', 'quality'],
+      })
+      expect(awaitsRun(r)).toBe(false)
+      const found = recogniseRelease(red(readOf(r)))
+      expect(found?.kind).toBe('release_blocked')
+      expect(found?.evidence).toBe('failing: check, quality')
+    })
+
+    it('counts a failed commit status the same way, by its required context, and never an unnamed one', () => {
+      const status = {
+        failing: [],
+        failingStatuses: 'failure' as const,
+        developRuns: [],
+        developStatuses: 'none' as const,
+        failingContexts: ['deploy'],
+        developContexts: [],
+      }
+      expect(awaitsRun({ ...status, required: ['deploy'] })).toBe(true)
+      expect(recogniseRelease(red(readOf({ ...status, required: ['deploy'] })))?.kind).toBe(
+        'release_ready',
+      )
+      expect(awaitsRun({ ...status, required: [] })).toBe(false)
+      expect(awaitsRun({ ...status, failingContexts: [], required: ['deploy'] })).toBe(false)
+    })
+
+    it('keeps the once-per-head rule after the release was tried on that head', () => {
+      const f = {
+        ...red(readOf(unrun({ required: ['check', 'quality'] }))),
+        attempts: [{ kind: 'release_ready' as const, outcome: 'applied' as const, reason: 'x' }],
+        waitRefusal: 'the required check quality failed on the release pull request',
+      }
+      expect(attemptDue(f)).toBeUndefined()
+      expect(recogniseRelease(f)).toBeUndefined()
+    })
   })
 
   it('stays blocked when a status failed on the red commit, even if develop is green', () => {

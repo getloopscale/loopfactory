@@ -106,6 +106,11 @@ export type RedRecovery = {
   /** The contexts of the commit statuses that failed on the watched commit, and each status of `develop`. */
   failingContexts?: string[]
   developContexts?: { context: string; state: string }[]
+  /**
+   * The checks the release branch requires. A release pull request waits for these on its head, so a failing
+   * one that never ran on `develop` is run by opening it; one that is not required would be merged unseen.
+   */
+  required?: string[]
 }
 
 const FAILED = ['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure']
@@ -120,36 +125,69 @@ export const failingNames = (runs: CheckReport[]): string[] => [
 ]
 
 /**
- * Whether the release is the fix of a red release branch: every check that failed there reports on the head
- * of `develop`, every report of it passed, and no commit status is red or pending. With no failing check
- * known, nothing says the branch is fixed.
+ * Whether every check and commit status that failed on the red commit is settled on the head of `develop`:
+ * each report of it passed, or it has none and `missingAllowed` accepts that, and no commit status is red or
+ * pending. A commit status that failed must be named; with no failing check known, nothing is settled.
  */
-export function releaseFixesRed(r: RedRecovery): boolean {
+function settles(r: RedRecovery, missingAllowed: (name: string) => boolean): boolean {
   // A commit status that failed on the red commit must be named, and matched by context to a green one on
   // develop; one that cannot be named cannot be shown fixed.
   const failedContexts = r.failingContexts ?? []
   if (['failure', 'error'].includes(r.failingStatuses) && failedContexts.length === 0) return false
   if (r.failing.length === 0 && failedContexts.length === 0) return false
   if (['failure', 'error', 'pending'].includes(r.developStatuses)) return false
-  const contextsFixed = failedContexts.every((context) => {
+  const contextsSettled = failedContexts.every((context) => {
     const reports = (r.developContexts ?? []).filter((s) => s.context === context)
-    return reports.length > 0 && reports.every((s) => s.state === 'success')
+    if (reports.length === 0) return missingAllowed(context)
+    return reports.every((s) => s.state === 'success')
   })
   return (
-    contextsFixed &&
+    contextsSettled &&
     r.failing.every((name) => {
       const reports = r.developRuns.filter((run) => run.name === name)
-      return (
-        reports.length > 0 &&
-        reports.every((run) => run.status === 'completed' && run.conclusion === 'success')
-      )
+      if (reports.length === 0) return missingAllowed(name)
+      return reports.every((run) => run.status === 'completed' && run.conclusion === 'success')
     })
   )
 }
 
-/** A red release branch that the release itself fixes, so it does not hold the train. */
+/**
+ * Whether the release is the fix of a red release branch: every check that failed there reports on the head
+ * of `develop`, every report of it passed, and no commit status is red or pending. With no failing check
+ * known, nothing says the branch is fixed.
+ */
+export function releaseFixesRed(r: RedRecovery): boolean {
+  return settles(r, () => false)
+}
+
+/** The checks and commit statuses that failed on the red commit and have no report at all on `develop`. */
+export const neverRan = (r: RedRecovery): string[] => [
+  ...r.failing.filter((name) => !r.developRuns.some((run) => run.name === name)),
+  ...(r.failingContexts ?? []).filter(
+    (context) => !(r.developContexts ?? []).some((s) => s.context === context),
+  ),
+]
+
+/**
+ * Whether the head of `develop` only lacks a run of checks the release branch requires (#1867): every other
+ * failing check passed there, nothing is red or pending, and each one that never ran is required. A repository
+ * whose CI does not run on pushes to `develop` never gets that run by waiting; the release pull request runs
+ * the checks on that head, its auto-merge is pinned to it and waits for them, and a red one refuses it. A
+ * check that is not required is not waited for, so it never counts here.
+ */
+export function awaitsRun(r: RedRecovery): boolean {
+  const required = r.required ?? []
+  return neverRan(r).length > 0 && settles(r, (name) => required.includes(name))
+}
+
+/**
+ * A red release branch that does not hold the train: the release fixes it, or the release pull request is
+ * what runs its failing required checks on the head of `develop`.
+ */
 const redIsFixed = (f: RepositoryReleaseFacts) =>
-  f.branch.state === 'red' && f.recovery?.read === true && releaseFixesRed(f.recovery.value)
+  f.branch.state === 'red' &&
+  f.recovery?.read === true &&
+  (releaseFixesRed(f.recovery.value) || awaitsRun(f.recovery.value))
 
 /** Whether the train must read the checks of the red commit and of `develop` before it decides. */
 export const needsRecovery = (f: RepositoryReleaseFacts) =>
@@ -267,6 +305,25 @@ export function attemptDue(f: RepositoryReleaseFacts) {
   return nextAttempt(f.attempts ?? [], f.waitRefusal)
 }
 
+const list = (names: string[]) => names.join(', ')
+
+/** For a release of a red branch whose required checks never ran on the head: that its pull request runs them. */
+function runsOnRelease(f: RepositoryReleaseFacts, head: string) {
+  if (f.branch.state !== 'red' || !f.recovery?.read) return ''
+  const missing = neverRan(f.recovery.value)
+  if (missing.length === 0) return ''
+  return `; ${list(missing)} never ran on ${short(head)}, so the release pull request runs them there and merges only once they pass`
+}
+
+/** For a blocked red branch: the failing checks that never ran on the head and that no release would wait for. */
+function unrun(f: RepositoryReleaseFacts, head: string) {
+  if (!f.recovery?.read) return ''
+  const required = f.recovery.value.required ?? []
+  const unwaited = neverRan(f.recovery.value).filter((name) => !required.includes(name))
+  if (unwaited.length === 0) return ''
+  return `; ${list(unwaited)} never ran on ${short(head)} and the release branch does not require them, so no release runs them: CI must run on pushes to the pre-release branch`
+}
+
 /** The repository's release exception, on its oldest task with integrated work, or none. */
 export function recogniseRelease(f: RepositoryReleaseFacts): TaskException | undefined {
   if (trainHolds(f)) return undefined
@@ -291,7 +348,7 @@ export function recogniseRelease(f: RepositoryReleaseFacts): TaskException | und
   if (f.branch.state === 'red' && !redIsFixed(f)) {
     if (f.recovery?.read === false)
       return unknown(taskId, head, notRead(f.recovery, 'the checks of the red release branch'))
-    return { kind: 'release_blocked', ...at, evidence: f.branch.detail }
+    return { kind: 'release_blocked', ...at, evidence: f.branch.detail + unrun(f, head) }
   }
   const kind = attemptDue(f)
   if (!kind) return undefined
@@ -303,7 +360,7 @@ export function recogniseRelease(f: RepositoryReleaseFacts): TaskException | und
     kind,
     ...at,
     ...(f.branch.state === 'red' ? { verifiedHead: head } : {}),
-    evidence: `${tasks.length} ${kinds} wait for a release of ${f.repository} at ${short(head)}: ${issues}`,
+    evidence: `${tasks.length} ${kinds} wait for a release of ${f.repository} at ${short(head)}: ${issues}${runsOnRelease(f, head)}`,
     released: f.labels.value,
   }
 }
