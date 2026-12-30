@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { bearerOf, machineSubject, pathOf, type KeyLookup } from './machine-key-auth'
 import { mintKey, type StoredKey } from './machine-keys'
+import { ownerOnly } from './policy'
 
 const NOW = new Date('2026-12-29T12:00:00Z')
 
@@ -66,6 +67,40 @@ describe('a request with a machine key (#1756)', () => {
       )
       expect(subject).toMatchObject({ id: 'owner', role: 'owner', actor: 'key:release_check key' })
     }
+  })
+
+  it('passes the chat agent policy with the release check scope, on the turn and the approval of the new issue (#1815)', async () => {
+    const k = stored('release_check')
+    for (const agent of [
+      '/api/agents/chat',
+      '/api/agents/chat-codex',
+      '/api/agents/chat/approve/appr_1',
+      '/api/agents/chat-codex/approve/appr_1',
+    ]) {
+      const subject = await machineSubject(
+        request(agent, bearer(k.value), 'POST'),
+        k.lookup,
+        NOW,
+        silent,
+      )
+      // `agents/chat.ts` and `agents/chat-codex.ts` export `ownerOnly` as their policy.
+      expect(ownerOnly({ subject } as never)).toBe(true)
+    }
+  })
+
+  it('is refused by the chat agent policy, naming the scope it lacks, with a key outside it (#1815)', async () => {
+    const k = stored('self_deploy_gate')
+    const subject = await machineSubject(
+      request('/api/agents/chat', bearer(k.value), 'POST'),
+      k.lookup,
+      NOW,
+      silent,
+    )
+    const decision = ownerOnly({ subject } as never)
+    expect(decision).toMatchObject({ allowed: false })
+    const reason = (decision as { reason: string }).reason
+    expect(reason).toContain('lacks the scope release_check')
+    expect(reason).not.toMatch(/context\.ts|ctx\.subject/)
   })
 
   it('is a subject refused with the scope it lacks outside its scope', async () => {

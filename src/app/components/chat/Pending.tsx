@@ -73,14 +73,18 @@ function RepositoryCard({ call, conversation }: { call: Pending; conversation: C
 /** A refusal of the request itself, whose text names the server's internals (#1816). */
 const REFUSED = /\bfailed: 40[13]\b|access denied by the policy/i
 
+/** Any other failure of the request itself: its text carries the request path and the server's own reason (#1830). */
+const TRANSPORT = /^Agent request to \S+ failed:/i
+
 /**
  * The server hides why a model call failed behind a generic message, so what the owner is told is what
  * usually causes it and where to look, not the message itself. A request the panel refused tells the owner to
- * sign in again, never the server's own words.
+ * sign in again, and any other failed request asks them to try again, never the server's own words.
  */
 function explain(error: Error | undefined, hint: string, signIn: string): string {
   const message = error?.message ?? ''
   if (REFUSED.test(message)) return signIn
+  if (TRANSPORT.test(message)) return hint
   const generic = message === '' || /^an error occurred\.?$/i.test(message)
   return generic ? hint : message
 }

@@ -2265,6 +2265,8 @@ export const ptBR: Copy = {
         `O login do Codex que está aqui não pode ser usado: ${problem}`,
       noAccount: 'O Codex ainda não tem uma conta do ChatGPT. Entre com ela aqui.',
       connect: 'Conectar o Codex',
+      ownerOnly:
+        'Só o dono, entrando com a conta dele, pode trocar a conta do Codex. Entre para trocá-la.',
       open: 'Abra',
       thenType: 'na conta do ChatGPT que quer usar e digite o código',
       waitHint:
