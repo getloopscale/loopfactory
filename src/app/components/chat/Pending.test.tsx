@@ -158,6 +158,24 @@ describe('what waits for the owner', () => {
     expect(screen.getByText(/out of credit/)).toBeDefined()
   })
 
+  it('tells a refused request in its own words, never the server text that names internal files', () => {
+    const refusal = new Error(
+      'Agent request to /api/agents/chat failed: 403. Access denied by the policy exported from agent "chat". Send the credential your app turns into `ctx.subject` in server/context.ts; the server log records which check refused this request.',
+    )
+    render(<Pending conversation={conversation({ status: 'error', error: refusal })} />)
+    expect(screen.getByText(en.assistProblems.signIn)).toBeDefined()
+    expect(screen.queryByText(/context\.ts|ctx\.subject|policy/)).toBeNull()
+    cleanup()
+    window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
+    render(
+      <CopyProvider>
+        <Pending conversation={conversation({ status: 'error', error: refusal })} />
+      </CopyProvider>,
+    )
+    expect(screen.getByText(ptBR.assistProblems.signIn)).toBeDefined()
+    expect(screen.queryByText(/context\.ts|ctx\.subject|policy/)).toBeNull()
+  })
+
   it('shows a reason the server did give, and a fallback when there is no error at all', () => {
     render(
       <Pending conversation={conversation({ status: 'error', error: new Error('sem chave') })} />,

@@ -179,6 +179,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The release check's machine key (`release_check` scope) reaches the panel chat: a turn of `chat` and `chat-codex`, the approval of a tool it proposes, and saving the conversation, never deleting one. Asking the chat to open an issue on staging answered 403. A refused chat request now shows the panel's own message instead of the server's text, which named internal files and asked for a credential (#1815)
 - A decision only a person can make that the plan left open under its risks is asked as a question in the build turn, so the task waits for the owner with the question on the issue and in the inbox. The builder used to take the option the planner would take, and an issue such as "Add a LICENSE file" that names no license went to ready with no question. A repository whose owner turned questions off still decides alone (#1792)
 - An evaluation of held agent configuration that could not run now says why in the handover and logs `evaluation_unavailable` with the cause, instead of the same message for a wrong integration build, a changed draft and missing credentials (#1805)
 - A release check round deploys staging again from a production that still has the retired `*_STAGING_TOKEN` variables beside their machine keys. Staging's commands inherited the old token without its key and its build refused it, so every round since v0.46.4 ended blocked (#1802)
