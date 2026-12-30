@@ -233,7 +233,13 @@ function TaskPlace({ task }: { task: TaskDetail['task'] }) {
 }
 
 /** The facts line of a task: cost, attempts, commit and the links out. Both heads show the same one. */
-function TaskFacts({ task }: { task: TaskDetail['task'] }) {
+function TaskFacts({
+  task,
+  traceSessionUrl,
+}: {
+  task: TaskDetail['task']
+  traceSessionUrl?: string | null
+}) {
   const { t } = useCopy()
   return (
     <>
@@ -270,6 +276,16 @@ function TaskFacts({ task }: { task: TaskDetail['task'] }) {
           {t.task.pullRequest}
         </a>
       ) : null}
+      {traceSessionUrl ? (
+        <a
+          href={traceSessionUrl}
+          className="text-foreground underline underline-offset-2"
+          target="_blank"
+          rel="noreferrer"
+        >
+          {t.task.traceSession}
+        </a>
+      ) : null}
     </>
   )
 }
@@ -277,10 +293,12 @@ function TaskFacts({ task }: { task: TaskDetail['task'] }) {
 /** The head of the task: one sheet with the tabs as its last line when tabbed, the page's heading otherwise. */
 function TaskHead({
   task,
+  traceSessionUrl,
   above,
   tabs,
 }: {
   task: TaskDetail['task']
+  traceSessionUrl?: string | null
   above?: ReactNode
   /** The tabs, given only when the head is the sheet that holds them. */
   tabs?: ReactNode
@@ -299,7 +317,7 @@ function TaskHead({
             {task.title}
           </h1>
           <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
-            <TaskFacts task={task} />
+            <TaskFacts task={task} traceSessionUrl={traceSessionUrl} />
           </div>
         </div>
         {tabs}
@@ -311,7 +329,7 @@ function TaskHead({
       <PageHeader title={task.title} above={above} />
       <div className="-mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
         <TaskPlace task={task} />
-        <TaskFacts task={task} />
+        <TaskFacts task={task} traceSessionUrl={traceSessionUrl} />
       </div>
     </div>
   )
@@ -906,7 +924,12 @@ export function TaskDetailView({
     >
       <div className={talking ? `${WELL} min-h-0 flex-1 overflow-y-auto` : MAIN[layout]}>
         <div className="relative">
-          <TaskHead task={task} above={above} tabs={tabbed ? tabs : undefined} />
+          <TaskHead
+            task={task}
+            traceSessionUrl={detail.traceSessionUrl}
+            above={above}
+            tabs={tabbed ? tabs : undefined}
+          />
           {beside && closed ? (
             <div className="absolute right-0 top-0">
               <SideToggle closed onToggle={() => setClosed(false)} />

@@ -932,6 +932,7 @@ export const ptBR: Copy = {
     preRelease: (tag: string) => `Pré-lançamento ${tag}`,
     release: (tag: string) => `Lançamento ${tag}`,
     pullRequest: 'Pull request',
+    traceSession: 'Sessão no LoopTrace',
     questions: 'Perguntas',
     replyHint: 'Responda em um comentário na issue, como alguém com permissão de escrita.',
     answered: (by: string, answer: string) => `${by} respondeu: ${answer}`,

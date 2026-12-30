@@ -293,6 +293,7 @@ describe('calibrationsOf (#1235)', () => {
       falsePassRate: 0.1,
       abstentionRate: 0.02,
       truncated: false,
+      destination: null,
       createdAt: NOW,
       ...over,
     })
@@ -342,6 +343,7 @@ describe('calibrationsOf (#1235)', () => {
       falsePassRate: 0.1,
       abstentionRate: 0.02,
       truncated: false,
+      destination: null,
       createdAt: NOW,
     }
     const days = (n: number) =>

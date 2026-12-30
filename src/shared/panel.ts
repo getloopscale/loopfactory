@@ -805,6 +805,11 @@ export type TaskDetail = {
   terminals?: TerminalView[]
   /** Whether a message may guide the agent now, as `transitions.ts` says. No answer counts as available. */
   guide?: GuideView
+  /**
+   * The task's session in LoopTrace's console, when `FACTORY_TRACE_UI_URL` is set (#1898). Missing from an older
+   * server.
+   */
+  traceSessionUrl?: string | null
 }
 
 /** One file a task's pull request changes. `patch` is missing for a binary file or one too large to show. */

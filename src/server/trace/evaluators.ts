@@ -280,6 +280,11 @@ export type RunAnswer = z.infer<typeof runAnswerSchema>
 const RUN_TIMEOUT_MS = 10 * 60_000
 
 export type LoopTraceJudges = {
+  /**
+   * The LoopTrace these judges are on: the host of the trace base, as `traceDestination` gives it. Each calibration
+   * request is recorded under it, so a move to another LoopTrace asks there at once (#1884).
+   */
+  destination: string
   /** The key variable the native evaluators name (`judgeKeyEnv`); none is created without it (#1744). */
   judgeKeyEnv?: string
   /** The evaluator that holds a judge's verdicts, created or put back as the factory keeps it. */
@@ -410,6 +415,7 @@ export function loopTraceJudges(
     return out
   }
   return {
+    destination: new URL(base).host,
     evaluations,
     judgeKeyEnv: judgeKeyEnv(env),
     evaluator: (name) =>

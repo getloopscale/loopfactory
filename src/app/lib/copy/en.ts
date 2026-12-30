@@ -676,6 +676,7 @@ export const en = {
     preRelease: (tag: string) => `Pre-release ${tag}`,
     release: (tag: string) => `Release ${tag}`,
     pullRequest: 'Pull request',
+    traceSession: 'LoopTrace session',
     questions: 'Questions',
     replyHint: 'Reply in a comment on the issue, as someone with write access.',
     answered: (by: string, answer: string) => `${by} answered: ${answer}`,
