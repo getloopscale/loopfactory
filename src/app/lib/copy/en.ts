@@ -756,6 +756,19 @@ export const en = {
     askHelp: 'The agent only reads and answers. Nothing it does is kept.',
     guideHelp:
       'The agent works on what you write, and the checks and the review run on its result.',
+    /** Why a message cannot guide the agent, by the code the server sends (#1817). */
+    guideRefused: {
+      not_guidable:
+        'A message can guide the agent only of a task that is done or was handed over: ask instead, or answer its question.',
+      ended:
+        'This task has ended, so there is no work of it left to guide: ask about it, or open a new job.',
+      merged:
+        'This work is already integrated, so guiding the agent would change work that was delivered: ask instead, or open a new job.',
+      no_branch: 'The task has no branch on GitHub to continue: ask instead, or retry the task.',
+      running: 'The agent of this task is working: wait until it stops, then write to it.',
+      merging:
+        'The reviewer approved this work and the factory is merging it now: wait until it is delivered.',
+    },
     label: 'Your message to the agent',
     placeholder: 'What do you want to know, or to change?',
     send: 'Send',
