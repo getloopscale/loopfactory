@@ -134,8 +134,9 @@ const path = (pattern: string) => new RegExp(`^${pattern}$`)
  * The closed list of what each scope reaches, as methods and paths. `self_deploy_gate` reads the board and a task.
  * `release_check` reads the panel and makes the changes a round's journeys and canary make: a job, a repository's
  * settings and the proof of its checks, the actions on a task, a finding, the setup assistants and the panel's chat
- * (#1816), whose every change asks for approval and is one of the actions above. `operator`
- * reaches the whole panel API.
+ * (#1816), whose every change asks for approval and is one of the actions above, and the business board: its reads
+ * and the answer to an agent's question (#1859). `operator` reaches the whole panel API, the business board's
+ * included.
  */
 export const SCOPE_RULES: Record<MachineKeyScope, readonly Rule[]> = {
   self_deploy_gate: [
@@ -156,6 +157,10 @@ export const SCOPE_RULES: Record<MachineKeyScope, readonly Rule[]> = {
       ),
     },
     { methods: WRITE, path: path(`/api/panel/findings/${ID}/resolve`) },
+    // The business board (#1859): what it shows, and the answer to the question a task waits on; nothing else of it
+    // (no priority, review, plan or claim).
+    { methods: 'read', path: /^\/api\/requests(?:\/|$)/ },
+    { methods: ['POST'], path: path(`/api/requests/${ID}/answer`) },
     { methods: ['POST'], path: path('/api/agents/(?:assist|assist-setup)') },
     // The chat on the home page, on either model (#1816): a turn, the approval of the change it asks for (opening
     // an issue is one), and the reconnect to a run's stream.
@@ -163,7 +168,7 @@ export const SCOPE_RULES: Record<MachineKeyScope, readonly Rule[]> = {
     { methods: ['POST'], path: path(`/api/agents/(?:chat|chat-codex)/approve/${SEGMENT}`) },
     { methods: READ, path: path(`/api/agents/(?:chat|chat-codex)/runs/${SEGMENT}/stream`) },
   ],
-  operator: [{ methods: 'any', path: /^\/api\/panel(?:\/|$)/ }],
+  operator: [{ methods: 'any', path: /^\/api\/(?:panel|requests)(?:\/|$)/ }],
 }
 
 /** The order a refusal names a scope in: the narrowest that would allow the request. */

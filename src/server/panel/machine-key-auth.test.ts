@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { bearerOf, machineSubject, pathOf, type KeyLookup } from './machine-key-auth'
 import { mintKey, type StoredKey } from './machine-keys'
-import { ownerOnly } from './policy'
+import { ownerOnly, roles } from './policy'
 
 const NOW = new Date('2026-12-29T12:00:00Z')
 
@@ -101,6 +101,39 @@ describe('a request with a machine key (#1756)', () => {
     const reason = (decision as { reason: string }).reason
     expect(reason).toContain('lacks the scope release_check')
     expect(reason).not.toMatch(/context\.ts|ctx\.subject/)
+  })
+
+  it('answers an agent question on the business board as the owner with the release check scope (#1859)', async () => {
+    const k = stored('release_check')
+    const subject = await machineSubject(
+      request('/api/requests/897/answer', bearer(k.value), 'POST'),
+      k.lookup,
+      NOW,
+      silent,
+    )
+    expect(subject).toMatchObject({ id: 'owner', role: 'owner', actor: 'key:release_check key' })
+    expect(roles('requester', 'pm')({ subject } as never)).toBe(true)
+  })
+
+  it('reads the key on the business board routes (#1859)', () => {
+    expect(bearerOf(request('/api/requests/897/answer', bearer('x'), 'POST'))).toBe('x')
+    expect(bearerOf(request('/api/requests', bearer('x')))).toBe('x')
+    expect(bearerOf(request('/api/requestsx', bearer('x')))).toBeUndefined()
+  })
+
+  it('refuses a business board answer, naming the scope it lacks, with a key outside it (#1859)', async () => {
+    const k = stored('self_deploy_gate')
+    const subject = await machineSubject(
+      request('/api/requests/897/answer', bearer(k.value), 'POST'),
+      k.lookup,
+      NOW,
+      silent,
+    )
+    const decision = roles('requester', 'pm')({ subject } as never)
+    expect(decision).toMatchObject({ allowed: false })
+    const reason = (decision as { reason: string }).reason
+    expect(reason).toContain('lacks the scope release_check')
+    expect(reason).not.toContain('sign in to the panel')
   })
 
   it('is a subject refused with the scope it lacks outside its scope', async () => {
