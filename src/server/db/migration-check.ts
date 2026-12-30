@@ -31,6 +31,8 @@ export function pendingMigrations(journal: Journal, applied: number): string[] {
 export const FUTURE_DATED_APPLIED: readonly string[] = [
   '0112_calibration_drawn',
   '0113_calibration_pass_probability',
+  // Merged after #1841 with a round number too (#1785); left as written, since a database that applied it holds it.
+  '0114_agent_run_own_cost',
 ]
 
 /**
