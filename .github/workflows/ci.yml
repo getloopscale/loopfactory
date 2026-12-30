@@ -20,7 +20,8 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The job takes 13 to 14 minutes (2026-12-30), so 15 cut healthy runs on a slow runner and failed their tasks.
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:17-alpine
