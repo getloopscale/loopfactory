@@ -10,6 +10,7 @@ import {
   calibrationAnswerSchema,
   evaluationAnswerSchema,
   evaluatorAnswerSchema,
+  evaluatorsListSchema,
   runResultSchema,
 } from './evaluators'
 import { listItemSchema } from './search'
@@ -125,6 +126,21 @@ describe("the routes the factory calls are in LoopTrace's OpenAPI document", () 
     )
     expect(Object.keys(calibrationAnswerSchema.shape).sort()).toEqual(
       [...TRACE_ROUTES.calibrate.reads.fields].sort(),
+    )
+  })
+
+  it('the evaluator list and an evaluator update are read with exactly the fields the contract declares (#1885)', () => {
+    expect(Object.keys(evaluatorsListSchema.shape.evaluators.element.shape).sort()).toEqual(
+      [...TRACE_ROUTES.evaluators.reads.fields].sort(),
+    )
+    expect(Object.keys(evaluatorAnswerSchema.shape).sort()).toEqual(
+      [...TRACE_ROUTES.evaluatorUpdate.reads.fields].sort(),
+    )
+    const update = document.paths[engineRoutePath(TRACE_ROUTES.evaluatorUpdate.path)]!.put as {
+      responses: { '200': { content: { 'application/json': { schema: Schema } } } }
+    }
+    expect(update.responses['200'].content['application/json'].schema.$ref).toBe(
+      '#/components/schemas/EvaluatorRecord',
     )
   })
 
