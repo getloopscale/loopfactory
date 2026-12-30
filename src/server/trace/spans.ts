@@ -107,7 +107,11 @@ type Span = {
 
 type Step = { first: PassEvent; second?: PassEvent }
 
-/** A `tool_use` and the next unanswered `tool_result` of the same tool are one step; the other kinds stand alone. */
+/**
+ * A `tool_use` and its result are one step: the next unanswered `tool_result` or `error` of the same tool, or, for a
+ * result stored with no tool (Claude's and older Codex results), the oldest unanswered call. A failed result is an
+ * `error`, so the call's span carries the failure (#1889). An error with no call open, and the other kinds, stand alone.
+ */
 function steps(events: PassEvent[]): Step[] {
   const out: Step[] = []
   const open: Step[] = []
@@ -119,8 +123,8 @@ function steps(events: PassEvent[]): Step[] {
       out.push(step)
       continue
     }
-    if (event.kind === 'tool_result') {
-      const at = open.findIndex((s) => s.first.tool === event.tool)
+    if (event.kind === 'tool_result' || event.kind === 'error') {
+      const at = open.findIndex((s) => event.tool === null || s.first.tool === event.tool)
       const step = at >= 0 ? open.splice(at, 1)[0] : undefined
       if (step) step.second = event
       else out.push({ first: event })
@@ -179,6 +183,7 @@ export function passToOtlp(run: PassRun, task: PassTask, events: PassEvent[]) {
     const next = list[i + 1]?.first.at.getTime() ?? end
     const to = Math.max(from, second ? second.at.getTime() : Math.min(next, Math.max(from, end)))
     const isError = first.kind === 'error'
+    const failed = isError ? first : second?.kind === 'error' ? second : undefined
     const name = first.kind === 'message' || isError ? first.kind : (first.tool ?? first.kind)
     const isTool = first.kind !== 'message' && first.tool !== null
     return {
@@ -200,8 +205,8 @@ export function passToOtlp(run: PassRun, task: PassTask, events: PassEvent[]) {
           second ? second.content : first.kind === 'tool_use' ? null : first.content,
         ),
       }),
-      status: isError
-        ? { code: 2, message: redactSecrets(first.content).slice(0, 200) }
+      status: failed
+        ? { code: 2, message: redactSecrets(failed.content).slice(0, 200) }
         : { code: 1 },
     }
   })
