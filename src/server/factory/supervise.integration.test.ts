@@ -143,6 +143,24 @@ describe('stalled work', () => {
     expect(await keys()).toEqual([`stalled:run:${stuck}`])
   })
 
+  it('leaves alone work in pr whose evaluation waits in the queue or runs, and flags it once the evaluation failed', async () => {
+    const queued = await seed('pr', 90)
+    await job('evaluate-change', { taskId: queued, sha: 'a', eventId: 1 })
+    const running = await seed('pr', 90)
+    await getPool().query(
+      'insert into loopzero_jobs (id, name, input, locked_until) values ($1, $2, $3, $4)',
+      [
+        'j-evaluating',
+        'evaluate-change',
+        JSON.stringify({ taskId: running, sha: 'b', eventId: 2 }),
+        new Date(NOW.getTime() + 60_000),
+      ],
+    )
+    const failed = await seed('pr', 90)
+    await job('evaluate-change', { taskId: failed, sha: 'c', eventId: 3 }, true)
+    expect(await keys()).toEqual([`stalled:run:${failed}`])
+  })
+
   it('flags a held run once it is silent past the longest a run may take', async () => {
     const forever = await seed('build', MAX_RUN_MINUTES + 5)
     await getPool().query(

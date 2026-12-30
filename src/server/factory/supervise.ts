@@ -132,6 +132,24 @@ async function heldTasks(db: Database, now: Date): Promise<Set<number>> {
   }
 }
 
+/**
+ * The tasks whose evaluation (`evaluate-change`) waits in the queue or runs. Evaluations run one at a time, so work in
+ * `pr` can wait behind others for hours with no stage event; that wait is designed, and a retry would supersede the
+ * approval the evaluation is for. One that failed for good is no wait.
+ */
+async function evaluatingTasks(db: Database): Promise<Set<number>> {
+  try {
+    const rows = await db.execute<{ id: string }>(
+      sql`select distinct (input->>'taskId') as id from loopzero_jobs
+          where name = 'evaluate-change' and failed_at is null`,
+    )
+    return new Set(rows.rows.map((r) => Number(r.id)))
+  } catch {
+    // The table is made when the worker first starts. Without it nothing is queued.
+    return new Set()
+  }
+}
+
 type QueuedJob = { id: string; failed: boolean; error: string | null }
 
 /**
@@ -320,7 +338,9 @@ export async function detect(deps: SuperviseDeps): Promise<Detected> {
     .innerJoin(lastEvent, eq(lastEvent.taskId, task.id))
     .where(inArray(task.stage, [...WORKING]))
   const held = await heldTasks(db, now)
+  const evaluating = await evaluatingTasks(db)
   for (const t of quiet) {
+    if (evaluating.has(t.id)) continue
     const idle = now.getTime() - new Date(t.last).getTime()
     // A run whose worker still holds its job is alive, and a retry now would run the task twice
     // (getloopscale/loopfactory#422); past the longest a run may take it is stalled all the same.

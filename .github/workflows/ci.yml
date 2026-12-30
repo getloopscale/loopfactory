@@ -1,8 +1,10 @@
 name: CI
 
 on:
+  # develop gets its own run: the release train reads the checks on its head to tell that a release fixes a red
+  # main, and a promotion pushes develop with no pull request of its own.
   push:
-    branches: [main, workspace]
+    branches: [main, develop, workspace]
   pull_request:
 
 permissions:

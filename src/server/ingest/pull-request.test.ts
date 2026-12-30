@@ -124,6 +124,23 @@ describe('what is written on a pull request', () => {
     expect(sendBack).not.toHaveBeenCalled()
   })
 
+  it('sends nothing back on a pull request a person already merged, before the factory adopts the merge', async () => {
+    const sendBack = vi.fn()
+    const followUp = vi.fn()
+    const result = await actOnWriting(
+      database({ ...open, stage: 'handoff' }),
+      review({ pullRequestMerged: true }),
+      reactions({ sendBack, followUp }),
+    )
+    expect(result).toEqual({
+      done: 'ignored',
+      taskId: 5,
+      reason: expect.stringContaining('already merged'),
+    })
+    expect(sendBack).not.toHaveBeenCalled()
+    expect(followUp).not.toHaveBeenCalled()
+  })
+
   it('lets a failed follow-up through, so the delivery rolls back and is delivered again', async () => {
     const followUp = vi.fn(async () => {
       throw new Error('GitHub is down')
