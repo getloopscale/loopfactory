@@ -1088,6 +1088,7 @@ export type DoctorItemId =
   | 'agent_guide'
   | 'lockfile'
   | 'test_entry'
+  | 'watch_monitor'
 
 /** `operation`: whether the factory can work on the repository. `codebase`: whether its code gives an agent what it needs. */
 export type DoctorFamily = 'operation' | 'codebase'

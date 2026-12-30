@@ -95,6 +95,7 @@ export const DOCTOR_ITEMS = [
   'agent_guide',
   'lockfile',
   'test_entry',
+  'watch_monitor',
 ] as const satisfies readonly DoctorItemId[]
 
 /** Whether the App reaches the repository, what its installation was granted and what the factory asks for. */
@@ -157,6 +158,20 @@ export type ProviderChecksFacts = {
   provenSha: string | null
 }
 
+/** A delivery of a watch's monitor, as LoopTrace lists it. */
+export type MonitorDeliveryFact = {
+  status: 'pending' | 'delivering' | 'delivered' | 'failed'
+  attempts: number
+  lastResponseStatus?: number
+  lastError?: string
+  createdAt: string
+}
+
+/** The LoopTrace monitor of each open configuration watch of the repository, with its last deliveries, newest first. */
+export type WatchMonitorFacts = {
+  monitors: { watchId: number; monitorId: string; deliveries: MonitorDeliveryFact[] }[]
+}
+
 export type DoctorFacts = {
   repo: string
   /** The branch the factory integrates into. */
@@ -214,6 +229,8 @@ export type DoctorFacts = {
   recipeChecks: Read<boolean>
   /** Whether the owner saved checks for the repository. */
   savedChecks: boolean
+  /** The monitors of the repository's open configuration watches and their deliveries (#1887). */
+  watchMonitors: Read<WatchMonitorFacts>
 }
 
 /**
@@ -916,6 +933,45 @@ export function assistantProviderItem(facts: DoctorFacts['openRouter']): DoctorI
   return fine(id, 'ok_openrouter')
 }
 
+/** How many of a monitor's last deliveries the doctor shows. */
+export const MONITOR_DELIVERIES_SHOWN = 5
+
+const deliveryText = (d: MonitorDeliveryFact) => {
+  const answer = [d.lastResponseStatus, d.lastError].filter((x) => x !== undefined).join(' ')
+  return `${d.status} at ${d.createdAt} after ${d.attempts} attempt${d.attempts === 1 ? '' : 's'}${answer ? ` (${answer})` : ''}`
+}
+
+const monitorText = (m: WatchMonitorFacts['monitors'][number]) =>
+  `${m.monitorId}: ${
+    m.deliveries.length === 0
+      ? 'no delivery'
+      : m.deliveries.slice(0, MONITOR_DELIVERIES_SHOWN).map(deliveryText).join(', ')
+  }`
+
+/**
+ * The LoopTrace monitor of each open configuration watch and its last deliveries (#1887). A monitor whose last
+ * deliveries hold a failed one warns: its breach may never have reached the factory, which then rests on the
+ * measure pass reading the breach window.
+ */
+export function watchMonitorItem(repo: string, facts: Read<WatchMonitorFacts>): DoctorItem {
+  const id = 'watch_monitor'
+  if (!facts.read) return unknownItem(id, facts)
+  const { monitors } = facts.value
+  if (monitors.length === 0) return fine(id, 'ok_watch_monitor_none', { repo })
+  const deliveries = monitors.map(monitorText).join('; ')
+  const failed = monitors.filter((m) =>
+    m.deliveries.slice(0, MONITOR_DELIVERIES_SHOWN).some((d) => d.status === 'failed'),
+  )
+  if (failed.length > 0) {
+    return problem(id, 'warn', 'watch_monitor_failed', {
+      repo,
+      monitor: failed.map((m) => m.monitorId).join(', '),
+      deliveries,
+    })
+  }
+  return fine(id, 'ok_watch_monitor', { repo, deliveries })
+}
+
 /** The report: one item for each diagnosis, in the order of `DOCTOR_ITEMS`. */
 export function diagnose(facts: DoctorFacts): DoctorItem[] {
   const { repo, integration, required, settings } = facts
@@ -938,6 +994,7 @@ export function diagnose(facts: DoctorFacts): DoctorItem[] {
     agentGuideItem(facts),
     lockfileItem(facts),
     testEntryItem(facts),
+    watchMonitorItem(repo, facts.watchMonitors),
   ]
   return items.map((item) => ({ ...item, family: familyOf(item.id) }))
 }
@@ -964,6 +1021,7 @@ const NOT_ITS_TO_REPAIR: Record<Exclude<DoctorItemId, Repairable>, string> = {
   agent_guide: 'the GitHub App cannot write files outside a task',
   lockfile: 'the GitHub App cannot write files outside a task',
   test_entry: 'the GitHub App cannot write files outside a task',
+  watch_monitor: "what LoopTrace's webhook reaches is set where the factory is deployed",
 }
 
 /** Why an item cannot be repaired by the factory, or nothing for the ones it repairs. */

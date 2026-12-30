@@ -649,6 +649,10 @@ export const configurationWatchMonitor = pgTable('configuration_watch_monitor', 
   watchId: integer('watch_id')
     .primaryKey()
     .references(() => configurationWatch.id, { onDelete: 'cascade' }),
+  /**
+   * The monitor in LoopTrace: null before it is created, and again once the watch ended and the factory deleted it
+   * (#1887), so an ended watch with one still has a monitor to delete.
+   */
   monitorId: text('monitor_id').unique(),
   sealedSecret: text('sealed_secret').notNull(),
   /** The window n, and k, the count of bad passes in it that breaches (`breachCount` in `metrics/binomial.ts`). */

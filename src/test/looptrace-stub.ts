@@ -65,11 +65,30 @@ export const STUB_BASE = 'http://127.0.0.1:4320/v1/lens'
 
 export type StubCall = { method: string; path: string; body: unknown; authorization: string | null }
 
-/** The stub: `fetch` for the client, the calls it got, and the evaluators and monitors it holds. */
+/** A delivery of a monitor as `MonitorDeliveriesResponse` lists it. */
+export type StubDelivery = {
+  id: string
+  eventType: string
+  status: 'pending' | 'delivering' | 'delivered' | 'failed'
+  attempts: number
+  lastResponseStatus?: number
+  lastError?: string
+  createdAt: string
+}
+
+/**
+ * The stub: `fetch` for the client, the calls it got, and the evaluators and monitors it holds. A test sets a
+ * monitor's breach window (`windows`, the fields of a breach's `data`) and its deliveries, and `refuse` answers a
+ * method and path pattern with a status instead.
+ */
 export function stubLoopTrace(options: { evaluators?: { id: string; name: string }[] } = {}) {
   const calls: StubCall[] = []
   const evaluators = [...(options.evaluators ?? [])]
   const monitors: { id: string; request: Record<string, unknown> }[] = []
+  const windows = new Map<string, Record<string, unknown>>()
+  const deliveries = new Map<string, StubDelivery[]>()
+  const refuse: { method: string; path: RegExp; status: number }[] = []
+  let made = 0
   const created = '2026-12-28T12:00:00.000Z'
   const evaluatorRecord = (e: { id: string; name: string }) => ({
     id: e.id,
@@ -98,6 +117,55 @@ export function stubLoopTrace(options: { evaluators?: { id: string; name: string
       authorization: new Headers(init?.headers).get('authorization'),
     })
     if (!url.pathname.startsWith('/v1/lens/')) return new Response('not found', { status: 404 })
+    const refused = refuse.find((r) => r.method === method && r.path.test(path))
+    if (refused) {
+      return Response.json({ code: 'REFUSED', message: 'refused' }, { status: refused.status })
+    }
+    const monitorRecord = (m: (typeof monitors)[number]) => {
+      const { evaluatorId, operator, threshold, severity, windowSize, rateThreshold, webhookUrl } =
+        m.request
+      return documented('MonitorRecord', {
+        id: m.id,
+        createdAt: created,
+        evaluatorId,
+        operator,
+        threshold,
+        enabled: true,
+        severity,
+        windowSize,
+        rateThreshold,
+        webhookUrl,
+      })
+    }
+    if (method === 'GET' && path === '/monitors') {
+      return Response.json({ monitors: monitors.map(monitorRecord) })
+    }
+    const one = /^\/monitors\/([^/]+)(\/breach-window|\/deliveries)?$/.exec(path)
+    if (one) {
+      const id = decodeURIComponent(one[1])
+      const at = monitors.findIndex((m) => m.id === id)
+      if (at < 0) return Response.json({ code: 'NOT_FOUND', message: 'not found' }, { status: 404 })
+      if (method === 'DELETE' && !one[2]) {
+        monitors.splice(at, 1)
+        return Response.json({ deleted: true })
+      }
+      if (method === 'GET' && one[2] === '/breach-window') {
+        return Response.json(
+          windows.get(id) ?? {
+            value: 0,
+            windowSize: 0,
+            evaluatedCount: 0,
+            breachCount: 0,
+            traceIds: [],
+          },
+        )
+      }
+      if (method === 'GET' && one[2] === '/deliveries') {
+        return Response.json(
+          documented('MonitorDeliveriesResponse', { deliveries: deliveries.get(id) ?? [] }),
+        )
+      }
+    }
     if (method === 'POST' && path === '/evaluators') {
       // LoopTrace upserts an evaluator by name.
       const name = String(body!.name)
@@ -112,7 +180,7 @@ export function stubLoopTrace(options: { evaluators?: { id: string; name: string
       if (!evaluators.some((e) => e.id === body!.evaluatorId)) {
         return Response.json({ code: 'EVALUATOR_NOT_FOUND', message: 'not found' }, { status: 404 })
       }
-      const id = `mon_${monitors.length + 1}`
+      const id = `mon_${++made}`
       monitors.push({ id, request: body! })
       const {
         evaluatorId,
@@ -142,5 +210,5 @@ export function stubLoopTrace(options: { evaluators?: { id: string; name: string
     }
     return new Response('not found', { status: 404 })
   }) as typeof globalThis.fetch
-  return { fetch, calls, evaluators, monitors }
+  return { fetch, calls, evaluators, monitors, windows, deliveries, refuse }
 }

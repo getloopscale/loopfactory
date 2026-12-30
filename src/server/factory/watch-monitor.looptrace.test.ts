@@ -30,7 +30,7 @@ import {
   type RealLoopTrace,
 } from '../../test/real-looptrace'
 
-import { ensureWatchMonitors, handleMonitorDelivery } from './watch-monitor'
+import { ensureWatchMonitors, handleMonitorDelivery, sweepWatchMonitors } from './watch-monitor'
 
 /**
  * Criterion 5 of the configuration watch (#1657, #1669) against a real LoopTrace: after the factory integrated held
@@ -370,6 +370,23 @@ it(
         [second.id, 'watch_closed'],
       ]),
     )
+
+    // The breach window answers what the factory reads, and the measure pass deletes the ended watch's monitor
+    // (#1887): LoopTrace no longer lists it, and the key needs observability:delete for that.
+    const client = looptraceMonitors(looptrace.base, { authorization: `Bearer ${key}` })
+    const window = await client.breachWindow(monitorId)
+    expect(window.traceIds.length).toBeGreaterThan(0)
+    const swept = await sweepWatchMonitors({
+      db: getDb(),
+      looptrace: client,
+      github,
+      api,
+      issues: { ensureLabel: async () => {}, addLabels: async () => {} },
+    })
+    expect(swept.errors).toEqual([])
+    expect(swept.deleted).toEqual([{ watchId, monitorId }])
+    expect(await client.listMonitors()).not.toContain(monitorId)
+    expect(api.answered('revertPullRequest')).toHaveLength(1)
   },
   6 * 60_000,
 )

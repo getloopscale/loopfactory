@@ -21,7 +21,7 @@ const TOKEN_VARIABLE = 'FACTORY_TRACE_TOKEN'
 export const CONSOLE_PREFIX = '/v1/lens'
 
 export type TraceRoute = {
-  method: 'GET' | 'POST'
+  method: 'GET' | 'POST' | 'DELETE'
   /** Under the base, with `{name}` for a parameter. */
   path: string
   /** What the factory reads of the answer: the fields of the object at `at` under an OpenAPI component. */
@@ -229,6 +229,40 @@ export const TRACE_ROUTES = {
     method: 'POST',
     path: '/monitors',
     reads: { component: 'CreatedMonitorRecord', at: [], fields: ['id'] },
+  },
+  /**
+   * The monitors of the workspace (#1887). The document gives this route no schema; LoopTrace answers
+   * `{monitors: MonitorRecord[]}`, so each is read against `MonitorRecord`.
+   */
+  listMonitors: {
+    method: 'GET',
+    path: '/monitors',
+    reads: { component: 'MonitorRecord', at: [], fields: ['id'] },
+  },
+  /** Deletes the monitor of a watch that ended (#1887). Needs a key with `observability:delete`. */
+  deleteMonitor: { method: 'DELETE', path: '/monitors/{id}' },
+  /**
+   * The window a monitor holds now (#1887), read by each `measure` pass in case a breach's webhook never came. The
+   * document gives it no schema, so nothing is checked: the factory reads the fields of a breach's `data`.
+   */
+  breachWindow: { method: 'GET', path: '/monitors/{id}/breach-window' },
+  /** The webhook deliveries of a monitor, which the doctor shows (#1887). */
+  monitorDeliveries: {
+    method: 'GET',
+    path: '/monitors/{id}/deliveries',
+    reads: {
+      component: 'MonitorDeliveriesResponse',
+      at: ['deliveries'],
+      fields: [
+        'id',
+        'eventType',
+        'status',
+        'attempts',
+        'lastResponseStatus',
+        'lastError',
+        'createdAt',
+      ],
+    },
   },
 } as const satisfies Record<string, TraceRoute>
 
