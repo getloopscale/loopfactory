@@ -8,6 +8,7 @@ import {
   searchHistory,
   searchPasses,
   SEARCH_LIMIT,
+  sessionLink,
   spanQuery,
   TraceUnavailable,
   type LookupTasks,
@@ -62,6 +63,19 @@ const trace = (session: string, run = 10) => ({
   sessionId: session,
   inputPreview: 'in',
   outputPreview: 'out',
+})
+
+describe('sessionLink', () => {
+  it("links the console page of the task's session when the UI address is set", () => {
+    expect(sessionLink(7, { FACTORY_TRACE_UI_URL: 'http://lt//' })).toBe(
+      'http://lt/observability/sessions?session=task%3A7',
+    )
+  })
+
+  it('is null with no UI address, or a blank one', () => {
+    expect(sessionLink(7, {})).toBeNull()
+    expect(sessionLink(7, { FACTORY_TRACE_UI_URL: '  ' })).toBeNull()
+  })
 })
 
 describe('searchHistory', () => {

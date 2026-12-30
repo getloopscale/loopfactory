@@ -245,6 +245,24 @@ describe('the side of the task page', () => {
   })
 })
 
+describe("the task's session in LoopTrace (#1898)", () => {
+  it('links the session when the server gives its address', async () => {
+    const url = 'http://lt/observability/sessions?session=task%3A5'
+    serve({ 'GET /api/panel/tasks/5': detail({ traceSessionUrl: url }) })
+    renderTask()
+    const link = await screen.findByRole('link', { name: 'LoopTrace session' })
+    expect(link.getAttribute('href')).toBe(url)
+    expect(link.getAttribute('target')).toBe('_blank')
+  })
+
+  it('shows no link without the address', async () => {
+    serve({ 'GET /api/panel/tasks/5': detail({ traceSessionUrl: null }) })
+    renderTask()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Add truncate' })).toBeDefined())
+    expect(screen.queryByRole('link', { name: 'LoopTrace session' })).toBeNull()
+  })
+})
+
 describe('the task page when only the id in the address changes', () => {
   function Go({ to }: { to: string }) {
     const navigate = useNavigate()
