@@ -102,7 +102,7 @@ describe('the transcript of Codex (exec --json)', () => {
       ),
     ).toEqual([
       { kind: 'tool_use', tool: 'shell', content: 'bash -lc "npm test"' },
-      { kind: 'tool_result', content: 'ok 1' },
+      { kind: 'tool_result', tool: 'shell', content: 'ok 1' },
     ])
     expect(
       codexEvents(
@@ -118,7 +118,7 @@ describe('the transcript of Codex (exec --json)', () => {
       ),
     ).toEqual([
       { kind: 'tool_use', tool: 'shell', content: 'false' },
-      { kind: 'error', content: 'exited 1' },
+      { kind: 'error', tool: 'shell', content: 'exited 1' },
     ])
     expect(
       codexEvents(
@@ -367,7 +367,7 @@ describe('the edges of what an agent prints', () => {
       ),
     ).toEqual([
       { kind: 'tool_use', tool: 'shell', content: 'ls' },
-      { kind: 'tool_result', content: 'a' },
+      { kind: 'tool_result', tool: 'shell', content: 'a' },
     ])
   })
 

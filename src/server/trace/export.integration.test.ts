@@ -8,7 +8,14 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
-import { agentEvent, agentRun, ingress, task } from '../db/schema'
+import {
+  agentEvent,
+  agentRun,
+  configurationRevision,
+  ingress,
+  repository,
+  task,
+} from '../db/schema'
 import { recordPass } from './record'
 
 const enqueue = vi.fn(async (..._args: unknown[]) => {})
@@ -32,7 +39,7 @@ beforeEach(async () => {
   received = []
   status = 200
   await getPool().query(
-    'truncate table agent_event, agent_run, task, ingress restart identity cascade',
+    'truncate table agent_event, agent_run, task, ingress, configuration_revision, repository restart identity cascade',
   )
   server = createServer((req, res) => {
     let body = ''
@@ -127,6 +134,31 @@ describe('trace export', () => {
     expect(received[0]!.url).toBe('/v1/lens/traces')
     expect(received[0]!.body).toContain('task:' + t.id)
     expect(received[0]!.body).toContain('"hi"')
+  })
+
+  it('stores the overlay revision the pass ran under and sends it as the agent version', async () => {
+    process.env.FACTORY_TRACE_BASE_URL = base
+    const db = getDb()
+    const [repo] = await db
+      .insert(repository)
+      .values({ fullName: 'o/trace' })
+      .returning({ id: repository.id })
+    const [revision] = await db
+      .insert(configurationRevision)
+      .values({ repositoryId: repo!.id, section: 'overlay', value: {}, state: 'active' })
+      .returning({ id: configurationRevision.id })
+    const t = await aTask()
+    await withEvent(t.id)
+    const id = await recordPass(db, { ...pass(t.id), eventFrom: 1, eventTo: 1 })
+    const [row] = await db.select().from(agentRun).where(eq(agentRun.id, id))
+    expect(row!.agentVersion).toBe(`overlay-${revision!.id}`)
+    await runQueued()
+    const [root] = JSON.parse(received[0]!.body).resourceSpans[0].scopeSpans[0].spans
+    const attrs = Object.fromEntries(
+      (root.attributes as { key: string; value: unknown }[]).map((a) => [a.key, a.value]),
+    )
+    expect(attrs['agent.name']).toEqual({ stringValue: 'builder' })
+    expect(attrs['agent.version']).toEqual({ stringValue: `overlay-${revision!.id}` })
   })
 
   it('records the pass and queues no job without an endpoint', async () => {
