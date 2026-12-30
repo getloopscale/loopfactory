@@ -8,6 +8,7 @@ import { traceDestination } from '../trace/contract'
 import { exportTrace, tagTrace, TraceRejectedError } from '../trace/export'
 import { isScored, OUTCOME_LABELS, outcomeToOtlp } from '../trace/outcome'
 import { outcomeKey } from '../trace/outcome-store'
+import { promptRevisionAt } from '../trace/prompt-revision'
 import { loadPass, traceKey } from '../trace/record'
 import { releaseSent } from '../trace/sent-store'
 import { passToOtlp, traceIdOf } from '../trace/spans'
@@ -156,8 +157,19 @@ export default defineJob('export-trace', {
     const pass = await loadPass(getDb(), input.runId)
     // The steps are deleted after 30 days, and a pass of a task that is gone has nothing to send.
     if (!pass) return
-    const sent = await send(passToOtlp(pass.run, pass.task, pass.events), async () =>
-      traceKey(input.runId),
+    // The revision of the role's prompt; a read that fails sends the pass without it rather than not at all.
+    const promptRevision = await promptRevisionAt(
+      getDb(),
+      pass.task.repository,
+      pass.run.role,
+      pass.run.at,
+    ).catch((error: unknown) => {
+      console.warn(`prompt_revision_unread run=${input.runId}: ${String(error)}`)
+      return null
+    })
+    const sent = await send(
+      passToOtlp({ ...pass.run, promptRevision }, pass.task, pass.events),
+      async () => traceKey(input.runId),
     )
     console.log(JSON.stringify({ event: 'trace_exported', runId: input.runId, sent }))
   },
