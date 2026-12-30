@@ -229,7 +229,10 @@ export const TRACE_ROUTES = {
    * kind, the latest write wins. The document gives the route no request body, and the factory reads only the status.
    */
   annotate: { method: 'POST', path: '/traces/{traceId}/annotations' },
-  /** Takes a person's annotation off again when the label is removed; needs `observability:delete` on the key. */
+  /**
+   * Takes a person's annotation off again when the label is removed; needs `observability:delete` on the key. The
+   * route reads the annotation's key from the query (`name`, `spanId`, `annotatorKind`), never from a body.
+   */
   annotationDelete: { method: 'DELETE', path: '/traces/{traceId}/annotations' },
   /** Creates the monitor of a configuration watch, with its webhook (#1669). */
   createMonitor: {

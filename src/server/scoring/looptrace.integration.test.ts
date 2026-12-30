@@ -137,6 +137,16 @@ let runAnswer: (
 let evaluations: (name: string, label: string) => Record<string, unknown>[] | number
 /** The query of every evaluations request the stub saw. */
 let evaluationAsks: { name: string; query: Record<string, string> }[]
+/**
+ * The human annotations the stub holds, by trace, span, name and annotator kind, as LoopTrace keeps them (#1890):
+ * the label of each. A post writes one from its body; a delete reads its key from the query alone, as LoopTrace's
+ * route does (`name` default `feedback`, `spanId`, `annotatorKind` default `HUMAN`), and ignores any body.
+ */
+let annotations: Map<string, string | undefined>
+/** The query of every annotation delete the stub saw. */
+let annotationDeletes: Record<string, string>[]
+const annotationAt = (traceId: string, spanId: string | undefined, name: string, kind: string) =>
+  [traceId, spanId ?? '', name, kind].join('|')
 
 const read = (req: IncomingMessage) =>
   new Promise<string>((ok) => {
@@ -166,6 +176,8 @@ beforeEach(async () => {
   })
   evaluations = () => []
   evaluationAsks = []
+  annotations = new Map()
+  annotationDeletes = []
   evaluator = (name) =>
     name.includes('_native_')
       ? evaluatorRecord(name, { kind: 'decisions', enabled: true, autoEnabled: true })
@@ -175,7 +187,8 @@ beforeEach(async () => {
   )
   server = createServer((req, res) => {
     void read(req).then((raw) => {
-      const path = new URL(req.url!, 'http://stub').pathname
+      const url = new URL(req.url!, 'http://stub')
+      const path = url.pathname
       const body = raw ? (JSON.parse(raw) as unknown) : undefined
       seen.push({ method: req.method!, path, auth: req.headers.authorization, body })
       res.setHeader('content-type', 'application/json')
@@ -187,11 +200,28 @@ beforeEach(async () => {
         res.end('{}')
         return
       }
-      if (
-        (req.method === 'POST' || req.method === 'DELETE') &&
-        /^\/v1\/lens\/traces\/[0-9a-f]+\/annotations$/.test(path)
-      ) {
-        res.end('{"annotations":[]}')
+      const annotated = /^\/v1\/lens\/traces\/([0-9a-f]+)\/annotations$/.exec(path)
+      if (annotated && req.method === 'POST') {
+        const a = body as { spanId?: string; name: string; annotatorKind?: string; label?: string }
+        annotations.set(
+          annotationAt(annotated[1]!, a.spanId, a.name, a.annotatorKind ?? 'HUMAN'),
+          a.label,
+        )
+        res.end('{}')
+        return
+      }
+      if (annotated && req.method === 'DELETE') {
+        const q = url.searchParams
+        annotationDeletes.push(Object.fromEntries(q))
+        annotations.delete(
+          annotationAt(
+            annotated[1]!,
+            q.get('spanId') ?? undefined,
+            q.get('name') ?? 'feedback',
+            q.get('annotatorKind') ?? 'HUMAN',
+          ),
+        )
+        res.end('{"deleted":true}')
         return
       }
       if (req.method === 'POST' && /^\/v1\/lens\/evaluators\/[^/]+\/run$/.test(path)) {
@@ -638,6 +668,8 @@ describe("a person's label reaches LoopTrace as a human annotation (#1890)", () 
         body: { ...key, label: 'partial' },
       },
     ])
+    const held = annotationAt(traceIdOf(runId), key.spanId, key.name, key.annotatorKind)
+    expect([...annotations]).toEqual([[held, 'partial']])
 
     const removed = new Date(NOW.getTime() + HOUR)
     await removeLabel(getDb(), runId, 'task_compliance', { now: removed })
@@ -647,9 +679,51 @@ describe("a person's label reaches LoopTrace as a human annotation (#1890)", () 
       method: 'DELETE',
       path: `/v1/lens/traces/${traceIdOf(runId)}/annotations`,
       auth: 'Bearer loopscale_live_test',
-      body: key,
+      body: undefined,
     })
     expect(annotationCalls()).toHaveLength(2)
+    // LoopTrace reads the delete's key from the query: the label on the root span is gone.
+    expect(annotationDeletes).toEqual([key])
+    expect([...annotations]).toEqual([])
+  })
+
+  it('the stub, as LoopTrace, deletes truth_<scorer> on the root span only when its whole key is in the query', async () => {
+    const runId = await aPass(await aTask(1))
+    const key = {
+      spanId: spanIdOf(runId, 'root'),
+      name: 'truth_task_compliance',
+      annotatorKind: 'HUMAN',
+    }
+    const at = `${process.env.FACTORY_TRACE_BASE_URL}/traces/${traceIdOf(runId)}/annotations`
+    const post = () =>
+      fetch(at, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ...key, label: 'partial' }),
+      })
+    const held = () =>
+      annotations.has(annotationAt(traceIdOf(runId), key.spanId, key.name, 'HUMAN'))
+    await post()
+    // The key in a body is ignored: the route deletes the trace's `feedback` annotation, and answers 200.
+    const inBody = await fetch(at, {
+      method: 'DELETE',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(key),
+    })
+    expect(inBody.status).toBe(200)
+    expect(held()).toBe(true)
+    for (const missing of ['name', 'spanId'] as const) {
+      const partial = new URLSearchParams(key)
+      partial.delete(missing)
+      await fetch(`${at}?${partial}`, { method: 'DELETE' })
+      expect(held()).toBe(true)
+    }
+    await fetch(`${at}?${new URLSearchParams({ ...key, annotatorKind: 'LLM' })}`, {
+      method: 'DELETE',
+    })
+    expect(held()).toBe(true)
+    await fetch(`${at}?${new URLSearchParams(key)}`, { method: 'DELETE' })
+    expect(held()).toBe(false)
   })
 
   it('removing a pass with no label of a person, an outcome label among them, queues nothing', async () => {

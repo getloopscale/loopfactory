@@ -537,7 +537,8 @@ reads that file, not a convention.
   A person's label goes as well (#1890): `saveLabel` and `removeLabel` (`calibration-store.ts`) queue, in their
   transaction, an `export-trace` with `annotation`, and the job posts the label the pass holds when it runs as a
   `HUMAN` annotation `truth_<scorer>` on the pass's root span (`trace/annotation.ts`), or deletes it when the pass holds
-  no person's label; the delete needs `observability:delete` on the factory's key. The
+  no person's label; the delete carries its key in the query, not a body, as LoopTrace reads it, and needs
+  `observability:delete` on the factory's key. The
   period is the last `CANDIDATE_DAYS` (`calibrationPeriod`), a backfill's verdicts on older passes included, since the
   evaluator holds only its judge's verdicts. Every request is a `scorer_looptrace_calibration` row with the
   evaluator it was for (`evaluator_name`): `answered`, `refused` (the evaluator is not the factory's, or LoopTrace

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { annotationOf, HUMAN_ANNOTATOR, sendAnnotation } from './annotation'
+import { AnnotationRateLimited, annotationOf, HUMAN_ANNOTATOR, sendAnnotation } from './annotation'
+import { LoopTraceRateLimited } from './evaluators'
 import { spanIdOf, traceIdOf } from './spans'
 
 const BASE = 'https://app.staging.getloopscale.com/v1/lens'
@@ -52,17 +53,38 @@ describe("a person's label as a human annotation (#1890)", () => {
     })
   })
 
-  it('deletes a removed label, and a 404 means it is gone already', async () => {
+  it('deletes a removed label with its key in the query and no body, and a 404 means it is gone already', async () => {
     const send = vi.fn().mockResolvedValue({ ok: false, status: 404 })
     expect(await sendAnnotation(annotationOf(7, 'efficiency', null), env, send as never)).toBe(true)
     const [url, init] = send.mock.calls[0]!
-    expect(url).toBe(`${BASE}/traces/${traceIdOf(7)}/annotations`)
-    expect(init.method).toBe('DELETE')
-    expect(JSON.parse(init.body)).toEqual({
+    const parsed = new URL(url)
+    expect(`${parsed.origin}${parsed.pathname}`).toBe(`${BASE}/traces/${traceIdOf(7)}/annotations`)
+    expect(Object.fromEntries(parsed.searchParams)).toEqual({
       spanId: spanIdOf(7, 'root'),
       name: 'truth_efficiency',
       annotatorKind: 'HUMAN',
     })
+    expect(init.method).toBe('DELETE')
+    expect(init.body).toBeUndefined()
+    expect(init.headers.authorization).toBe('Bearer t')
+  })
+
+  it("a 429 throws LoopTrace's rate limit, with its Retry-After as the runner's wait", async () => {
+    for (const label of ['efficient', null]) {
+      const send = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 429,
+        headers: new Headers({ 'retry-after': '12' }),
+      })
+      const error = await sendAnnotation(
+        annotationOf(7, 'efficiency', label),
+        env,
+        send as never,
+      ).catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(AnnotationRateLimited)
+      expect(error).toBeInstanceOf(LoopTraceRateLimited)
+      expect(error).toMatchObject({ status: 429, retryAfterMs: 12_000, retryAfterSeconds: 12 })
+    }
   })
 
   it('throws on a refusal so the queue retries, a 404 to a post and a 403 to a delete included', async () => {
