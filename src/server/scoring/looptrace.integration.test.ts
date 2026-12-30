@@ -618,8 +618,10 @@ describe("outcome labels reach LoopTrace as each scorer's truth (#1706)", () => 
     expect(await labels()).toEqual([])
 
     await saveLabel(getDb(), { runId, scorer: 'task_compliance', label: 'partial', by: 'owner' })
+    // The person's label queues its own annotation (#1890); the outcome queues no truth over it.
     expect(await recordOutcomeLabels(getDb(), NOW)).toBe(0)
-    expect(queued).toEqual([])
+    expect(queued.filter((q) => q.input.truth)).toEqual([])
+    expect(queued.map((q) => q.input.annotation?.scorer)).toEqual(['task_compliance'])
   })
 
   it('queues nothing when LoopTrace is not configured, and still keeps the label', async () => {
