@@ -181,6 +181,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A comment or review on a pull request that is already merged no longer sends its task back to the builder: a person who merged a handed-over pull request and then commented on it made the factory rebuild work already in the branch. The task is integrated from that merge, as before (#1849)
 - A chat request that fails with any status other than 401 or 403 now asks the owner to try again instead of showing the request path and the server's own reason, which could name a source file or an internal variable (#1830)
 - The panel's chat answers a release check's machine key again: the `release_check` scope reaches `POST /api/agents/chat` and `/api/agents/chat-codex`, whose every change asks for approval and is an action the scope already has, so a round can open an issue from the chat; the approval of that change (`/approve/<id>`) and the reconnect to a run's stream are in the scope too. A refused chat request now tells the owner to sign in again instead of showing the server's message about `server/context.ts` (#1816, #1815)
 - A decision only a person can make that the plan left open under its risks is asked as a question in the build turn, so the task waits for the owner with the question on the issue and in the inbox. The builder used to take the option the planner would take, and an issue such as "Add a LICENSE file" that names no license went to ready with no question. A repository whose owner turned questions off still decides alone (#1792)

@@ -35,7 +35,11 @@ const commentPayload = z.object({
 const pullRequestPayload = z.object({
   number: z.number().int(),
   head: z.object({ sha: z.string() }),
+  merged_at: z.string().nullish(),
 })
+
+/** Whether the pull request was merged when this was written: GitHub sends `merged_at`, null while it is open. */
+const mergedOf = (pr: { merged_at?: string | null } | undefined) => Boolean(pr?.merged_at)
 
 /** Something somebody wrote, by whom, and what GitHub says that person is to the repository. */
 type Written = {
@@ -62,12 +66,16 @@ export type RoutedIntent =
       kind: 'pull_request_comment_created'
       repository: string
       pullRequestNumber: number
+      /** The pull request was already merged: nothing written on it sends the work back (#1849). */
+      pullRequestMerged: boolean
       commentId: number
     } & Written)
   | ({
       kind: 'pull_request_review_submitted'
       repository: string
       pullRequestNumber: number
+      /** The pull request was already merged: nothing written on it sends the work back (#1849). */
+      pullRequestMerged: boolean
       reviewId: number
       /** `approved`, `changes_requested` or `commented`, as the webhook names it (lower case). */
       reviewState: string
@@ -77,6 +85,8 @@ export type RoutedIntent =
       kind: 'pull_request_review_comment_created'
       repository: string
       pullRequestNumber: number
+      /** The pull request was already merged: nothing written on it sends the work back (#1849). */
+      pullRequestMerged: boolean
       commentId: number
       headSha: string
     } & Written)
@@ -142,7 +152,10 @@ const ROUTES = new Map<string, { actions: string[]; payload: z.ZodType<Routed> }
       payload: z
         .object({
           // GitHub sends a comment on a pull request as an issue comment, and marks the issue.
-          issue: z.object({ number: z.number().int(), pull_request: z.unknown().optional() }),
+          issue: z.object({
+            number: z.number().int(),
+            pull_request: z.object({ merged_at: z.string().nullish() }).passthrough().optional(),
+          }),
           comment: commentPayload,
           repository: repositoryPayload,
         })
@@ -161,6 +174,7 @@ const ROUTES = new Map<string, { actions: string[]; payload: z.ZodType<Routed> }
                 intent: {
                   kind: 'pull_request_comment_created',
                   pullRequestNumber: issue.number,
+                  pullRequestMerged: mergedOf(issue.pull_request),
                   ...common,
                 },
                 reason: `${comment.user.login} commented on pull request #${issue.number}`,
@@ -183,6 +197,7 @@ const ROUTES = new Map<string, { actions: string[]; payload: z.ZodType<Routed> }
             kind: 'pull_request_review_submitted',
             repository: repository.full_name,
             pullRequestNumber: pull_request.number,
+            pullRequestMerged: mergedOf(pull_request),
             reviewId: review.id,
             reviewState: review.state.toLowerCase(),
             headSha: pull_request.head.sha,
@@ -207,6 +222,7 @@ const ROUTES = new Map<string, { actions: string[]; payload: z.ZodType<Routed> }
             kind: 'pull_request_review_comment_created',
             repository: repository.full_name,
             pullRequestNumber: pull_request.number,
+            pullRequestMerged: mergedOf(pull_request),
             commentId: comment.id,
             headSha: pull_request.head.sha,
             ...written(comment),
