@@ -5,7 +5,8 @@ import { knowledgeRules } from '../../knowledge/prompt'
  * What the merge agent is told (#227). It does one thing: the integration branch is being merged into an
  * approved work branch, git stopped on conflicts, and the agent resolves them and commits the merge. The
  * factory then refuses a result with an unmerged file, a conflict marker or a merge commit whose parents are
- * not the work commit and the integration head (`resolutionProblems`), and has the resolution reviewed.
+ * not the work commit and the integration head (`resolutionProblems`), and has the resolution reviewed. The
+ * prompt is sent only when git stops on a conflict, so most runs never send it.
  */
 export function mergerPrompt(input: {
   repo: string
