@@ -1,14 +1,15 @@
-import { eq } from 'drizzle-orm'
+import { and, eq, isNotNull } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 
 import { getPool, type Database } from '../db'
 import * as schema from '../db/schema'
-import { scorerVerdict } from '../db/schema'
+import { agentRun, scorerCalibration, scorerCalibrationResult, scorerVerdict } from '../db/schema'
 import { jobBackend } from '../factory/job-backend'
 
 import { traceDestination, type TraceEnv } from './contract'
 import { claimSent } from './sent-store'
-import { verdictToOtlp } from './verdict'
+import { judgeEvaluatorName, type JudgeIdentity } from './evaluators'
+import { calibrationVerdictOf, verdictSpanKey, verdictToOtlp } from './verdict'
 
 /** The key of one verdict's export: the queue holds it once while it waits, and a verdict is recorded once. */
 export const verdictKey = (verdictId: number) => `verdict-${verdictId}`
@@ -84,4 +85,86 @@ export async function verdictPayloadOf(db: Database, verdictId: number) {
     judge: { judgeModel: row.judgeModel, fingerprint: row.fingerprint },
     at: row.createdAt,
   })
+}
+
+/** The key of one calibration judgement's export (#1838): the queue holds it once while it waits. */
+export const calibrationKey = (resultId: number) => `calibration-${resultId}`
+
+/** Queues the export of one calibration judgement in the caller's transaction, so the job never runs before its row. */
+export type EnqueueCalibration = (
+  client: Client,
+  runId: number,
+  resultId: number,
+) => Promise<unknown>
+
+export const queueCalibration: EnqueueCalibration = (client, runId, resultId) =>
+  jobBackend().enqueueInTransaction(client, {
+    name: 'export-trace',
+    input: { runId, calibration: resultId },
+    idempotencyKey: calibrationKey(resultId),
+  })
+
+/**
+ * Queues the span of a calibration run's judgement as a verdict of the judge that made it (#1838), unless the
+ * judge's evaluator has a verdict span for the pass already: a judged verdict of the same judge on it, or a span of
+ * another calibration run of that judge claimed for `destination`. Run it in the transaction that records the
+ * judgement. Returns whether it queued.
+ */
+export async function queueCalibrationSpan(
+  db: Database,
+  client: Client,
+  destination: string,
+  entry: { resultId: number; runId: number; scorer: string; judge: JudgeIdentity },
+  enqueue: EnqueueCalibration = queueCalibration,
+): Promise<boolean> {
+  const [verdict] = await db
+    .select({ id: scorerVerdict.id })
+    .from(scorerVerdict)
+    .where(
+      and(
+        eq(scorerVerdict.runId, entry.runId),
+        eq(scorerVerdict.scorer, entry.scorer),
+        eq(scorerVerdict.judgeModel, entry.judge.judgeModel),
+        eq(scorerVerdict.fingerprint, entry.judge.fingerprint),
+        eq(scorerVerdict.outcome, 'judged'),
+        isNotNull(scorerVerdict.label),
+      ),
+    )
+    .limit(1)
+  if (verdict) return false
+  const evaluator = judgeEvaluatorName(entry.scorer, entry.judge)
+  const [claimed] = await claimSent(db, destination, [verdictSpanKey(entry.runId, evaluator)])
+  if (!claimed) return false
+  await enqueue(client, entry.runId, entry.resultId)
+  return true
+}
+
+/**
+ * The span of one judgement of a calibration run, as a verdict of the run's judge on the pass (#1838), or undefined
+ * for a judgement that is gone, an error, or a label the scorer does not have.
+ */
+export async function calibrationPayloadOf(db: Database, resultId: number) {
+  const [row] = await db
+    .select({
+      runId: scorerCalibrationResult.runId,
+      outcome: scorerCalibrationResult.outcome,
+      judgeLabel: scorerCalibrationResult.judgeLabel,
+      passProbability: scorerCalibrationResult.passProbability,
+      reason: scorerCalibrationResult.reason,
+      judgedAt: scorerCalibrationResult.judgedAt,
+      scorer: scorerCalibration.scorer,
+      judgeModel: scorerCalibration.judgeModel,
+      fingerprint: scorerCalibration.fingerprint,
+      taskId: agentRun.taskId,
+    })
+    .from(scorerCalibrationResult)
+    .innerJoin(scorerCalibration, eq(scorerCalibration.id, scorerCalibrationResult.calibrationId))
+    .innerJoin(agentRun, eq(agentRun.id, scorerCalibrationResult.runId))
+    .where(eq(scorerCalibrationResult.id, resultId))
+  if (!row || row.taskId === null) return undefined
+  const verdict = calibrationVerdictOf({
+    ...row,
+    judge: { judgeModel: row.judgeModel, fingerprint: row.fingerprint },
+  })
+  return verdict ? verdictToOtlp(row.runId, row.taskId, verdict) : undefined
 }
