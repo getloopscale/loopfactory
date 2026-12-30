@@ -134,7 +134,8 @@ const path = (pattern: string) => new RegExp(`^${pattern}$`)
  * The closed list of what each scope reaches, as methods and paths. `self_deploy_gate` reads the board and a task.
  * `release_check` reads the panel and makes the changes a round's journeys and canary make: a job, a repository's
  * settings and the proof of its checks, the actions on a task, a finding, the setup assistants and the panel's chat
- * (#1816), whose every change asks for approval and is one of the actions above. `operator`
+ * (#1816), whose every change asks for approval and is one of the actions above, and on the business board, a read and
+ * the answer to an agent's question the inbox sends (#1859). `operator`
  * reaches the whole panel API.
  */
 export const SCOPE_RULES: Record<MachineKeyScope, readonly Rule[]> = {
@@ -162,6 +163,9 @@ export const SCOPE_RULES: Record<MachineKeyScope, readonly Rule[]> = {
     { methods: ['POST'], path: path('/api/agents/(?:chat|chat-codex)') },
     { methods: ['POST'], path: path(`/api/agents/(?:chat|chat-codex)/approve/${SEGMENT}`) },
     { methods: READ, path: path(`/api/agents/(?:chat|chat-codex)/runs/${SEGMENT}/stream`) },
+    // The business board: what it shows, and the answer to an agent's question, which the inbox sends (#1859).
+    { methods: 'read', path: /^\/api\/requests(?:\/|$)/ },
+    { methods: ['POST'], path: path(`/api/requests/${ID}/answer`) },
   ],
   operator: [{ methods: 'any', path: /^\/api\/panel(?:\/|$)/ }],
 }

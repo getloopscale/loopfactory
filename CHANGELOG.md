@@ -182,6 +182,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The inbox's answer to an agent's question reaches the panel with a release check's machine key: the key is read on `/api/requests` too, and the `release_check` scope reaches the business board's reads and `POST /api/requests/<task>/answer`. The answer used to be refused with "Access denied: sign in to the panel" because that route never read the key (#1859)
 - Work in `pr` that waits for its evaluation behind others, or while it runs, is no longer reported as stalled. The supervisor's finding made the coordinator retry the task, which rebuilt it and dropped the approval the evaluation was for (#1848)
 - A comment or review on a pull request that is already merged no longer sends its task back to the builder: a person who merged a handed-over pull request and then commented on it made the factory rebuild work already in the branch. The task is integrated from that merge, as before (#1849)
 - A chat request that fails with any status other than 401 or 403 now asks the owner to try again instead of showing the request path and the server's own reason, which could name a source file or an internal variable (#1830)

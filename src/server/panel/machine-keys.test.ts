@@ -239,7 +239,29 @@ describe('what each scope reaches', () => {
       '/api/panel/claude/login',
       { self_deploy_gate: false, release_check: false, operator: false },
     ],
-    ['GET', '/api/requests', { self_deploy_gate: false, release_check: false, operator: false }],
+    // The business board: a read and the answer the inbox sends (#1859), no other change of it.
+    ['GET', '/api/requests', { self_deploy_gate: false, release_check: true, operator: false }],
+    [
+      'POST',
+      '/api/requests/897/answer',
+      { self_deploy_gate: false, release_check: true, operator: false },
+    ],
+    ['POST', '/api/requests', { self_deploy_gate: false, release_check: false, operator: false }],
+    [
+      'POST',
+      '/api/requests/897/priority',
+      { self_deploy_gate: false, release_check: false, operator: false },
+    ],
+    [
+      'POST',
+      '/api/requests/897/answer/x',
+      { self_deploy_gate: false, release_check: false, operator: false },
+    ],
+    [
+      'POST',
+      '/api/requests/plans/3/items',
+      { self_deploy_gate: false, release_check: false, operator: false },
+    ],
     [
       'POST',
       '/webhooks/github',

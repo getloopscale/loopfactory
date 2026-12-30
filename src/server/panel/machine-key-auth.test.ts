@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { bearerOf, machineSubject, pathOf, type KeyLookup } from './machine-key-auth'
 import { mintKey, type StoredKey } from './machine-keys'
-import { ownerOnly } from './policy'
+import { ownerOnly, roles } from './policy'
 
 const NOW = new Date('2026-12-29T12:00:00Z')
 
@@ -103,6 +103,32 @@ describe('a request with a machine key (#1756)', () => {
     expect(reason).not.toMatch(/context\.ts|ctx\.subject/)
   })
 
+  it('answers an agent question on a request as the owner with the release check scope (#1859)', async () => {
+    const k = stored('release_check')
+    const subject = await machineSubject(
+      request('/api/requests/897/answer', bearer(k.value), 'POST'),
+      k.lookup,
+      NOW,
+      silent,
+    )
+    expect(subject).toMatchObject({ id: 'owner', role: 'owner', actor: 'key:release_check key' })
+    // `routes/requests/[task]/answer.ts` uses `roles('requester', 'pm')`, which always admits the owner.
+    expect(roles('requester', 'pm')({ subject } as never)).toBe(true)
+  })
+
+  it('is refused the answer to a request, naming the scope it lacks, with a key outside it (#1859)', async () => {
+    const k = stored('self_deploy_gate')
+    const subject = await machineSubject(
+      request('/api/requests/897/answer', bearer(k.value), 'POST'),
+      k.lookup,
+      NOW,
+      silent,
+    )
+    const decision = roles('requester', 'pm')({ subject } as never)
+    expect(decision).toMatchObject({ allowed: false })
+    expect((decision as { reason: string }).reason).toContain('lacks the scope release_check')
+  })
+
   it('is a subject refused with the scope it lacks outside its scope', async () => {
     const k = stored('release_check')
     const subject = await machineSubject(
@@ -179,6 +205,8 @@ describe('a request with a machine key (#1756)', () => {
       bearerOf(request('/webhooks/looptrace', bearer('lfk_' + 'a'.repeat(43)))),
     ).toBeUndefined()
     expect(bearerOf(request('/api/agents/assist', bearer('x')))).toBe('x')
+    expect(bearerOf(request('/api/requests/897/answer', bearer('x')))).toBe('x')
+    expect(bearerOf(request('/api/requestsx', bearer('x')))).toBeUndefined()
   })
 
   it('records every request with the name and never the value', async () => {
