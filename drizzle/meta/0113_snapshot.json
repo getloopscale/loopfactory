@@ -1,5 +1,5 @@
 {
-  "id": "c8c90a9c-e820-48cb-a9c7-0dbe87ec2c38",
+  "id": "f5bd5af1-3d86-4714-a76c-622ac0bb6e6b",
   "prevId": "b2790a31-3ddf-4632-b3c5-73ba5f7bf829",
   "version": "7",
   "dialect": "postgresql",
@@ -6721,6 +6721,12 @@
         "reason": {
           "name": "reason",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pass_probability": {
+          "name": "pass_probability",
+          "type": "real",
           "primaryKey": false,
           "notNull": false
         },

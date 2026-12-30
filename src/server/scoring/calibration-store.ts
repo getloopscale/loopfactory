@@ -1,6 +1,9 @@
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, notInArray } from 'drizzle-orm'
 
-import type { Database } from '../db'
+import { drizzle } from 'drizzle-orm/node-postgres'
+
+import { getPool, type Database } from '../db'
+import * as schema from '../db/schema'
 import {
   agentRun,
   scorerCalibration,
@@ -9,7 +12,13 @@ import {
   stageEvent,
   task,
 } from '../db/schema'
+import { traceDestination, type TraceEnv } from '../trace/contract'
 import { loadPass } from '../trace/record'
+import {
+  queueCalibration,
+  queueCalibrationSpan,
+  type EnqueueCalibration,
+} from '../trace/verdict-store'
 
 import {
   agreementOf,
@@ -321,6 +330,62 @@ export async function pendingCalibrations(db: Database) {
     )
     return [{ ...run, scorer, entries }]
   })
+}
+
+/** What the judge answered about one entry of a calibration run, as it is recorded. */
+export type CalibrationAnswer = {
+  outcome: 'judged' | 'error'
+  judgeLabel: string | null
+  /** The probability of the scorer's passing labels, from a judge that gives one; null for a text judge. */
+  passProbability: number | null
+  reason: string
+  costUsd: number | null
+  judgedAt: Date
+}
+
+/**
+ * Records the judge's answer about one entry of a calibration run, once. When a trace base is set and the judge
+ * answered, its span is queued in the same transaction as a verdict of the run's judge on the pass (#1838), unless
+ * that judge's evaluator has a verdict span for the pass already (`queueCalibrationSpan`). Returns whether the
+ * answer was recorded.
+ */
+export async function recordCalibrationResult(
+  db: Database,
+  entry: {
+    id: number
+    runId: number
+    scorer: ScorerKey
+    judge: { judgeModel: string; fingerprint: string }
+  },
+  answer: CalibrationAnswer,
+  env: TraceEnv = process.env,
+  enqueue: EnqueueCalibration = queueCalibration,
+): Promise<boolean> {
+  const write = (tx: Database) =>
+    tx
+      .update(scorerCalibrationResult)
+      .set(answer)
+      .where(and(eq(scorerCalibrationResult.id, entry.id), isNull(scorerCalibrationResult.outcome)))
+      .returning({ id: scorerCalibrationResult.id })
+  const destination = traceDestination(env)
+  if (!destination || answer.outcome !== 'judged') return (await write(db)).length > 0
+  const client = await getPool().connect()
+  try {
+    return await drizzle(client, { schema }).transaction(async (tx) => {
+      const [written] = await write(tx as unknown as Database)
+      if (!written) return false
+      await queueCalibrationSpan(
+        tx as unknown as Database,
+        client as Parameters<EnqueueCalibration>[0],
+        destination,
+        { resultId: entry.id, runId: entry.runId, scorer: entry.scorer, judge: entry.judge },
+        enqueue,
+      )
+      return true
+    })
+  } finally {
+    client.release()
+  }
 }
 
 export type LatestCalibration = CompletedCalibration & {

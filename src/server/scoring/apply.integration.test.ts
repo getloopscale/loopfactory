@@ -24,6 +24,9 @@ import {
   task,
 } from '../db/schema'
 import type { NewIssue } from '../github/issues-api'
+import { judgeEvaluatorName } from '../trace/evaluators'
+import { verdictSpanIdOf } from '../trace/verdict'
+import { calibrationPayloadOf } from '../trace/verdict-store'
 import { openScorerDraft } from '../panel/scorer-pull-request'
 
 import { scorePasses, type ScoringDeps } from './apply'
@@ -45,7 +48,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   seq = 0
   await getPool().query(
-    'truncate table setting, scorer_calibration_result, scorer_calibration, scorer_calibration_label, scorer_backfill, improvement_proposal, scorer_verdict, failure_signature, agent_event, agent_run, review, stage_event, task, ingress restart identity cascade',
+    'truncate table setting, trace_sent, scorer_calibration_result, scorer_calibration, scorer_calibration_label, scorer_backfill, improvement_proposal, scorer_verdict, failure_signature, agent_event, agent_run, review, stage_event, task, ingress restart identity cascade',
   )
 })
 afterAll(() => getStorageManager().dispose())
@@ -665,6 +668,101 @@ describe('scorePasses, calibration runs (#1235)', () => {
     const fake = new Fake()
     await scorePasses(quiet(fake), 'off')
     expect(fake.asked).toEqual([])
+  })
+  /** A trace base, and an enqueue that keeps what it was asked to queue. */
+  const traced = (fake: Fake, queued: { runId: number; resultId: number }[]): ScoringDeps => ({
+    ...quiet(fake),
+    traceEnv: { FACTORY_TRACE_BASE_URL: 'https://looptrace.factory.example.com/v1/lens' },
+    enqueueCalibration: async (_client, runId, resultId) => void queued.push({ runId, resultId }),
+  })
+  const efficiencyRun = () =>
+    requestCalibration(getDb(), {
+      scorer: 'efficiency',
+      judgeModel: 'judge-model',
+      fingerprint: instructionsFingerprint('efficiency', 'judge-model'),
+      by: 'owner',
+    })
+
+  it("sends each judgement to LoopTrace as a verdict span of the run's judge, with its probability (#1838)", async () => {
+    const { bad, good } = await labelled()
+    await efficiencyRun()
+    const fake = new Fake()
+    const queued: { runId: number; resultId: number }[] = []
+    await scorePasses(traced(fake, queued), 'trial')
+    const rows = await results()
+    expect(queued).toEqual([
+      { runId: bad, resultId: rows[0]!.id },
+      { runId: good, resultId: rows[1]!.id },
+    ])
+    // A text judge gives no probability.
+    expect(rows.map((r) => r.passProbability)).toEqual([null, null])
+    const payload = await calibrationPayloadOf(getDb(), rows[0]!.id)
+    const evaluator = judgeEvaluatorName('efficiency', {
+      judgeModel: 'judge-model',
+      fingerprint: instructionsFingerprint('efficiency', 'judge-model'),
+    })
+    const span = payload!.resourceSpans[0]!.scopeSpans[0]!.spans[0]!
+    expect(span.spanId).toBe(verdictSpanIdOf(bad, evaluator))
+    expect(span.attributes).toContainEqual({
+      key: `eval.${evaluator}.label`,
+      value: { stringValue: 'efficient' },
+    })
+    // Still no production verdict.
+    expect(await verdicts()).toEqual([])
+  })
+
+  it('does not send a calibration judgement the evaluator already has a verdict span for (#1838)', async () => {
+    const { bad, good } = await labelled()
+    const [pass] = await getDb().select().from(agentRun).where(eq(agentRun.id, bad))
+    // The same judge already gave a verdict on the failed pass.
+    await getDb()
+      .insert(scorerVerdict)
+      .values({
+        runId: bad,
+        taskId: pass!.taskId!,
+        scorer: 'efficiency',
+        role: 'builder',
+        outcome: 'judged',
+        label: 'efficient',
+        score: 1,
+        judged: true,
+        failed: false,
+        reason: 'fine',
+        judgeModel: 'judge-model',
+        fingerprint: instructionsFingerprint('efficiency', 'judge-model'),
+      })
+    await efficiencyRun()
+    const fake = new Fake()
+    const queued: { runId: number; resultId: number }[] = []
+    await scorePasses(traced(fake, queued), 'trial')
+    expect(queued.map((q) => q.runId)).toEqual([good])
+    // A second run of the same judge over the same passes queues nothing again.
+    await efficiencyRun()
+    await scorePasses(traced(fake, queued), 'trial')
+    expect(fake.asked).toHaveLength(4)
+    expect(queued.map((q) => q.runId)).toEqual([good])
+  })
+
+  it('queues nothing with no trace base, or for an answer that does not read (#1838)', async () => {
+    await labelled()
+    await efficiencyRun()
+    const fake = new Fake()
+    fake.answer = () => 'no json'
+    const queued: { runId: number; resultId: number }[] = []
+    await scorePasses(traced(fake, queued), 'trial')
+    expect(await results()).toMatchObject([{ outcome: 'error' }, { outcome: 'error' }])
+    await efficiencyRun()
+    fake.answer = () => '{"label":"efficient","reason":"fine"}'
+    await scorePasses(
+      {
+        ...quiet(fake),
+        traceEnv: {},
+        enqueueCalibration: async () => void queued.push({ runId: 0, resultId: 0 }),
+      },
+      'trial',
+    )
+    expect((await results()).slice(2)).toMatchObject([{ outcome: 'judged' }, { outcome: 'judged' }])
+    expect(queued).toEqual([])
   })
 })
 
