@@ -184,8 +184,8 @@ export function Rail({
           count={waiting}
         />
         <Place id="cockpit" to="/cockpit" icon={Factory} label={t.cockpit.name} />
-        <Place id="board" to="/engineering" icon={LayoutDashboard} label={t.places.board} />
         <Place id="requests" to="/requests" icon={Briefcase} label={t.places.requests} />
+        <Place id="board" to="/engineering" icon={LayoutDashboard} label={t.places.board} />
         <Place
           id="releaseCheck"
           to="/release-check"

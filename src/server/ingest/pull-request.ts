@@ -109,6 +109,17 @@ export async function actOnWriting(
     console.log(JSON.stringify({ event: 'pull_request_writing_follow_up', ...log }))
     return { done: 'follow_up', taskId: row.id }
   }
+  // A person who merged the work and then wrote on it is not asking for it back: `adoptMergedHandoffs` integrates the
+  // task from that merge, and a send-back would run the builder again on work already in the branch.
+  if (intent.pullRequestMerged) {
+    console.log(
+      JSON.stringify({ event: 'pull_request_writing_ignored', ...log, why: 'already merged' }),
+    )
+    return ignored(
+      'the pull request is already merged, so nothing written on it sends the work back',
+      row.id,
+    )
+  }
   try {
     await reactions.sendBack(row.id, note(intent))
   } catch (error) {

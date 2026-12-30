@@ -55,8 +55,8 @@ describe('the folded menu', () => {
     const places: [string, string][] = [
       [t.places.inbox, '/inbox'],
       [t.cockpit.name, '/cockpit'],
-      [t.places.board, '/engineering'],
       [t.places.requests, '/requests'],
+      [t.places.board, '/engineering'],
       [t.places.releaseCheck, '/release-check'],
       [t.places.selfImprovement, '/self-improvement'],
       [t.places.automations, '/automations'],
@@ -104,8 +104,8 @@ describe('the folded menu', () => {
     )
     expect(screen.getByRole('link', { name: t.places.health }).className).toContain('font-medium')
     for (const name of [
-      t.places.board,
       t.places.requests,
+      t.places.board,
       t.places.repositories,
       t.places.inbox,
       t.places.agents,

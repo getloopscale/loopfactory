@@ -306,8 +306,8 @@ export function Sidebar({
               <Factory className={`size-4 shrink-0 ${onCockpit ? '' : 'opacity-80'}`} />
               <span className="truncate">{t.cockpit.name}</span>
             </Link>
-            <Place id="board" to="/engineering" icon={LayoutDashboard} label={t.places.board} />
             <Place id="requests" to="/requests" icon={Briefcase} label={t.places.requests} />
+            <Place id="board" to="/engineering" icon={LayoutDashboard} label={t.places.board} />
             <Place
               id="releaseCheck"
               to="/release-check"

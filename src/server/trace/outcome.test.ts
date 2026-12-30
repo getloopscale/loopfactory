@@ -2,7 +2,13 @@ import { describe, expect, it } from 'vitest'
 
 import { CHECKS_FEEDBACK_OPENING } from '../factory/ci-wait'
 
-import { outcomeScore, outcomeSpanIdOf, outcomeToOtlp, OUTCOME_LABELS } from './outcome'
+import {
+  OUTCOME_LABELS,
+  outcomeScore,
+  outcomeSpanIdOf,
+  outcomeToOtlp,
+  SCORED_LABELS,
+} from './outcome'
 import { outcomeKey, outcomesOf } from './outcome-store'
 import { sessionOf, spanIdOf, traceIdOf } from './spans'
 
@@ -49,6 +55,27 @@ describe('outcome span', () => {
     }
   })
 
+  it('the cancelled span carries a label and an explanation and no score', () => {
+    const [span] = spanOf(
+      outcomeToOtlp(7, 42, {
+        label: 'cancelled',
+        score: null,
+        reason: 'cancelled: the issue was closed',
+        at,
+      }),
+    )
+    expect(attrs(span!)).toMatchObject({
+      'eval.outcome.label': 'cancelled',
+      'eval.outcome.explanation': 'cancelled: the issue was closed',
+    })
+    expect(span!.attributes.map((a) => a.key)).not.toContain('eval.outcome.score')
+    // A score a caller passes anyway never reaches LoopTrace for an unscored label.
+    const [scored] = spanOf(
+      outcomeToOtlp(7, 42, { label: 'cancelled', score: 0, reason: 'cancelled', at }),
+    )
+    expect(scored!.attributes.map((a) => a.key)).not.toContain('eval.outcome.score')
+  })
+
   it('has one span id per pass and outcome, the same on a retry', () => {
     const ids = OUTCOME_LABELS.map((l) => outcomeSpanIdOf(7, l))
     expect(new Set(ids).size).toBe(OUTCOME_LABELS.length)
@@ -60,7 +87,7 @@ describe('outcome span', () => {
   it('scores 1 only a release with no send-back', () => {
     expect(outcomeScore('released', false)).toBe(1)
     expect(outcomeScore('released', true)).toBe(0)
-    for (const label of OUTCOME_LABELS.filter((l) => l !== 'released')) {
+    for (const label of SCORED_LABELS.filter((l) => l !== 'released')) {
       expect(outcomeScore(label, false)).toBe(0)
     }
   })
@@ -69,6 +96,56 @@ describe('outcome span', () => {
 describe('outcomesOf', () => {
   const t = (h: number) => new Date(Date.UTC(2026, 11, 28, h))
   const since = t(0)
+
+  it('reads a task whose last stage is cancelled as cancelled, with the reason of its cancelled event and no score', () => {
+    const out = outcomesOf(
+      [
+        { taskId: 1, stage: 'intake', detail: null, at: t(1) },
+        {
+          taskId: 1,
+          stage: 'cancelled',
+          detail: { reason: 'the issue was closed', by: 'owner' },
+          at: t(4),
+        },
+      ],
+      since,
+    )
+    expect(out).toEqual([
+      {
+        taskId: 1,
+        label: 'cancelled',
+        score: null,
+        reason: 'cancelled: the issue was closed',
+        at: t(4),
+      },
+    ])
+  })
+
+  it('settles nothing cancelled for a task that started over and was released, only its release', () => {
+    const out = outcomesOf(
+      [
+        { taskId: 1, stage: 'intake', detail: null, at: t(1) },
+        { taskId: 1, stage: 'cancelled', detail: { reason: 'closed' }, at: t(2) },
+        { taskId: 1, stage: 'intake', detail: { reason: 'labelled again', by: 'owner' }, at: t(3) },
+        { taskId: 1, stage: 'released', detail: null, at: t(5) },
+      ],
+      since,
+    )
+    expect(out).toEqual([
+      { taskId: 1, label: 'released', score: 1, reason: 'released with no send-back', at: t(5) },
+    ])
+  })
+
+  it('settles nothing cancelled for a task that started over and is still working', () => {
+    const out = outcomesOf(
+      [
+        { taskId: 1, stage: 'cancelled', detail: { reason: 'closed' }, at: t(2) },
+        { taskId: 1, stage: 'intake', detail: { reason: 'labelled again' }, at: t(3) },
+      ],
+      since,
+    )
+    expect(out).toEqual([])
+  })
 
   it('reads a release with no send-back as released, scored 1', () => {
     const out = outcomesOf(
