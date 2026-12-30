@@ -822,8 +822,14 @@ export type TaskDiff =
   | { state: 'no_pull_request' }
   | { state: 'ready'; pullRequestUrl: string; files: DiffFile[]; truncated: boolean }
 
-/** Whether the conversation box may offer `guide`, and why not. */
-export type GuideView = { available: boolean; reason?: string }
+/** Which refusal a guide message gets, so the panel says it in the owner's language (#1817). */
+export type GuideRefusal = 'not_guidable' | 'ended' | 'merged' | 'no_branch' | 'running' | 'merging'
+
+/**
+ * Whether the conversation box may offer `guide`, and why not: `why` names the refusal, `reason` is the server's
+ * English text, shown only when `why` is missing (an older server).
+ */
+export type GuideView = { available: boolean; reason?: string; why?: GuideRefusal }
 
 /**
  * What `GET /api/panel/inbox` answers: the tasks that wait for a person, and the assistants a provider refuses the
