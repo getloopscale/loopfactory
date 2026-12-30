@@ -472,6 +472,7 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
             ? await looptraceDraw({
                 env,
                 fixed: proposal?.quick ?? readJson<EvalCase[]>(CASES),
+                suite: readJson<EvalCase[]>(CASES),
                 pool,
                 count,
                 seed,
@@ -497,7 +498,12 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
           const drawnIds = new Set(drawn.map((c) => c.id))
           // The held-out cases are reported apart; one the run left is unmeasured there, never in the quick set.
           const heldOut: HeldOutRun | undefined = choice.ids.length
-            ? { seed: choice.seed, ids: choice.ids, results: results.filter((r) => drawnIds.has(r.id)) }
+            ? {
+                seed: choice.seed,
+                ids: choice.ids,
+                results: results.filter((r) => drawnIds.has(r.id)),
+                ...(choice.missing.length ? { missing: choice.missing } : {}),
+              }
             : undefined
           console.log(
             JSON.stringify({
@@ -518,6 +524,7 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
           pairedExperiment({
             env,
             fixed: proposal?.quick ?? readJson<EvalCase[]>(CASES),
+            suite: readJson<EvalCase[]>(CASES),
             draw,
             baseline,
             candidate: candidateName(),
