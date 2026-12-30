@@ -13,6 +13,7 @@ import { modelOf, rateOf } from '../scoring/settings'
 import { readSettings } from '../scoring/settings-store'
 import { loopTraceJudges } from '../trace/evaluators'
 import { settleOutcomes } from '../trace/outcome-store'
+import { tagRevertedConfigurations } from '../trace/tags-store'
 
 /**
  * The self-improvement pass, every ten minutes (`scoring/`, #1098, #1100, #1101): judges read a sample of the
@@ -41,6 +42,14 @@ export default defineCron('self-improve', {
         if (sent.queued > 0) console.log(JSON.stringify({ event: 'trace_outcomes', ...sent }))
       } catch (error) {
         console.error(JSON.stringify({ event: 'trace_outcomes_failed', error: String(error) }))
+      }
+      // Every pass that ran under a configuration a configuration watch reverted is tagged `reverted` (#1891).
+      try {
+        const tagged = await tagRevertedConfigurations(actionDeps().db)
+        if (tagged.length > 0)
+          console.log(JSON.stringify({ event: 'trace_reverted_tags', queued: tagged.length }))
+      } catch (error) {
+        console.error(JSON.stringify({ event: 'trace_reverted_tags_failed', error: String(error) }))
       }
       let deps: ScoringDeps
       let mode: Awaited<ReturnType<typeof readSettings>>['mode']
