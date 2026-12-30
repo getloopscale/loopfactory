@@ -13,14 +13,14 @@ import {
 
 /**
  * Who a request carrying a machine key is (#1756). A key is read only from `Authorization: Bearer`, and only on
- * the panel's API and its assistants: never from a cookie or a query parameter, and never on a webhook, which has
+ * the panel's API, the business board's (`/api/requests`, #1859) and its assistants: never from a cookie or a query parameter, and never on a webhook, which has
  * bearers of its own. A key that is unknown, revoked or expired answers 401 from the next request. A key inside
  * its scope acts with the owner's rights for that request and is recorded by its name (`key:<name>`); a key
  * outside it is a subject every policy refuses with 403, naming the scope it lacks.
  */
 
 /** Where a bearer key is read. */
-const KEYED = /^\/api\/(?:panel|agents)(?:\/|$)/
+const KEYED = /^\/api\/(?:panel|requests|agents)(?:\/|$)/
 
 export type MachineClaim = { id: number; name: string; scope: MachineKeyScope }
 
