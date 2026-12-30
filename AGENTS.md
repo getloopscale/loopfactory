@@ -553,8 +553,10 @@ reads that file, not a convention.
   calibration passes as well, until LoopTrace answered for its native evaluator on each of the last
   `LOOPTRACE_ALONE_DAYS` (14) UTC days (`answeredStreak`, `answeredDays`); from then `trustedWith` needs LoopTrace's
   alone. A scorer LoopTrace does not judge keeps both. The Self-improvement page shows where each scorer is judged
-  (`judgedBy`, `loopTraceDays`), and beside each scorer's own rates the 7-day score series LoopTrace holds for its
-  current judge's evaluator (`loopTraceScoresOf`, one read of `GET /metrics/scores`, #1893): `unknown` with why when
+  (`judgedBy`, `loopTraceDays`). After its asks, each pass lists LoopTrace's evaluators (`TRACE_ROUTES.evaluators`)
+  and stops every native evaluator of a past judge from running on its own with a `PUT` of `autoEnabled: false`
+  (`pastNativeEvaluators`, #1885): it stays, with its verdicts, and is never deleted. Beside each scorer's own
+  rates the page shows the 7-day score series LoopTrace holds for its current judge's evaluator (`loopTraceScoresOf`, one read of `GET /metrics/scores`, #1893): `unknown` with why when
   LoopTrace was not reached, `off` with no trace base, and the page renders either way.
 - **A release opens a release check round, and a round merges nothing.** The `release-check` cron (`FACTORY_RELEASE_CHECK_MODE`: `off`,
   `trial` by default, `auto`) opens one round for the newest release of the factory's own repository that has none,
@@ -803,6 +805,11 @@ reads that file, not a convention.
   trace (`trace/outcome.ts`, `eval.outcome.label/score/explanation`): the `self-improve` cron reads the outcomes
   that settled (`settleOutcomes` in `trace/outcome-store.ts`) and claims each pass and outcome in `trace_outcome`,
   which is what sends it once, queuing `export-trace` with `outcome` in the same transaction.
+  That job also tags the pass's trace (`POST /traces/{traceId}/tags`, `trace/tags.ts`, #1891): `outcome:<label>`,
+  `reverted` for a reverted merge, and `config:<sha>` of the newest `configuration_watch` integrated before the pass.
+  The same cron tags `reverted` on every pass recorded between a reverted configuration watch's integration and its
+  revert, and on its task's last builder pass (`tagRevertedConfigurations` in `trace/tags-store.ts`, once per
+  destination in `trace_sent`).
   A pass of a task still `cancelled`, with no other outcome, carries `cancelled` with the reason of its `cancelled`
   stage event and no `eval.outcome.score` (#1847): `trace_outcome.score` holds a placeholder for it, so a reader of
   scores filters by outcome (`isScored`, `SCORED_LABELS`), as `outcomesBefore` in `factory/watch-monitor.ts` does.

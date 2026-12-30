@@ -70,6 +70,12 @@ function looptrace(answer: (call: Call, n: number) => Promise<RunAnswer> | RunAn
     nativeEvaluator: async () => {
       throw new Error('not used')
     },
+    listEvaluators: async () => {
+      throw new Error('not used')
+    },
+    stopAutoRun: async () => {
+      throw new Error('not used')
+    },
     calibrate: async () => {
       throw new Error('not used')
     },

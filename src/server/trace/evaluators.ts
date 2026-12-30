@@ -2,8 +2,8 @@
  * The judges' side of LoopTrace (#1670): one evaluator per judge (#1706), which holds the verdicts the factory sends
  * as `eval.<evaluator>.label`, and its calibration against the scorer's own truth on each pass (`truth.ts`). Reached
  * only through the console contract (`contract.ts`). LoopTrace calibrates an evaluator by id, so each judge gets one,
- * a `rule` evaluator that is off and never runs on its own: LoopTrace's evaluators are `rule` or `llm_judge`, and
- * only an `llm_judge` calls a model. Creating it is idempotent, since LoopTrace upserts an evaluator by name.
+ * a `rule` evaluator that is off and never runs on its own: LoopTrace's evaluators are `rule`, `llm_judge`, `metric`
+ * or `decisions`, and a `rule` calls no model. Creating it is idempotent, since LoopTrace upserts an evaluator by name.
  */
 
 import { createHash } from 'node:crypto'
@@ -127,6 +127,9 @@ export const evaluatorAnswerSchema = z.object({
   autoEnabled: z.boolean().optional(),
 })
 export type EvaluatorAnswer = z.infer<typeof evaluatorAnswerSchema>
+
+/** What the factory reads of an `EvaluatorsListResponse` (#1885). */
+export const evaluatorsListSchema = z.object({ evaluators: z.array(evaluatorAnswerSchema) })
 
 const rate = z.number().nullable()
 
@@ -283,6 +286,10 @@ export type LoopTraceJudges = {
   evaluator(name: string): Promise<EvaluatorAnswer>
   /** The evaluator LoopTrace runs by itself for a judge (#1744), created or put back as the body says. */
   nativeEvaluator(input: NativeEvaluatorInput): Promise<EvaluatorAnswer>
+  /** Every evaluator LoopTrace holds (#1885). */
+  listEvaluators(): Promise<EvaluatorAnswer[]>
+  /** Stops an evaluator from running on its own (#1885): `autoEnabled: false`, nothing else changed. */
+  stopAutoRun(evaluatorId: string): Promise<EvaluatorAnswer>
   calibrate(evaluatorId: string, ask: CalibrationAsk): Promise<CalibrationAnswer>
   /** Runs an evaluator once over the given traces (#1754); throws `LoopTraceRateLimited` on a 429. */
   run(evaluatorId: string, traceIds: readonly string[]): Promise<RunAnswer>
@@ -328,7 +335,7 @@ export function loopTraceJudges(
   if (!found) return undefined
   const base: string = found
   async function request<T>(
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'PUT',
     url: string,
     body: unknown,
     schema: z.ZodType<T>,
@@ -340,10 +347,10 @@ export function loopTraceJudges(
       response = await send(url, {
         method,
         headers:
-          method === 'POST'
-            ? { 'content-type': 'application/json', ...traceHeaders(env) }
-            : traceHeaders(env),
-        ...(method === 'POST' ? { body: JSON.stringify(body) } : {}),
+          method === 'GET'
+            ? traceHeaders(env)
+            : { 'content-type': 'application/json', ...traceHeaders(env) },
+        ...(method === 'GET' ? {} : { body: JSON.stringify(body) }),
         signal: AbortSignal.timeout(timeoutMs),
       })
     } catch (error) {
@@ -418,6 +425,24 @@ export function loopTraceJudges(
         nativeEvaluatorBody(input),
         evaluatorAnswerSchema,
         `the evaluator ${input.name}`,
+      ),
+    listEvaluators: async () =>
+      (
+        await request(
+          'GET',
+          traceUrl(base, TRACE_ROUTES.evaluators),
+          undefined,
+          evaluatorsListSchema,
+          'the evaluators',
+        )
+      ).evaluators,
+    stopAutoRun: (evaluatorId) =>
+      request(
+        'PUT',
+        traceUrl(base, TRACE_ROUTES.evaluatorUpdate, { id: evaluatorId }),
+        { autoEnabled: false },
+        evaluatorAnswerSchema,
+        `the evaluator ${evaluatorId}`,
       ),
     calibrate: (evaluatorId, ask) =>
       post(
