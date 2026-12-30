@@ -1,6 +1,91 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+
 import { describe, expect, it } from 'vitest'
 
-import { pendingMigrations, startupCheck } from './migration-check'
+import { type Journal, journalProblems, pendingMigrations, startupCheck } from './migration-check'
+
+describe('journalProblems', () => {
+  const now = 1798640000000
+  const applied = [
+    { tag: '0111_machine_key', when: 1798600907812 },
+    { tag: '0112_calibration_drawn', when: 1798700000000 },
+    { tag: '0113_calibration_pass_probability', when: 1798800000000 },
+  ]
+
+  it('finds nothing wrong with entries in order and dated before now', () => {
+    expect(
+      journalProblems(
+        {
+          entries: [
+            { tag: '0001_a', when: 100 },
+            { tag: '0002_b', when: 200 },
+          ],
+        },
+        300,
+      ),
+    ).toEqual([])
+  })
+
+  it('names an entry dated at or before the one before it', () => {
+    const problems = journalProblems(
+      {
+        entries: [
+          { tag: '0001_a', when: 200 },
+          { tag: '0002_b', when: 100 },
+          { tag: '0003_c', when: 100 },
+        ],
+      },
+      300,
+    )
+    expect(problems).toHaveLength(2)
+    expect(problems[0]).toContain('0002_b')
+    expect(problems[1]).toContain('0003_c')
+  })
+
+  it('names an entry dated after now', () => {
+    const problems = journalProblems(
+      {
+        entries: [
+          { tag: '0001_a', when: 100 },
+          { tag: '0002_b', when: 400 },
+        ],
+      },
+      300,
+    )
+    expect(problems).toHaveLength(1)
+    expect(problems[0]).toContain('0002_b')
+    expect(problems[0]).toContain('drizzle-kit generate')
+  })
+
+  it('accepts only 0112_calibration_drawn and 0113_calibration_pass_probability dated after now', () => {
+    expect(journalProblems({ entries: applied }, now)).toEqual([])
+    const renamed = applied.map((e, i) => (i === 2 ? { ...e, tag: '0113_other' } : e))
+    const problems = journalProblems({ entries: renamed }, now)
+    expect(problems).toHaveLength(1)
+    expect(problems[0]).toContain('0113_other')
+  })
+
+  it('reports a migration generated now that sorts under 0113', () => {
+    const problems = journalProblems(
+      { entries: [...applied, { tag: '0114_new', when: 1798635532704 }] },
+      now,
+    )
+    expect(problems).toHaveLength(1)
+    expect(problems[0]).toContain('0114_new')
+    expect(problems[0]).toContain('0113_calibration_pass_probability')
+  })
+
+  it('the committed journal is in order and dated no later than now', () => {
+    const path = fileURLToPath(new URL('../../../drizzle/meta/_journal.json', import.meta.url))
+    const journal = JSON.parse(readFileSync(path, 'utf8')) as Journal
+    expect(journal.entries.length).toBeGreaterThan(0)
+    expect(journalProblems(journal, Date.now())).toEqual([])
+    const byTag = new Map(journal.entries.map((e) => [e.tag, e.when]))
+    expect(byTag.get('0112_calibration_drawn')).toBe(1798700000000)
+    expect(byTag.get('0113_calibration_pass_probability')).toBe(1798800000000)
+  })
+})
 
 describe('pendingMigrations', () => {
   const journal = {

@@ -28,6 +28,7 @@ import { createIsolatedSandbox, imageEgress, type SandboxSpec } from './sandbox'
 import { untilSlotFree } from './sandbox-slot'
 import { restoreSession, saveSession, storedSession } from './agent-session'
 import { CLAIM_STALE_MS, claimNext, type Message } from './message-claim'
+import { passCostOf } from './session-cost'
 import { outcome } from './transitions'
 
 export { CLAIM_STALE_MS, claimNext }
@@ -214,7 +215,7 @@ export function conversationRun(
   }
 }
 
-/** Books the pass on the task and on `agent_run`, marked as conversation. */
+/** Books the pass on the task and on `agent_run`, marked as conversation, and answers the cost it booked. */
 export async function bookCost(
   db: Database,
   taskId: number,
@@ -223,7 +224,9 @@ export async function bookCost(
   durationMs: number,
   ok: boolean,
   skills?: SkillOrigin[],
-): Promise<void> {
+): Promise<number | undefined> {
+  // The conversation resumes the task's session: book what this pass cost, not the session's total (#1783).
+  result = await passCostOf(db, harness.name, result, taskId)
   const cost = result.costUsd ?? 0
   if (cost > 0) {
     await db
@@ -234,6 +237,7 @@ export async function bookCost(
   await db
     .insert(agentRun)
     .values({ ...conversationRun(taskId, harness, result, durationMs, ok), skills })
+  return result.costUsd
 }
 
 /** Saves the session only while the task's agent is still stopped; answers why not when it is not. */
@@ -345,12 +349,11 @@ export async function settleTurn(
 ): Promise<Ended> {
   const { row, harness } = ready
   const { result } = turn
-  const costUsd = result.costUsd
   if (turn.changed) {
-    await bookCost(db, row.id, harness, result, durationMs, false, turn.skills)
+    const costUsd = await bookCost(db, row.id, harness, result, durationMs, false, turn.skills)
     return { delivery: 'failed', reason: CHANGED_IN_ASK, costUsd }
   }
-  await bookCost(db, row.id, harness, result, durationMs, result.ok, turn.skills)
+  const costUsd = await bookCost(db, row.id, harness, result, durationMs, result.ok, turn.skills)
   if (!result.ok) return { delivery: 'failed', reason: result.summary.slice(0, 500), costUsd }
   // The task's row is locked while the session is written and the stage read again: a run that began
   // meanwhile (a guide, a send-back, a retry) is the session's writer now, and an answer must not overwrite it.
@@ -444,8 +447,8 @@ async function attempt(
           feed?.dir,
         )
     const turn = await askTurn(backend, harness, {
-      onFailure: (skills, result) =>
-        bookCost(
+      onFailure: async (skills, result) => {
+        await bookCost(
           db,
           row.id,
           harness,
@@ -453,7 +456,8 @@ async function attempt(
           Date.now() - started,
           false,
           skills,
-        ),
+        )
+      },
       skills:
         harness.name === 'loopcode'
           ? []

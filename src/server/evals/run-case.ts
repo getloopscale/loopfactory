@@ -108,6 +108,7 @@ import {
   type IsolatedSandboxProvider,
   type SandboxSpec,
 } from '../factory/sandbox'
+import { ownPassCost, reportsSessionTotal } from '../factory/session-cost'
 import { cutToBytes, redactSecrets } from '../factory/transcript'
 import { KnowledgeFeed } from '../knowledge/feed'
 import type { KnowledgeSource } from '../knowledge/source'
@@ -280,6 +281,8 @@ class CaseRun {
   /** The last commit the fixes ran on or made, so they never run twice on the same commit, as in `Run`. */
   private fixedHead: string | undefined
   private sessionId: string | undefined
+  /** The running total each agent session last reported, for a harness that reports one (#1783). */
+  private readonly sessionTotals = new Map<string, number>()
   /** What the builder meant to change, written before it changed anything. */
   private plan: ChangePlan | undefined
   /** What the builder said when it last finished, where it gives its reasons. */
@@ -319,6 +322,7 @@ class CaseRun {
     step: CaseStepName,
     role: string,
     start: () => Promise<HarnessResult>,
+    harness?: CodingHarness,
   ): Promise<HarnessResult> {
     ensureLive(this.signal)
     let result: HarnessResult
@@ -330,6 +334,7 @@ class CaseRun {
       throw error
     }
     this.deps.trial?.transcript(role, redactSecrets(result.summary))
+    result = this.ownCost(harness, result)
     const cost = result.costUsd
     if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0) {
       this.cost += cost
@@ -341,6 +346,19 @@ class CaseRun {
     }
     ensureLive(this.signal)
     return result
+  }
+
+  /**
+   * A harness that resumes its agent session may report the session's running total (Claude Code): the case counts
+   * what this pass added to it, as the factory books it (`passCostOf`).
+   */
+  private ownCost(harness: CodingHarness | undefined, result: HarnessResult): HarnessResult {
+    const reported = result.costUsd
+    if (!harness || !result.sessionId || typeof reported !== 'number') return result
+    if (!reportsSessionTotal(harness.name) || !Number.isFinite(reported)) return result
+    const before = this.sessionTotals.get(result.sessionId) ?? 0
+    this.sessionTotals.set(result.sessionId, Math.max(before, reported))
+    return { ...result, costUsd: ownPassCost(harness.name, reported, before) }
   }
 
   private get backend(): SandboxBackend {
@@ -444,7 +462,7 @@ class CaseRun {
             this.sessionId!,
             this.agentInput(implementPlanPrompt({ discarded, askQuestions: false }), Infinity, 'builder'),
           )
-    })
+    }, builder)
     this.settle(result, 'the agent did not finish')
     this.summary = result.summary
   }
@@ -453,7 +471,7 @@ class CaseRun {
   private async planChange(planner: CodingHarness): Promise<boolean> {
     const input = this.agentInput(changePlanPrompt(this.buildInput()), PLAN_MS, 'planner')
     const first = this.settle(
-      await this.agentCall('plan', 'planner', () => planner.run(this.backend, input)),
+      await this.agentCall('plan', 'planner', () => planner.run(this.backend, input), planner),
       'the agent did not finish the plan',
     )
     this.plan = parseNewChangePlan(answerOf(first)) ?? (await this.planAgain(planner, input.timeoutMs))
@@ -475,6 +493,7 @@ class CaseRun {
         role: 'planner',
         skills: this.skills('planner'),
       }),
+      planner,
     )
     this.sessionId = again.sessionId ?? this.sessionId
     const plan = again.ok ? parseNewChangePlan(answerOf(again)) : undefined
@@ -517,6 +536,7 @@ class CaseRun {
     })
     const result = await this.agentCall('rework', 'builder', () =>
       this.deps.builder.resume!(this.backend, this.sessionId!, this.agentInput(prompt, Infinity, 'builder')),
+      this.deps.builder,
     )
     this.settle(result, 'the agent did not finish the rework')
     this.summary = result.summary
