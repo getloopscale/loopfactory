@@ -260,6 +260,16 @@ export const TRACE_ROUTES = {
     },
   },
   /**
+   * A person's label of a pass as a human annotation on its root span (#1890): one per span, name and annotator
+   * kind, the latest write wins. The document gives the route no request body, and the factory reads only the status.
+   */
+  annotate: { method: 'POST', path: '/traces/{traceId}/annotations' },
+  /**
+   * Takes a person's annotation off again when the label is removed; needs `observability:delete` on the key. The
+   * route reads the annotation's key from the query (`name`, `spanId`, `annotatorKind`), never from a body.
+   */
+  annotationDelete: { method: 'DELETE', path: '/traces/{traceId}/annotations' },
+  /**
    * The score series LoopTrace holds for every evaluator over a range (#1893), shown on the Self-improvement page.
    * Called with `?range=`; the document lists no parameter, so the factory picks its evaluator out of the answer.
    */
