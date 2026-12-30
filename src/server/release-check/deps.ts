@@ -64,6 +64,11 @@ export function roundDeps(env: NodeJS.ProcessEnv, roundId: number): RoundDeps {
     issuesSince: async (repository, since) =>
       listIssuesSince(repository, since, await token(repository)),
     openIssues: async (repository) => listOpenIssues(repository, null, await token(repository)),
+    // The test repositories, after a round ended: the issues its journeys opened, closed with the App's token.
+    testIssuesSince: async (repository, since) =>
+      listIssuesSince(repository, since, await token(repository)),
+    closeIssue: async (repository, number) =>
+      api.closeIssue(repository, await token(repository), number),
     contains: async (repository, descendant, ancestor) =>
       api.contains(repository, await token(repository), descendant, ancestor),
     issueClosed: async (repository, number) => {

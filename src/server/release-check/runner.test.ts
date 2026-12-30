@@ -6,9 +6,10 @@ const readPause = vi.hoisted(() =>
 vi.mock('../factory/provider-pause-store', () => ({ readPause }))
 
 const calls = vi.hoisted(() => [] as string[])
+const STARTED = vi.hoisted(() => new Date())
 vi.mock('./facts', () => ({
   roundProgress: async () => ({
-    round: { id: 7, startedAt: new Date(), state: 'running', tag: 'v0.24.0', sha: 'b'.repeat(40) },
+    round: { id: 7, startedAt: STARTED, state: 'running', tag: 'v0.24.0', sha: 'b'.repeat(40) },
     journeys: ['release', 'enable-a-repository', 'issue-to-pull-request'].map((journey) => ({
       journey,
       state: 'planned',
@@ -16,7 +17,9 @@ vi.mock('./facts', () => ({
     findings: [],
   }),
 }))
-vi.mock('./apply', () => ({
+vi.mock('./apply', async (importOriginal) => ({
+  // The real one, over the fake GitHub of `deps`: what it closes is what the round started (#1927).
+  closeStartedIssues: vi.fn((await importOriginal<typeof import('./apply')>()).closeStartedIssues),
   blockRound: async (_deps: unknown, { id }: { id: number }, { reason }: { reason: string }) => {
     calls.push(`end ${id}: ${reason}`)
     return { state: 'blocked', filed: 0, held: 0, duplicate: 0 }
@@ -30,14 +33,14 @@ vi.mock('./apply', () => ({
   keepShots: async () => new Map(),
   reportFinding: vi.fn(),
   recordReproduction: async () => {},
-  settleRound: async () => {
+  settleRound: vi.fn(async () => {
     calls.push('settle')
     return { state: 'passed', filed: 0, held: 0, duplicate: 0 }
-  },
+  }),
 }))
 
-import { endJourney, reportFinding, stopForQuota } from './apply'
-import { QUOTA_RETRY_MS } from './decide'
+import { closeStartedIssues, endJourney, reportFinding, settleRound, stopForQuota } from './apply'
+import { QUOTA_RETRY_MS, type TestIssue } from './decide'
 import { DELIBERATE_FAILURES, JOURNEYS } from './journeys'
 import { runRound, type RoundDeps } from './runner'
 
@@ -65,6 +68,8 @@ function deps(preflight: RoundDeps['preflight']): RoundDeps {
     updateComment: async () => {},
     comment: async () => {},
     reopenIssue: async () => {},
+    testIssuesSince: async () => [],
+    closeIssue: async () => {},
   }
 }
 
@@ -480,5 +485,149 @@ describe('runRound and staging', () => {
       { journey: undefined, message: 'limit', until: new Date(now.getTime() + QUOTA_RETRY_MS) },
       now,
     )
+  })
+})
+
+describe('closing what a round started on the test repositories (#1927)', () => {
+  const after = (ms: number) => new Date(STARTED.getTime() + ms)
+  const issue = (number: number, over: Partial<TestIssue> = {}): TestIssue => ({
+    number,
+    labels: ['factory'],
+    state: 'open',
+    createdAt: after(60_000),
+    ...over,
+  })
+
+  /** Deps over two test repositories whose issues are listed per repository; `closed` records each close. */
+  function cleanup(preflight: RoundDeps['preflight'] = async () => undefined) {
+    const d = deps(preflight)
+    d.staging.repositories = ['o/sandbox', 'o/other']
+    d.now = () => after(3_600_000)
+    const closed: string[] = []
+    const listed: Record<string, TestIssue[]> = {
+      'o/sandbox': [issue(11), issue(12)],
+      'o/other': [issue(21)],
+    }
+    d.testIssuesSince = async (repository, since) => {
+      expect(since).toEqual(STARTED)
+      return listed[repository] ?? []
+    }
+    d.closeIssue = async (repository, number) => {
+      calls.push(`close ${repository}#${number}`)
+      closed.push(`${repository}#${number}`)
+    }
+    return { d, closed, listed }
+  }
+
+  it('closes the factory issues its journeys opened on the test repositories once the round settles', async () => {
+    const { d, closed } = cleanup()
+
+    expect((await runRound(d, 7)).state).toBe('passed')
+
+    expect(closed).toEqual(['o/sandbox#11', 'o/sandbox#12', 'o/other#21'])
+    // Only after the round settled: no journey loses its task while it runs.
+    expect(calls.indexOf('settle')).toBeLessThan(calls.indexOf('close o/sandbox#11'))
+  })
+
+  it('leaves alone what the round did not start or already ended', async () => {
+    const { d, closed, listed } = cleanup()
+    listed['o/sandbox'] = [
+      issue(1, { createdAt: after(-1) }),
+      issue(2, { state: 'closed' }),
+      issue(3, { labels: ['bug'] }),
+      issue(4, { labels: ['release-check', 'bug', 'factory'] }),
+      issue(5, { createdAt: after(3_600_001) }),
+      issue(6, { labels: ['bug', 'factory'], createdAt: STARTED }),
+    ]
+    listed['o/other'] = []
+
+    await runRound(d, 7)
+
+    expect(closed).toEqual(['o/sandbox#6'])
+  })
+
+  it('closes what it started when the round ends blocked by its preflight', async () => {
+    const { d, closed } = cleanup(async () => ({ step: 'canary', reason: 'timed out' }))
+
+    expect((await runRound(d, 7)).state).toBe('blocked')
+
+    expect(closed).toEqual(['o/sandbox#11', 'o/sandbox#12', 'o/other#21'])
+  })
+
+  it('closes what it started when the agents’ quota stops the round', async () => {
+    const { d, closed } = cleanup()
+    d.agent = async () => ({ ok: false, reason: 'limit', quota: { message: 'limit' } })
+
+    expect((await runRound(d, 7)).state).toBe('blocked')
+
+    expect(stopForQuota).toHaveBeenCalled()
+    expect(closed).toEqual(['o/sandbox#11', 'o/sandbox#12', 'o/other#21'])
+  })
+
+  it('closes what it started when the round ends incomplete', async () => {
+    const { d, closed } = cleanup()
+    vi.mocked(settleRound).mockResolvedValueOnce({
+      state: 'incomplete',
+      filed: 0,
+      held: 0,
+      duplicate: 0,
+    })
+
+    expect((await runRound(d, 7)).state).toBe('incomplete')
+
+    expect(closed).toEqual(['o/sandbox#11', 'o/sandbox#12', 'o/other#21'])
+  })
+
+  it('closes nothing while the round is still running or when the run throws', async () => {
+    const { d, closed } = cleanup()
+    vi.mocked(settleRound).mockResolvedValueOnce({
+      state: 'running',
+      filed: 0,
+      held: 0,
+      duplicate: 0,
+    })
+
+    expect((await runRound(d, 7)).state).toBe('running')
+
+    d.agent = async () => {
+      throw new Error('the sandbox provider is down')
+    }
+    await expect(runRound(d, 7)).rejects.toThrow('the sandbox provider is down')
+
+    expect(closed).toEqual([])
+    expect(closeStartedIssues).not.toHaveBeenCalled()
+  })
+
+  it('keeps the settled result when listing or closing fails, and still tries the other issues', async () => {
+    const { d, closed } = cleanup()
+    const listed = d.testIssuesSince
+    d.testIssuesSince = async (repository, since) => {
+      if (repository === 'o/other') throw new Error('GitHub answered 403')
+      return listed(repository, since)
+    }
+    const close = d.closeIssue
+    d.closeIssue = async (repository, number) => {
+      if (number === 11) throw new Error('GitHub answered 502')
+      return close(repository, number)
+    }
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+
+    expect(await runRound(d, 7)).toEqual({ state: 'passed', filed: 0, held: 0, duplicate: 0 })
+
+    expect(closed).toEqual(['o/sandbox#12'])
+    await expect(vi.mocked(closeStartedIssues).mock.results[0].value).resolves.toEqual({
+      closed: ['o/sandbox#12'],
+      failed: ['o/sandbox#11: GitHub answered 502', 'o/other: GitHub answered 403'],
+    })
+    log.mockRestore()
+  })
+
+  it('closes nothing when no test repository is named', async () => {
+    const { d, closed } = cleanup()
+    d.staging.repositories = []
+
+    await runRound(d, 7)
+
+    expect(closed).toEqual([])
   })
 })
