@@ -14,6 +14,7 @@ import {
 } from '../db/schema'
 import { traceDestination, type TraceEnv } from '../trace/contract'
 import { loadPass } from '../trace/record'
+import { queueAnnotation, type EnqueueAnnotation } from '../trace/truth-store'
 import {
   queueCalibration,
   queueCalibrationSpan,
@@ -72,10 +73,40 @@ export class NothingLabelled extends Error {
   }
 }
 
+/** Where a person's label goes besides the table: LoopTrace, as a human annotation (#1890). */
+export type LabelTrace = { env?: TraceEnv; enqueue?: EnqueueAnnotation }
+
+/**
+ * Runs one write of a person's label and, when a trace base is set and the write says so, queues its annotation in
+ * the same transaction, so a label the queue refused is never stored and a job never runs for a write undone.
+ */
+async function writePersonLabel(
+  db: Database,
+  trace: LabelTrace,
+  annotation: { runId: number; scorer: ScorerKey; at: Date },
+  write: (db: Database) => Promise<boolean>,
+): Promise<void> {
+  if (!traceDestination(trace.env ?? process.env)) {
+    await write(db)
+    return
+  }
+  const enqueue = trace.enqueue ?? queueAnnotation
+  const client = await getPool().connect()
+  try {
+    await drizzle(client, { schema }).transaction(async (tx) => {
+      if (!(await write(tx as unknown as Database))) return
+      await enqueue(client as Parameters<EnqueueAnnotation>[0], annotation.runId, annotation)
+    })
+  } finally {
+    client.release()
+  }
+}
+
 /** Stores a person's label of a pass for a scorer, over the one it had, an outcome label among them. */
 export async function saveLabel(
   db: Database,
   input: { runId: number; scorer: string; label: string; by: string; now?: Date },
+  trace: LabelTrace = {},
 ): Promise<void> {
   const scorer = scorerOf(input.scorer)
   if (!scorer) throw new LabelRefused('scorer')
@@ -93,31 +124,53 @@ export async function saveLabel(
   const problem = labelProblem(scorer, run.role, input.label)
   if (problem) throw new LabelRefused(problem)
   const at = input.now ?? new Date()
-  await db
-    .insert(scorerCalibrationLabel)
-    .values({
-      runId: input.runId,
-      scorer: scorer.key,
-      label: input.label,
-      labelledBy: input.by,
-      labelledAt: at,
-      source: 'person',
-    })
-    .onConflictDoUpdate({
-      target: [scorerCalibrationLabel.runId, scorerCalibrationLabel.scorer],
-      // A person's label replaces an outcome label of the same pass (#1659).
-      set: { label: input.label, labelledBy: input.by, labelledAt: at, source: 'person' },
-    })
+  await writePersonLabel(db, trace, { runId: input.runId, scorer: scorer.key, at }, async (db) => {
+    await db
+      .insert(scorerCalibrationLabel)
+      .values({
+        runId: input.runId,
+        scorer: scorer.key,
+        label: input.label,
+        labelledBy: input.by,
+        labelledAt: at,
+        source: 'person',
+      })
+      .onConflictDoUpdate({
+        target: [scorerCalibrationLabel.runId, scorerCalibrationLabel.scorer],
+        // A person's label replaces an outcome label of the same pass (#1659).
+        set: { label: input.label, labelledBy: input.by, labelledAt: at, source: 'person' },
+      })
+    return true
+  })
 }
 
 /**
  * Takes a pass out of a scorer's labelled set. A run already queued keeps the copy it took, and the pass's outcome
- * label, if it has one, comes back on a later pass of the cron.
+ * label, if it has one, comes back on a later pass of the cron. A person's label removed takes its annotation off
+ * LoopTrace too (#1890); removing anything else queues nothing.
  */
-export async function removeLabel(db: Database, runId: number, scorer: string): Promise<void> {
-  await db
-    .delete(scorerCalibrationLabel)
-    .where(and(eq(scorerCalibrationLabel.runId, runId), eq(scorerCalibrationLabel.scorer, scorer)))
+export async function removeLabel(
+  db: Database,
+  runId: number,
+  scorer: string,
+  trace: LabelTrace & { now?: Date } = {},
+): Promise<void> {
+  const own = scorerOf(scorer)
+  const remove = (db: Database) =>
+    db
+      .delete(scorerCalibrationLabel)
+      .where(
+        and(eq(scorerCalibrationLabel.runId, runId), eq(scorerCalibrationLabel.scorer, scorer)),
+      )
+      .returning({ source: scorerCalibrationLabel.source })
+  if (!own) {
+    await remove(db)
+    return
+  }
+  const at = trace.now ?? new Date()
+  await writePersonLabel(db, trace, { runId, scorer: own.key, at }, async (db) =>
+    (await remove(db)).some((row) => row.source === 'person'),
+  )
 }
 
 export type Candidate = {

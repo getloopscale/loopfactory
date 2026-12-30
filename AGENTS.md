@@ -533,7 +533,12 @@ reads that file, not a convention.
   `recordOutcomeLabels` queues, in its transaction, an `export-trace` with `truth` that sends one new span on the
   pass's trace with the label, or `unsettled` for one removed (`trace/truth.ts`, `truth-store.ts`), timed and keyed by
   when it was written, and the calibration pairs the newest (`TRUTH_RESOLUTION`, `latest`), which is the label the
-  factory holds; a scorer with no outcome labels (`verbosity`, `rework`) gets no truth and is `insufficient` there. The
+  factory holds; a scorer with no outcome labels (`verbosity`, `rework`) gets no truth and is `insufficient` there.
+  A person's label goes as well (#1890): `saveLabel` and `removeLabel` (`calibration-store.ts`) queue, in their
+  transaction, an `export-trace` with `annotation`, and the job posts the label the pass holds when it runs as a
+  `HUMAN` annotation `truth_<scorer>` on the pass's root span (`trace/annotation.ts`), or deletes it when the pass holds
+  no person's label; the delete carries its key in the query, not a body, as LoopTrace reads it, and needs
+  `observability:delete` on the factory's key. The
   period is the last `CANDIDATE_DAYS` (`calibrationPeriod`), a backfill's verdicts on older passes included, since the
   evaluator holds only its judge's verdicts. Every request is a `scorer_looptrace_calibration` row with the
   evaluator it was for (`evaluator_name`): `answered`, `refused` (the evaluator is not the factory's, or LoopTrace

@@ -4,6 +4,7 @@ import { z } from 'zod'
 
 import { getDb } from '../db'
 import { agentRun, traceOutcome } from '../db/schema'
+import { sendAnnotation } from '../trace/annotation'
 import { traceDestination } from '../trace/contract'
 import { exportTrace, tagTrace, TraceRejectedError } from '../trace/export'
 import { isScored, OUTCOME_LABELS, outcomeToOtlp } from '../trace/outcome'
@@ -13,7 +14,7 @@ import { loadPass, traceKey } from '../trace/record'
 import { releaseSent } from '../trace/sent-store'
 import { passToOtlp, traceIdOf } from '../trace/spans'
 import { outcomeTagsOf } from '../trace/tags-store'
-import { truthKey, truthPayloadOf } from '../trace/truth-store'
+import { annotationPayloadOf, truthKey, truthPayloadOf } from '../trace/truth-store'
 import {
   calibrationPayloadOf,
   calibrationSpanKeyOf,
@@ -52,6 +53,8 @@ export default defineJob('export-trace', {
     truth: z
       .object({ scorer: z.enum(SCORER_KEYS), label: z.string().min(1), at: z.iso.datetime() })
       .optional(),
+    // A person's label of the pass for a scorer, sent as a human annotation on its root span, or taken off (#1890).
+    annotation: z.object({ scorer: z.enum(SCORER_KEYS) }).optional(),
     // Tags learned after the pass (`trace/tags.ts`, #1891): `reverted` for a pass under a reverted configuration.
     tags: z.array(z.string().min(1).max(200)).min(1).max(20).optional(),
   }),
@@ -59,6 +62,22 @@ export default defineJob('export-trace', {
   // follows a post that did arrive sends the same span ids again, never a new span.
   maxAttempts: 5,
   async handler({ input }) {
+    if (input.annotation) {
+      const annotation = await annotationPayloadOf(getDb(), input.runId, input.annotation.scorer)
+      // A pass deleted since: nothing to send.
+      if (!annotation) return
+      const sent = await sendAnnotation(annotation)
+      console.log(
+        JSON.stringify({
+          event: 'trace_annotation_exported',
+          runId: input.runId,
+          scorer: input.annotation.scorer,
+          removed: annotation.remove,
+          sent,
+        }),
+      )
+      return
+    }
     if (input.tags) {
       const sent = await tagTrace(traceIdOf(input.runId), input.tags)
       console.log(
