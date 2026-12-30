@@ -21,7 +21,7 @@ const TOKEN_VARIABLE = 'FACTORY_TRACE_TOKEN'
 export const CONSOLE_PREFIX = '/v1/lens'
 
 export type TraceRoute = {
-  method: 'GET' | 'POST'
+  method: 'GET' | 'POST' | 'DELETE'
   /** Under the base, with `{name}` for a parameter. */
   path: string
   /** What the factory reads of the answer: the fields of the object at `at` under an OpenAPI component. */
@@ -95,6 +95,12 @@ export const TRACE_ROUTES = {
     method: 'POST',
     path: '/datasets/{datasetId}/items',
     reads: { component: 'DatasetDetail', at: ['items'], fields: ['traceId', 'split', 'metadata'] },
+  },
+  /** Deletes the item of a case the suite no longer has (#1896); needs `observability:delete` on the key. */
+  datasetItemDelete: {
+    method: 'DELETE',
+    path: '/datasets/{datasetId}/items/{traceId}',
+    reads: { component: 'DatasetDetail', at: [], fields: ['id', 'version', 'items'] },
   },
   /** Called with `?datasetId=`, which loop-trace's handler reads and its document does not list. */
   experimentRuns: {

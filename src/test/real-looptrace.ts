@@ -198,7 +198,7 @@ export async function startLoopTrace(options: { allowedHosts: string[] }): Promi
           headers: { 'content-type': 'application/json', authorization: `Bearer ${bootstrap}` },
           body: JSON.stringify({
             name: `loopfactory-drill-${workspace}`,
-            scopes: ['observability:read', 'observability:write'],
+            scopes: ['observability:read', 'observability:write', 'observability:delete'],
             workspace_id: workspace,
           }),
         })
