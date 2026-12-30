@@ -1,7 +1,14 @@
-import { and, desc, eq, inArray, max, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNotNull, max, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
-import { agentRun, repository, stageEvent, task } from '../db/schema'
+import {
+  agentRun,
+  configurationWatch,
+  configurationWatchMonitor,
+  repository,
+  stageEvent,
+  task,
+} from '../db/schema'
 import {
   ACTIONS_PERMISSION,
   APP_PERMISSIONS,
@@ -12,6 +19,7 @@ import {
   type GithubApp,
 } from '../github/app'
 import type { GithubApi } from '../github/pulls'
+import type { LoopTraceMonitors } from '../trace/monitors'
 import { FACTORY_LABEL } from '../ingest/decide'
 
 import { NEEDS_APPROVAL } from './run-types'
@@ -38,6 +46,7 @@ import {
   type Read,
   type RecentChecks,
   type SandboxFacts,
+  type WatchMonitorFacts,
 } from './doctor'
 import { DEFAULT_CHECKS } from './evidence'
 import {
@@ -91,6 +100,8 @@ export type DoctorSources = {
     | 'readFile'
     | 'versionTags'
   >
+  /** LoopTrace's monitors, when tracing is configured: the deliveries of the open watches' monitors (#1887). */
+  monitors?: Pick<LoopTraceMonitors, 'deliveries'>
 }
 
 /** How many commits of the integration branch, and how many pull requests into it, are looked at. */
@@ -310,8 +321,56 @@ type RepositoryFacts = Omit<
   | 'openRouter'
   | 'loopTrace'
   | 'securityPass'
+  | 'watchMonitors'
   | keyof Awaited<ReturnType<typeof readCodebase>>
 >
+
+/**
+ * The monitor of each open configuration watch of the repository and its deliveries, newest first. With open
+ * monitors and no LoopTrace to ask, nothing was read.
+ */
+export function readWatchMonitors(
+  db: Database,
+  name: string,
+  monitors: DoctorSources['monitors'],
+): Promise<Read<WatchMonitorFacts>> {
+  return attempt(triedOf('monitor_deliveries', { repo: name }), async () => {
+    const open = await db
+      .select({
+        watchId: configurationWatchMonitor.watchId,
+        monitorId: configurationWatchMonitor.monitorId,
+      })
+      .from(configurationWatchMonitor)
+      .innerJoin(configurationWatch, eq(configurationWatch.id, configurationWatchMonitor.watchId))
+      .where(
+        and(
+          eq(configurationWatch.status, 'watching'),
+          isNotNull(configurationWatchMonitor.monitorId),
+          sql`lower(${configurationWatch.repository}) = lower(${name})`,
+        ),
+      )
+      .orderBy(configurationWatchMonitor.watchId)
+    if (open.length === 0) return { monitors: [] }
+    if (!monitors) throw new Error('LoopTrace is not configured: FACTORY_TRACE_BASE_URL is not set')
+    return {
+      monitors: await Promise.all(
+        open.map(async (w) => ({
+          watchId: w.watchId,
+          monitorId: w.monitorId!,
+          deliveries: (await monitors.deliveries(w.monitorId!))
+            .map(({ status, attempts, lastResponseStatus, lastError, createdAt }) => ({
+              status,
+              attempts,
+              createdAt,
+              ...(lastResponseStatus === undefined ? {} : { lastResponseStatus }),
+              ...(lastError === undefined ? {} : { lastError }),
+            }))
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+        })),
+      ),
+    }
+  })
+}
 
 export function readSecurityPass(db: Database, name: string) {
   return attempt(triedOf('security_pass', { repo: name }), async () => {
@@ -482,22 +541,32 @@ export async function collectFacts(sources: DoctorSources, name: string): Promis
   const { db, github, api } = sources
   const config = await loadRepoConfig(db, name)
   const integration = integrationBranch(config)
-  const [access, events, sandbox, providerProofs, securityPass, openRouter, loopTrace, token] =
-    await Promise.all([
-      attempt(triedOf('installation', { repo: name }), () => readAccess(github, name)),
-      attempt(triedOf('events'), () => github.subscriptions()),
-      attempt(triedOf('runs', { repo: name }), () =>
-        readSandbox(db, name, sources.sandboxes, config.sandboxImage),
-      ),
-      attempt(triedOf('proofs', { repo: name }), () => readProviderProofs(db, name)),
-      readSecurityPass(db, name),
-      (sources.openRouter ?? openRouterFacts)(),
-      (sources.loopTrace ?? loopTraceFacts)(),
-      attempt(
-        triedOf('token', { repo: name }),
-        async () => (await github.installationToken(name)).token,
-      ),
-    ])
+  const [
+    access,
+    events,
+    sandbox,
+    providerProofs,
+    securityPass,
+    openRouter,
+    loopTrace,
+    token,
+    watchMonitors,
+  ] = await Promise.all([
+    attempt(triedOf('installation', { repo: name }), () => readAccess(github, name)),
+    attempt(triedOf('events'), () => github.subscriptions()),
+    attempt(triedOf('runs', { repo: name }), () =>
+      readSandbox(db, name, sources.sandboxes, config.sandboxImage),
+    ),
+    attempt(triedOf('proofs', { repo: name }), () => readProviderProofs(db, name)),
+    readSecurityPass(db, name),
+    (sources.openRouter ?? openRouterFacts)(),
+    (sources.loopTrace ?? loopTraceFacts)(),
+    attempt(
+      triedOf('token', { repo: name }),
+      async () => (await github.installationToken(name)).token,
+    ),
+    readWatchMonitors(db, name, sources.monitors),
+  ])
   const local = {
     repo: name,
     integration,
@@ -507,6 +576,7 @@ export async function collectFacts(sources: DoctorSources, name: string): Promis
     providerProofs,
     securityPass,
     openRouter,
+    watchMonitors,
     loopTrace,
     provider: sources.provider,
   }
