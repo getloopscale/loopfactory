@@ -778,13 +778,6 @@
       "when": 1798800000000,
       "tag": "0113_calibration_pass_probability",
       "breakpoints": true
-    },
-    {
-      "idx": 111,
-      "version": "7",
-      "when": 1798900000000,
-      "tag": "0114_agent_run_own_cost",
-      "breakpoints": true
     }
   ]
 }

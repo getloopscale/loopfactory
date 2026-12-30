@@ -89,11 +89,6 @@ reads that file, not a convention.
 - **One Postgres pool, owned by LoopZero.** Get it from `getPool()`, which goes through
   `getStorageManager().usePostgres`. Never `new pg.Pool` in application code: the manager drains
   it on shutdown and keeps the process alive when Postgres drops an idle connection.
-- **A migration comes from `pnpm db:generate`.** Its SQL, snapshot and entry in
-  `drizzle/meta/_journal.json` are what `drizzle-kit generate` writes; never write a journal `when` by
-  hand. Drizzle applies only an entry later than the newest one the database recorded, so a round
-  future number skips every migration generated before it (#1841). `journalProblems` in
-  `src/server/db/migration-check.ts` fails the tests on such an entry.
 - **Jobs are LoopZero jobs.** Queue work with `ctx.queue` (`enqueueInTransaction` when it must commit
   with a row), never a queue of our own. List each job in `types/jobs.d.ts`.
 - **Sandboxes are LoopZero `SandboxBackend`s.** An agent runs only in a sandbox built from an

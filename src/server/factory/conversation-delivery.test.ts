@@ -18,8 +18,6 @@ const mocks = vi.hoisted(() => ({
   paused: [] as string[],
   feeds: 0,
   disableBuilder: false,
-  /** What the session's recorded passes cost before this one (`sessionCostBefore`). */
-  sessionTotal: null as string | null,
 }))
 
 vi.mock('./agent-session', () => ({
@@ -88,9 +86,6 @@ function fakeDb(results: unknown[] = []) {
                 ]
               : [],
         }
-      // The session's earlier total is read apart from the delivery script too.
-      if (args[0] && typeof args[0] === 'object' && 'total' in args[0])
-        return { from: () => ({ where: async () => [{ total: mocks.sessionTotal }] }) }
       if (args[0]?.conversation === true) mocks.passes.push(args[0])
       return proxy
     },
@@ -117,22 +112,6 @@ describe('the cost of a conversation pass', () => {
     expect(
       conversationRun(3, harness, { ok: true, summary: '' } as HarnessResult, 1, true).costUsd,
     ).toBeNull()
-  })
-
-  beforeEach(() => {
-    mocks.sessionTotal = null
-    mocks.passes.length = 0
-  })
-
-  it('books only what a pass that resumed the session cost, never below zero (#1783)', async () => {
-    mocks.sessionTotal = '0.3'
-    const resumed = fakeDb()
-    expect(await bookCost(resumed.db, 1, harness, ok(), 5, true)).toBeCloseTo(0.2)
-    expect((mocks.passes[0] as { costUsd: number }).costUsd).toBeCloseTo(0.2)
-    mocks.sessionTotal = '0.7'
-    expect(await bookCost(fakeDb().db, 1, harness, ok(), 5, true)).toBe(0)
-    mocks.sessionTotal = null
-    expect(await bookCost(fakeDb().db, 1, harness, ok(), 5, true)).toBe(0.5)
   })
 
   it('adds the cost to the task only when there is one, and always records the run', async () => {

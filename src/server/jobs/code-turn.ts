@@ -32,7 +32,6 @@ import {
   deferJobWhilePaused,
   pauseOnRefusal,
 } from '../factory/provider-pause-store'
-import { withOwnCost } from '../factory/session-cost'
 import { effectiveEnv } from '../factory/settings'
 import { recordPass } from '../trace/record'
 
@@ -79,8 +78,7 @@ export default defineJob('code-turn', {
         if (!build) throw new Error(`unknown agent "${session.harness}"`)
         return build(session.model ? { model: session.model } : undefined)
       },
-      // The turn resumes the agent session, whose running total Claude Code reports: the row keeps what the turn cost.
-      record: async (values) => recordPass(getDb(), await withOwnCost(getDb(), values)),
+      record: (values) => recordPass(getDb(), values),
       onRefusal: (error) => pauseOnRefusal(getDb(), error),
       codeCap: codeMaxSandboxes(env),
       underCapLock: (work) => underCapLock(getDb(), work),

@@ -30,7 +30,6 @@ import { mergerPrompt } from '../agents/prompts/merger'
 import { parseGaps, parseLearned, SANDBOX_KNOWLEDGE_DIR, withoutLearned } from '../knowledge/format'
 
 import { cloneRepository } from './clone'
-import { passCostOf } from './session-cost'
 import {
   CONFLICT_NOTE_OPENING,
   conflictingFiles,
@@ -1149,8 +1148,6 @@ export class Run {
     }
     await endLive(taskId)
     await this.transcript.flush()
-    // A resumed Claude Code session reports its running total; the pass is booked at what it cost (#1783).
-    result = await passCostOf(db, who.name, result, taskId)
     this.cost += result.costUsd ?? 0
     await db.update(task).set({ costUsd: this.cost }).where(eq(task.id, taskId))
     await recordPass(db, {

@@ -23,39 +23,6 @@ export function pendingMigrations(journal: Journal, applied: number): string[] {
   return journal.entries.filter((e) => e.when > applied).map((e) => e.tag)
 }
 
-/**
- * Journal entries dated in the future when they were written, by hand with a round number instead of by
- * `drizzle-kit generate` (#1841). Production already applied them with these values, so they stay; they are the only
- * entries allowed a `when` after the present, and every later entry must still sort after them.
- */
-export const FUTURE_DATED_APPLIED: readonly string[] = [
-  '0112_calibration_drawn',
-  '0113_calibration_pass_probability',
-]
-
-/**
- * What is wrong with a journal at `now` (epoch ms), one line per entry, empty when nothing is. Since drizzle applies
- * only an entry later than the newest one applied, an entry not later than the one before it is skipped on a
- * database that holds that one, and an entry dated in the future hides every migration generated before that date
- * (#1841).
- */
-export function journalProblems(journal: Journal, now: number): string[] {
-  const problems: string[] = []
-  let previous: { tag: string; when: number } | undefined
-  for (const entry of journal.entries) {
-    if (previous && !(entry.when > previous.when))
-      problems.push(
-        `${entry.tag}: when ${entry.when} is not later than ${previous.tag} (${previous.when}); drizzle would skip it`,
-      )
-    if (entry.when > now && !FUTURE_DATED_APPLIED.includes(entry.tag))
-      problems.push(
-        `${entry.tag}: when ${entry.when} is after now (${now}); a journal entry comes from drizzle-kit generate`,
-      )
-    previous = entry
-  }
-  return problems
-}
-
 const APPLIED = 'select coalesce(max(created_at), 0) as applied from drizzle.__drizzle_migrations'
 
 type Queryable = { query: (sql: string) => Promise<{ rows: { applied?: unknown }[] }> }
