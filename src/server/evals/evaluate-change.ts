@@ -22,6 +22,7 @@ import { recordPass, receiptsFolder, type TrialReceipt } from './check-receipt'
 import { compareWithBaseline, THRESHOLDS, type Baseline, type CaseResult } from './compare'
 import { judgeCase, type Judgement } from './judge-case'
 import { recordMerge, type MergeDetail } from '../factory/merge-task'
+import { forgetWorker, recordWorker, takeDrain } from '../self-deploy/drain-record'
 
 type Input = { taskId: number; eventId: number; sha: string }
 type Draft = {
@@ -53,10 +54,11 @@ async function recordEvaluation(
   taskId: number,
   draft: Draft,
   comment: string,
+  extra: { deployRetry?: number } = {},
 ) {
   const [event] = await tx
     .insert(stageEvent)
-    .values({ taskId, stage: 'pr', detail: { pendingEvaluation: true, draft, comment } })
+    .values({ taskId, stage: 'pr', detail: { pendingEvaluation: true, draft, comment, ...extra } })
     .returning({ id: stageEvent.id })
   await tx
     .update(task)
@@ -85,6 +87,8 @@ async function pending(db: Database, input: Input) {
   const detail = event.detail as {
     pendingEvaluation?: boolean
     claimed?: boolean
+    /** The deploy attempt whose drain queued this evaluation again (#1870): a second one is handed over. */
+    deployRetry?: number
     draft: Draft
     comment: string
   } | null
@@ -277,7 +281,10 @@ export async function evaluateChange(
   redelivery: boolean,
   github: Github,
   run: RunTrial = trial,
+  /** The job this delivery is of (`deliveredJob`), which the self-deploy drain names (#1870). */
+  jobId: string | null = null,
 ) {
+  if (redelivery && jobId && (await requeueAfterDeploy(input, jobId))) return
   const held = await db.transaction(async (tx) => {
     const current = await pending(tx, input)
     if (!current || (current.claimed && !redelivery)) return
@@ -287,9 +294,52 @@ export async function evaluateChange(
       .update(stageEvent)
       .set({ detail: { ...detail, claimed: true } })
       .where(eq(stageEvent.id, input.eventId))
+    if (!redelivery) await recordWorker(tx, jobId)
     return { row, ...detail }
   })
   if (!held) return
+  try {
+    return await settle(db, input, signal, redelivery, github, run, held)
+  } finally {
+    if (!redelivery) await forgetWorker(db, jobId)
+  }
+}
+
+/**
+ * An evaluation whose worker the factory's own deploy stopped (its drain names this job) is queued again once for
+ * the same head, as a drained run is retried (#1870). An evaluation the deploy already queued again, or one
+ * interrupted with no drain record, is handed over, so a job that kills its worker cannot loop.
+ */
+async function requeueAfterDeploy(input: Input, jobId: string): Promise<boolean> {
+  const client = await getPool().connect()
+  try {
+    return await drizzle(client, { schema }).transaction(async (tx) => {
+      const current = await pending(tx as never, input)
+      if (!current) return false
+      const attempt = await takeDrain(tx as never, input.taskId, 'evaluate-change', jobId)
+      if (!attempt || current.deployRetry) return false
+      await recordEvaluation(tx as never, client, input.taskId, current.draft, current.comment, {
+        deployRetry: attempt,
+      })
+      console.log(
+        JSON.stringify({ event: 'evaluation_requeued', taskId: input.taskId, deployAttemptId: attempt }),
+      )
+      return true
+    })
+  } finally {
+    client.release()
+  }
+}
+
+async function settle(
+  db: Database,
+  input: Input,
+  signal: AbortSignal,
+  redelivery: boolean,
+  github: Github,
+  run: RunTrial,
+  held: NonNullable<Awaited<ReturnType<typeof pending>>>,
+) {
   const stillPending = async () => !!(await db.transaction((tx) => pending(tx, input)))
   const { repository } = held.row
   const changed = { error: 'The pull request changed. This approval no longer applies.' }
