@@ -738,8 +738,9 @@ reads that file, not a convention.
   branch (a release tag is a merge commit only it holds) must hold, judges
   the bundles and records the comparison in the handover; an unavailable evaluation names its cause there and in the
   log. Trial receipts never count as deploy passes. An evaluation whose worker the self-deploy drained (its
-  `evaluate-change` recorded the worker, so `recordDrainSql` names the job) is queued again once for the same head
-  (`deployRetry` on the new pending event); one interrupted with no drain record, or by a second deploy, is handed over.
+  `evaluate-change` recorded the worker, so `recordDrainSql` names the job) is queued again for the same head on
+  every deploy that drained it (`deployRetry` on the new pending event); only one interrupted with no drain record is
+  handed over.
   With `FACTORY_EVALUATION_MODE=auto`, the draft also keeps the `merge` detail the work would have been approved with
   (none when the issue asks for approval). An evaluation that passes (`evaluationPassed`) enters `merge` through
   `recordMerge`, pinned to the evaluated head, once the issue still has no `needs-approval` label, and its comparison
