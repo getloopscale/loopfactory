@@ -911,6 +911,9 @@ describe('the calibration of the judges (#1235)', () => {
       exactRate: 0.75,
       passFailRate: 11 / 12,
       falsePassRate: 0.2,
+      prevalence: 5 / 12,
+      drawnFailing: 4,
+      drawnPassing: 6,
     },
     looptrace: null,
     looptraceNative: null,
@@ -984,6 +987,10 @@ describe('the calibration of the judges (#1235)', () => {
     expect(first.getByText(k.rate(9, 12, '75%'))).toBeDefined()
     expect(first.getByText(k.rate(11, 12, '92%'))).toBeDefined()
     expect(first.getByText(k.rate(1, 5, '20%'))).toBeDefined()
+    // The set's share of failures and what the run drew, beside its agreement (#1826).
+    expect(first.getByText(k.rate(5, 12, '42%'))).toBeDefined()
+    expect(first.getByText(k.drawn(4, 6))).toBeDefined()
+    expect(screen.getByText(k.prevalenceAbout)).toBeDefined()
     const second = within(verbosity!)
     expect(second.getAllByText(k.statuses.never!).length).toBeGreaterThan(0)
     const run = second.getByRole('button', {

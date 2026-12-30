@@ -1874,6 +1874,9 @@ export const scorerCalibration = pgTable(
     requestedBy: text('requested_by').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     doneAt: timestamp('done_at', { withTimezone: true }),
+    /** The failing and passing outcome labels the run drew (#1826); null for a run queued before it counted them. */
+    drawnFailing: integer('drawn_failing'),
+    drawnPassing: integer('drawn_passing'),
   },
   (t) => [index('scorer_calibration_scorer').on(t.scorer, t.id)],
 )

@@ -2728,6 +2728,11 @@ export const en = {
       exact: 'Same label',
       passFail: 'Same pass or fail',
       falsePass: 'False passes',
+      prevalence: 'Failures in the set',
+      prevalenceAbout:
+        'A run takes every pass you labelled, then the outcome labels drawn failures apart from passes, up to half of the set each, so a judge whose failures are rare is still measured on enough of them. The set is not the mix of production: read its agreement beside its share of failures. The calibration in LoopTrace below pairs every verdict with its outcome and measures the mix of production.',
+      drawn: (failing: number, passing: number) =>
+        `outcome labels drawn: ${failing} failing, ${passing} passing`,
       lastRun: 'Last run',
       judgedHead: 'Judged',
       judgedBy: { factory: 'In the factory', looptrace: 'By LoopTrace' },

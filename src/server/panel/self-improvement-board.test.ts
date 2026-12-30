@@ -209,6 +209,8 @@ describe('calibrationsOf (#1235)', () => {
     fingerprint: 'abc',
     createdAt: NOW,
     doneAt: NOW,
+    drawnFailing: 2,
+    drawnPassing: 1,
     agreement: agreementOf(efficiency, [
       { humanLabel: 'severely_wasteful', outcome: 'judged', judgeLabel: 'efficient' },
       { humanLabel: 'severely_wasteful', outcome: 'judged', judgeLabel: 'severely_wasteful' },
@@ -239,6 +241,10 @@ describe('calibrationsOf (#1235)', () => {
       humanFailed: 2,
       falsePasses: 1,
       falsePassRate: 0.5,
+      // The set's prevalence and what the run drew go beside its agreement (#1826).
+      prevalence: 2 / 3,
+      drawnFailing: 2,
+      drawnPassing: 1,
     })
     expect(rows[1]!.last).toBeNull()
   })
