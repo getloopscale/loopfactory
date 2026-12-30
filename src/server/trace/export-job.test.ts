@@ -4,14 +4,14 @@ const releaseSent = vi.fn(async (..._args: unknown[]) => {})
 const db = { tag: 'db' }
 
 vi.mock('../db', () => ({ getDb: () => db }))
-vi.mock('../trace/sent-store', () => ({ releaseSent }))
-vi.mock('../trace/record', async (actual) => ({
-  ...(await actual<typeof import('../trace/record')>()),
+vi.mock('./sent-store', () => ({ releaseSent }))
+vi.mock('./record', async (actual) => ({
+  ...(await actual<typeof import('./record')>()),
   loadPass: async () => ({ run: {}, task: {}, events: [] }),
 }))
-vi.mock('../trace/spans', () => ({ passToOtlp: () => ({ resourceSpans: [] }) }))
+vi.mock('./spans', () => ({ passToOtlp: () => ({ resourceSpans: [] }) }))
 
-const { default: job } = await import('./export-trace')
+const { default: job } = await import('../jobs/export-trace')
 
 const BASE = 'https://app.staging.getloopscale.com/v1/lens'
 
