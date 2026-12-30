@@ -186,7 +186,7 @@ describe('the order of the menu', () => {
           href ?? '',
         ),
       )
-    expect(places).toEqual(['/inbox', '/onboarding', '/cockpit', '/engineering', '/requests'])
+    expect(places).toEqual(['/inbox', '/onboarding', '/cockpit', '/requests', '/engineering'])
   })
 })
 
