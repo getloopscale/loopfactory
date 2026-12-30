@@ -4,7 +4,10 @@ import { STUB_BASE, stubLoopTrace } from '../../test/looptrace-stub'
 
 import { looptraceMonitors, LoopTraceRefused, type MonitorRequest } from './monitors'
 
-const KEY = { authorization: 'Bearer loopscale_live_test' }
+const KEY = {
+  FACTORY_TRACE_TOKEN: 'loopscale_live_test',
+  FACTORY_TRACE_DELETE_TOKEN: 'loopscale_live_delete',
+}
 
 const request = (evaluatorId: string): MonitorRequest => ({
   evaluatorId,
@@ -23,7 +26,7 @@ describe('looptraceMonitors', () => {
 
     expect(await looptraceMonitors(STUB_BASE, KEY, stub.fetch).outcomeEvaluator()).toBe('ev_9')
     expect(stub.calls.map((c) => `${c.method} ${c.path}`)).toEqual(['POST /evaluators'])
-    expect(stub.calls[0].authorization).toBe(KEY.authorization)
+    expect(stub.calls[0].authorization).toBe('Bearer loopscale_live_test')
     expect(stub.calls[0].body).toMatchObject({
       name: 'outcome',
       kind: 'rule',
@@ -45,6 +48,8 @@ describe('looptraceMonitors', () => {
 
     expect(id).toBe('mon_1')
     expect(stub.monitors[0].request).toEqual(request('ev_9'))
+    // A POST goes with the main key, never the delete key (#1925).
+    expect(stub.calls.map((c) => c.authorization)).toEqual(['Bearer loopscale_live_test'])
   })
 
   it('throws, without the secret, when LoopTrace refuses', async () => {

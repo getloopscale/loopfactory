@@ -291,12 +291,14 @@ beforeEach(async () => {
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
   process.env.FACTORY_TRACE_BASE_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/lens`
   process.env.FACTORY_TRACE_TOKEN = 'loopscale_live_test'
+  process.env.FACTORY_TRACE_DELETE_TOKEN = 'loopscale_live_delete'
   process.env.FACTORY_LOOPTRACE_JUDGE_KEY_ENV = 'LOOPTRACE_JUDGE_KEY_DECISIONS'
 })
 
 afterEach(async () => {
   delete process.env.FACTORY_TRACE_BASE_URL
   delete process.env.FACTORY_TRACE_TOKEN
+  delete process.env.FACTORY_TRACE_DELETE_TOKEN
   delete process.env.FACTORY_LOOPTRACE_JUDGE_KEY_ENV
   await new Promise((ok) => server.close(ok))
 })

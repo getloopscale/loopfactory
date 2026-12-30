@@ -30,6 +30,7 @@ import {
   BASE_VARIABLE,
   traceBase,
   traceHeaders,
+  TraceDeleteKeyMissing,
   traceUrl,
   TRACE_ROUTES,
   type TraceEnv,
@@ -162,12 +163,20 @@ async function call<T>(
   const query = request.query ? `?${new URLSearchParams(request.query)}` : ''
   const url = `${traceUrl(client.base, route, request.params)}${query}`
   const named = `${route.method} ${url.slice(client.base.length).split('?')[0]}`
+  let key: Record<string, string>
+  try {
+    key = traceHeaders(client.env, route)
+  } catch (error) {
+    // A delete with no delete key is not sent; it fails as any refused call does, and its caller's handling applies.
+    if (error instanceof TraceDeleteKeyMissing) throw new LooptraceFailure(error.message)
+    throw error
+  }
   let response: Response
   try {
     response = await client.send(url, {
       method: route.method,
       headers: {
-        ...traceHeaders(client.env),
+        ...key,
         ...(request.body === undefined ? {} : { 'content-type': 'application/json' }),
       },
       ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
@@ -221,7 +230,8 @@ function staleItems(
 /**
  * The dataset with an item for every case, added only where none is there yet, so a check of the same cases
  * adds nothing and keeps the version. Given the whole suite, the items of cases it no longer has are deleted first
- * (`staleItems`); a delete LoopTrace refuses (a key without `observability:delete`) is logged and the item kept.
+ * (`staleItems`); a delete LoopTrace refuses, or one not sent for want of `FACTORY_TRACE_DELETE_TOKEN`, is logged
+ * and the item kept.
  * Answers the dataset, its version and the item of each case by split.
  */
 async function syncDataset(

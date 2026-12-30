@@ -60,7 +60,7 @@ export async function exportTrace(
   if (!base) return false
   const response = await send(traceUrl(base, TRACE_ROUTES.ingest), {
     method: TRACE_ROUTES.ingest.method,
-    headers: { 'content-type': 'application/json', ...traceHeaders(env) },
+    headers: { 'content-type': 'application/json', ...traceHeaders(env, TRACE_ROUTES.ingest) },
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(30_000),
   })
@@ -84,7 +84,7 @@ export async function tagTrace(
   if (!base || tags.length === 0) return false
   const response = await send(traceUrl(base, TRACE_ROUTES.tags, { traceId }), {
     method: TRACE_ROUTES.tags.method,
-    headers: { 'content-type': 'application/json', ...traceHeaders(env) },
+    headers: { 'content-type': 'application/json', ...traceHeaders(env, TRACE_ROUTES.tags) },
     body: JSON.stringify({ tags }),
     signal: AbortSignal.timeout(30_000),
   })

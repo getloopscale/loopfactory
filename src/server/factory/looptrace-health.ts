@@ -45,7 +45,7 @@ export async function readLoopTrace(env: TraceEnv, request: typeof fetch): Promi
   const what = triedOf('looptrace', { urls: `${versionUrl}, ${readyUrl}` })
   const signal = AbortSignal.timeout(4000)
   const get = (url: string) =>
-    request(url, { headers: traceHeaders(env), signal, redirect: 'error' })
+    request(url, { headers: traceHeaders(env, TRACE_ROUTES.version), signal, redirect: 'error' })
   try {
     const [versionResponse, readyResponse] = await Promise.all([get(versionUrl), get(readyUrl)])
     if (!versionResponse.ok) {

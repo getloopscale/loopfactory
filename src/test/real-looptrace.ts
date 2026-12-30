@@ -54,6 +54,11 @@ export async function readBody(request: IncomingMessage): Promise<Buffer> {
   return Buffer.concat(chunks)
 }
 
+/** The scopes of the factory's main console key: never `observability:delete` (#1925). */
+export const MAIN_SCOPES = ['observability:read', 'observability:write'] as const
+/** The scopes of the factory's delete key, `FACTORY_TRACE_DELETE_TOKEN`. */
+export const DELETE_SCOPES = ['observability:delete'] as const
+
 export type RealLoopTrace = {
   /** LoopTrace's own origin, where it mounts `/v1/*`. */
   origin: string
@@ -61,8 +66,11 @@ export type RealLoopTrace = {
   base: string
   /** LoopTrace's database, for waiting on what its daemon does (never for an assertion of the factory's). */
   db: pg.Pool
-  /** A workspace key with the scopes the factory's console key has. */
-  mintKey(workspace: string): Promise<string>
+  /**
+   * A workspace key with the given scopes: by default those of the factory's main console key, read and write. The
+   * delete key is minted with `DELETE_SCOPES` (#1925).
+   */
+  mintKey(workspace: string, scopes?: readonly string[]): Promise<string>
   logs(): Promise<string>
   stop(): Promise<void>
 }
@@ -192,13 +200,13 @@ export async function startLoopTrace(options: { allowedHosts: string[] }): Promi
       origin,
       base: `${front.origin}${CONSOLE_PREFIX}`,
       db,
-      async mintKey(workspace) {
+      async mintKey(workspace, scopes = MAIN_SCOPES) {
         const response = await fetch(`${origin}/v1/admin/keys`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${bootstrap}` },
           body: JSON.stringify({
-            name: `loopfactory-drill-${workspace}`,
-            scopes: ['observability:read', 'observability:write', 'observability:delete'],
+            name: `loopfactory-drill-${workspace}-${scopes.join('+')}`,
+            scopes,
             workspace_id: workspace,
           }),
         })

@@ -15,7 +15,7 @@ import {
   ensureWatchMonitors,
   watchMonitorSettings,
 } from '../factory/watch-monitor'
-import { traceBase, traceHeaders } from '../trace/contract'
+import { traceBase } from '../trace/contract'
 import { looptraceMonitors } from '../trace/monitors'
 
 /**
@@ -87,7 +87,7 @@ export default defineCron('measure', {
       if (!settings || !base) return
       const monitors = await ensureWatchMonitors({
         db: getDb(),
-        looptrace: looptraceMonitors(base, traceHeaders()),
+        looptrace: looptraceMonitors(base, process.env),
         settings,
       })
       const monitorLine = ensureMonitorsLog(monitors)

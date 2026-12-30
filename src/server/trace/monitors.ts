@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { traceUrl, TRACE_ROUTES } from './contract'
+import { traceHeaders, traceUrl, TRACE_ROUTES, type TraceEnv } from './contract'
 import { evaluatorBody } from './evaluators'
 import { OUTCOME_EVALUATION } from './outcome'
 
@@ -36,10 +36,13 @@ export type LoopTraceMonitors = {
 const evaluatorSchema = z.object({ id: z.string(), name: z.string() })
 const monitorSchema = z.object({ id: z.string() })
 
-/** The client over the console base and its key. Each answer is read with Zod; anything else throws. */
+/**
+ * The client over the console base, with the key of each route (`traceHeaders`). Each answer is read with Zod;
+ * anything else throws.
+ */
 export function looptraceMonitors(
   base: string,
-  headers: Record<string, string>,
+  env: TraceEnv,
   send: typeof fetch = fetch,
 ): LoopTraceMonitors {
   async function call<T>(
@@ -52,7 +55,7 @@ export function looptraceMonitors(
       response = await send(traceUrl(base, route), {
         method: route.method,
         headers: {
-          ...headers,
+          ...traceHeaders(env, route),
           ...(body === undefined ? {} : { 'content-type': 'application/json' }),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
