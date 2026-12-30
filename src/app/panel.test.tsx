@@ -1548,6 +1548,40 @@ describe('health and the setup', () => {
   })
 })
 
+describe('a finding on Saúde (#1818)', () => {
+  it('shows its whole title and the snapshot it names, wrapped instead of cut', async () => {
+    window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
+    serve({
+      'GET /api/panel/health': report({
+        findings: [
+          found({
+            kind: 'orphaned',
+            subject: 'snapshot',
+            taskId: null,
+            taskTitle: null,
+            ref: 'snap-0123456789abcdef',
+          }),
+        ],
+      }),
+      'GET /api/panel/setup': setupReady,
+    })
+    render(
+      <CopyProvider>
+        <MemoryRouter>
+          <HealthPage />
+        </MemoryRouter>
+      </CopyProvider>,
+    )
+
+    const title = await screen.findByText(ptBR.health.kind.snapshot)
+    expect(title.className).not.toContain('truncate')
+    const id = screen.getByText(ptBR.health.snapshot('snap-0123456789abcdef'))
+    expect(id.closest('.truncate')).toBeNull()
+    expect(screen.getByRole('button', { name: ptBR.health.actions.snapshot.label })).toBeDefined()
+    window.localStorage.removeItem(LANGUAGE_KEY)
+  })
+})
+
 describe('setup and the sample run (#1107)', () => {
   const renderSetup = () =>
     render(
