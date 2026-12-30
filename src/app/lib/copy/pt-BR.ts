@@ -3283,6 +3283,16 @@ export const ptBR: Copy = {
     waitingOf: (n: number, due: number) => `${n} de ${due} falhas para uma proposta`,
     distribution: (parts: string) => `Rótulos: ${parts}`,
     trend: (days: number) => `Taxa de aprovação por dia, últimos ${days} dias`,
+    looptraceScores: {
+      title: 'No LoopTrace, últimos 7 dias',
+      about: (evaluator: string) => `As notas que o LoopTrace guarda do juiz atual (${evaluator})`,
+      point: (day: string, score: string, n: number) =>
+        `${day}: ${score} em ${n === 1 ? '1 veredito' : `${n} vereditos`}`,
+      none: 'O LoopTrace ainda não guarda veredito deste juiz',
+      unknown: (reason: string) =>
+        `O LoopTrace não foi alcançado, então suas notas são desconhecidas: ${reason}`,
+      off: 'Não enviado ao LoopTrace: nenhuma base de traces configurada',
+    },
     tabs: {
       label: 'O que mostrar',
       verdicts: 'Vereditos',

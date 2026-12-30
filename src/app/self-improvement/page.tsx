@@ -184,6 +184,7 @@ export default function SelfImprovementPage() {
             about={c.about[rule.scorer] ?? ''}
             off={!rule.enabled}
             rates={data.rates.filter((rate) => rate.scorer === rule.scorer)}
+            looptrace={data.looptraceScores.find((view) => view.scorer === rule.scorer)}
             current={picked === rule.scorer}
             onPick={() => setPicked(rule.scorer)}
             due={data.limits.due}

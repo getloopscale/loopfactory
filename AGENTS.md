@@ -555,7 +555,9 @@ reads that file, not a convention.
   alone. A scorer LoopTrace does not judge keeps both. The Self-improvement page shows where each scorer is judged
   (`judgedBy`, `loopTraceDays`). After its asks, each pass lists LoopTrace's evaluators (`TRACE_ROUTES.evaluators`)
   and stops every native evaluator of a past judge from running on its own with a `PUT` of `autoEnabled: false`
-  (`pastNativeEvaluators`, #1885): it stays, with its verdicts, and is never deleted.
+  (`pastNativeEvaluators`, #1885): it stays, with its verdicts, and is never deleted. Beside each scorer's own
+  rates the page shows the 7-day score series LoopTrace holds for its current judge's evaluator (`loopTraceScoresOf`, one read of `GET /metrics/scores`, #1893): `unknown` with why when
+  LoopTrace was not reached, `off` with no trace base, and the page renders either way.
 - **A release opens a release check round, and a round merges nothing.** The `release-check` cron (`FACTORY_RELEASE_CHECK_MODE`: `off`,
   `trial` by default, `auto`) opens one round for the newest release of the factory's own repository that has none,
   only when `FACTORY_RELEASE_CHECK_STAGING_URL` and `FACTORY_RELEASE_CHECK_STAGING_KEY` name a staging panel and
