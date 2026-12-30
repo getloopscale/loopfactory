@@ -157,8 +157,11 @@ export const SCOPE_RULES: Record<MachineKeyScope, readonly Rule[]> = {
     },
     { methods: WRITE, path: path(`/api/panel/findings/${ID}/resolve`) },
     { methods: ['POST'], path: path('/api/agents/(?:assist|assist-setup)') },
-    // The chat on the home page, on either model (#1816).
+    // The chat on the home page, on either model (#1816): a turn, the approval of the change it asks for (opening
+    // an issue is one), and the reconnect to a run's stream.
     { methods: ['POST'], path: path('/api/agents/(?:chat|chat-codex)') },
+    { methods: ['POST'], path: path(`/api/agents/(?:chat|chat-codex)/approve/${SEGMENT}`) },
+    { methods: READ, path: path(`/api/agents/(?:chat|chat-codex)/runs/${SEGMENT}/stream`) },
   ],
   operator: [{ methods: 'any', path: /^\/api\/panel(?:\/|$)/ }],
 }
