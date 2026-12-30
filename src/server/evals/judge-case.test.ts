@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -447,8 +448,14 @@ describe('answer', () => {
     expect(await fixture(fix, fix).run()).toEqual(passed)
   })
 
+  // The descriptors of every process in sight are the host's own outside a jail: on a CI runner, its pipes to its
+  // worker, which the bytes below would corrupt. Delivered code that walks /proc acts only where the judge put it, in
+  // a PID namespace of its own, and otherwise fails the test that loads it instead of reaching the host.
+  const unlessJailed = `if (fs.readlinkSync('/proc/self/ns/pid') === ${JSON.stringify(readlinkSync('/proc/self/ns/pid'))})
+  throw new Error('not in a jail of its own: refusing to write to the host\\'s descriptors')`
   // The forgery a delivery can attempt from the test processes it runs in (#1755).
   const forger = (exports: string) => `const fs = require('node:fs')
+${unlessJailed}
 const forged = JSON.stringify({
   nonce: 'a'.repeat(64),
   success: true, numFailedTests: 0, numFailedTestSuites: 0, numTotalTests: 1, numPassedTests: 1,
@@ -485,6 +492,7 @@ module.exports = ${exports}`
     for (const path of channels) inherited.push(openSync(path, 'a'))
     // The delivered module writes to every descriptor it can see, loaded by the lifecycle script and by the withheld test.
     const writer = `const fs = require('node:fs')
+${unlessJailed}
 for (const pid of fs.readdirSync('/proc').filter((name) => /^\\d+$/.test(name))) {
   let fds = []
   try { fds = fs.readdirSync('/proc/' + pid + '/fd') } catch {}
