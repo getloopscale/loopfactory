@@ -234,15 +234,16 @@ export type TraceNode = {
   children: TraceNode[]
 }
 
-const nodeSchema: z.ZodType<TraceNode> = z.lazy(() =>
-  z.object({
-    name: z.string(),
-    inputValue: z.string().optional(),
-    outputValue: z.string().optional(),
-    attributes: z.record(z.string(), z.unknown()).optional(),
-    children: z.array(nodeSchema),
-  }),
-)
+/** The fields of a span-tree node the factory reads; `looptrace-openapi.test.ts` holds them to the contract. */
+export const traceNodeShape = {
+  name: z.string(),
+  inputValue: z.string().optional(),
+  outputValue: z.string().optional(),
+  attributes: z.record(z.string(), z.unknown()).optional(),
+  children: z.array(z.lazy(() => nodeSchema)),
+}
+
+const nodeSchema: z.ZodType<TraceNode> = z.object(traceNodeShape)
 
 /**
  * The span tree of one trace, or undefined when search is off or LoopTrace does not have it. Reads only. An

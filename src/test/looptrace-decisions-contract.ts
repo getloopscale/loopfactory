@@ -5,7 +5,7 @@
  * Written from LoopTrace's `decisionsConfigSchema` and its filter clause as the owner described them on #1744: the
  * config is strict and takes `instructions`, `choices`, `passChoices`, `inputFields`, `abstainBand: {min, max}` and
  * `apiKeyEnv`; a filter clause is `{column, op, value}` over a span column, with no attribute column. Only the
- * operator the owner named is listed. The recorded document (`recorded/looptrace-c2702b1-openapi.json`) now describes
+ * operator the owner named is listed. The recorded document (`recorded/looptrace-<gitSha>-openapi.json`, named by `RECORDED_OPENAPI_FILE`) now describes
  * this body as `EvaluatorCreateBody`; this copy gives way to that schema once a test validates the body against it.
  */
 
