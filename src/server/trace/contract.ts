@@ -230,7 +230,17 @@ export const TRACE_ROUTES = {
     path: '/monitors',
     reads: { component: 'CreatedMonitorRecord', at: [], fields: ['id'] },
   },
+  /** Whether LoopTrace is ready, read by the repository doctor (#1894); a 2xx is ready. */
+  ready: { method: 'GET', path: '/health/ready' },
+  /** LoopTrace's name, version, git sha and build time, read by the repository doctor (#1894). */
+  version: { method: 'GET', path: '/version' },
 } as const satisfies Record<string, TraceRoute>
+
+/**
+ * The LoopTrace the recorded OpenAPI copy (`src/test/recorded/looptrace-<gitSha>-openapi.json`) came from. The
+ * document itself says only `dev`, so the version is the release it was recorded at and the sha its file name.
+ */
+export const RECORDED_LOOPTRACE = { version: 'v0.72.1', gitSha: 'c2702b1' } as const
 
 /** The path LoopTrace mounts a route at, behind the console's rewrite of `/v1/lens/*` to `/v1/*`. */
 export const engineRoutePath = (path: string) => `/v1${path}`
