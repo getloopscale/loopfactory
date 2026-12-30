@@ -8,27 +8,31 @@ import {
   searchHistory,
   searchPasses,
   SEARCH_LIMIT,
+  spanQuery,
   TraceUnavailable,
   type LookupTasks,
   type TaskFacts,
 } from './search'
-import { traceIdOf } from './spans'
+import { passSpanName, traceIdOf } from './spans'
 
 let server: Server
 let urls: string[]
 let authorizations: (string | undefined)[]
 let reply: { status: number; body: unknown }
+/** When set, answers in place of `reply.body` from the request's URL. */
+let answer: ((url: URL) => unknown) | undefined
 let env: Record<string, string>
 
 beforeEach(async () => {
   urls = []
   authorizations = []
   reply = { status: 200, body: { traces: [] } }
+  answer = undefined
   server = createServer((req, res) => {
     urls.push(req.url ?? '')
     authorizations.push(req.headers.authorization)
     res.statusCode = reply.status
-    res.end(JSON.stringify(reply.body))
+    res.end(JSON.stringify(answer ? answer(new URL(req.url ?? '', 'http://x')) : reply.body))
   })
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
   env = {
@@ -105,6 +109,78 @@ describe('searchHistory', () => {
     expect(report.results.map((r) => r.repository)).toEqual(['o/b'])
     expect(report.results[0]!.traceUrl).toBe(
       `http://lt/observability/traces?trace=${traceIdOf(20)}`,
+    )
+  })
+
+  it('asks Looptrace for the repository and role as span_query, and for neither without filters', () => {
+    expect(spanQuery({ repository: 'o/a', role: 'builder' })).toBe(
+      'attr:factory.repository=o/a name:"builder pass"',
+    )
+    expect(spanQuery({ repository: 'o/a' })).toBe('attr:factory.repository=o/a')
+    expect(spanQuery({ role: 'reviewer' })).toBe('name:"reviewer pass"')
+    expect(spanQuery({})).toBe('')
+  })
+
+  it('pages over the matching traces only: 50 of 200 come back as full pages of 20', async () => {
+    // 200 passes: even ones in o/a, odd in o/b; builder and reviewer by pairs. 50 are o/a builder passes.
+    const passes = Array.from({ length: 200 }, (_, i) => ({
+      taskId: i + 1,
+      repository: i % 2 === 0 ? 'o/a' : 'o/b',
+      role: i % 4 < 2 ? 'builder' : 'reviewer',
+    }))
+    const tasks: LookupTasks = async (ids) =>
+      new Map(
+        passes
+          .filter((p) => ids.includes(p.taskId))
+          .map((p) => [
+            p.taskId,
+            {
+              ...facts(p.taskId, p.repository),
+              runs: [
+                {
+                  id: p.taskId * 10,
+                  role: p.role,
+                  attempt: 1,
+                  costUsd: null,
+                  at: '2026-01-01T00:00:00Z',
+                },
+              ],
+            },
+          ]),
+      )
+    // A fake Looptrace that filters on span_query, then pages.
+    answer = (url) => {
+      const query = url.searchParams.get('span_query') ?? ''
+      const repository = /attr:factory\.repository=(\S+)/.exec(query)?.[1]
+      const name = /name:"([^"]+)"/.exec(query)?.[1]
+      const offset = Number(url.searchParams.get('offset'))
+      const limit = Number(url.searchParams.get('limit'))
+      return {
+        traces: passes
+          .filter((p) => !repository || p.repository === repository)
+          .filter((p) => !name || passSpanName(p.role) === name)
+          .slice(offset, offset + limit)
+          .map((p) => trace(`task:${p.taskId}`, p.taskId * 10)),
+      }
+    }
+    const seen = new Set<number>()
+    for (const page of [1, 2]) {
+      const report = await searchHistory(
+        { q: 'ab', page, repository: 'o/a', role: 'builder' },
+        tasks,
+        env,
+      )
+      if (!report.enabled) throw new Error('off')
+      expect(report.hasMore).toBe(true)
+      expect(report.results).toHaveLength(20)
+      for (const r of report.results) {
+        expect(r).toMatchObject({ repository: 'o/a', role: 'builder' })
+        seen.add(r.taskId)
+      }
+    }
+    expect(seen.size).toBe(40)
+    expect(new URL(urls[0]!, 'http://x').searchParams.get('span_query')).toBe(
+      'attr:factory.repository=o/a name:"builder pass"',
     )
   })
 
