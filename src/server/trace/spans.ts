@@ -21,6 +21,8 @@ export type PassRun = {
   durationMs: number
   ok: boolean
   at: Date
+  /** The revision of the role's prompt (`trace/prompt-revision.ts`); absent when it was not read. */
+  promptRevision?: number | null
   /** The configuration the pass ran under (`agentVersionOf`), stored with it; null for a pass recorded before #1886. */
   agentVersion?: string | null
 }
@@ -94,6 +96,9 @@ export function agentVersionOf(configuration: {
 
 /** The cost the pass measured, in USD, which LoopTrace takes over its price table (loop-trace#75). */
 export const COST_ATTRIBUTE = 'gen_ai.usage.cost'
+/** What LoopTrace's prompt usage groups passes by: the role's name and an integer revision of its prompt (#1895). */
+export const PROMPT_ID_ATTRIBUTE = 'prompt.id'
+export const PROMPT_REVISION_ATTRIBUTE = 'prompt.revision'
 
 const text = (value: string | null | undefined) =>
   value === null || value === undefined ? null : redactSecrets(value)
@@ -187,6 +192,9 @@ export function passToOtlp(run: PassRun, task: PassTask, events: PassEvent[]) {
       'gen_ai.usage.input_tokens': run.tokensIn,
       'gen_ai.usage.output_tokens': run.tokensOut,
       [COST_ATTRIBUTE]: double(run.costUsd),
+      [PROMPT_ID_ATTRIBUTE]: run.role,
+      [PROMPT_REVISION_ATTRIBUTE]:
+        run.promptRevision == null ? null : Math.trunc(run.promptRevision),
       [AGENT_NAME_ATTRIBUTE]: run.role,
       [AGENT_VERSION_ATTRIBUTE]: run.agentVersion,
       'factory.role': run.role,
