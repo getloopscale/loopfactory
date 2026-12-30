@@ -75,3 +75,22 @@ export function maySee(subject: RouteSubject | null | undefined, creator: number
   const scope = creatorScope(subject)
   return 'all' in scope || ('creator' in scope && scope.creator === creator)
 }
+
+/**
+ * The chat (#1815): the owner, or a `release_check` key in its scope, which `context.ts` makes a subject of its own
+ * there (`key:<id>`) so its approvals are its own. What such a key may make the chat do is decided by each acting
+ * tool (`chat-access.ts`), not by the route.
+ */
+export const chatPolicy = ({ subject }: RoutePolicyInput) => {
+  if (subject?.id === 'owner') return true
+  const keyed = subject as
+    { id: string; machine?: { scope?: unknown }; refusal?: unknown } | null | undefined
+  if (
+    keyed &&
+    /^key:\d+$/.test(keyed.id) &&
+    keyed.machine?.scope === 'release_check' &&
+    keyed.refusal === undefined
+  )
+    return true
+  return { allowed: false as const, reason: refusalOf(subject, 'sign in to the panel') }
+}

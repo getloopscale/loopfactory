@@ -4,7 +4,7 @@ import { evaluateRoutePolicy, route, type RoutePolicy } from 'loopzero/server/de
 import { scanServerRoutes } from 'loopzero/server/scan'
 import { describe, expect, it } from 'vitest'
 
-import { creatorScope, maySee, ownerOnly, ownerSession, roleOf, roles } from './policy'
+import { chatPolicy, creatorScope, maySee, ownerOnly, ownerSession, roleOf, roles } from './policy'
 
 const OWNER = { id: 'owner', role: 'owner' }
 const PM = { id: 'person:7', role: 'pm', person: 7 }
@@ -51,6 +51,29 @@ describe('a machine key (#1756)', () => {
     expect(ownerSession(input(inside))).toMatchObject({ allowed: false })
     expect(ownerSession(input(outside))).toEqual({ allowed: false, reason: outside.refusal })
     expect(ownerSession(input(PM))).toMatchObject({ allowed: false })
+  })
+})
+
+describe('the chat (#1815)', () => {
+  const key = (scope: string) => ({
+    id: 'key:3',
+    role: 'machine',
+    actor: 'key:round',
+    machine: { id: 3, name: 'round', scope },
+  })
+  it('admits the owner signed in, unchanged', () => {
+    expect(chatPolicy(input(OWNER))).toBe(true)
+  })
+  it('admits a release_check key as itself, and no other scope or person', () => {
+    expect(chatPolicy(input(key('release_check')))).toBe(true)
+    expect(chatPolicy(input(key('operator')))).toMatchObject({ allowed: false })
+    expect(chatPolicy(input(key('self_deploy_gate')))).toMatchObject({ allowed: false })
+    expect(chatPolicy(input(PM))).toMatchObject({ allowed: false })
+    expect(chatPolicy(input(undefined))).toMatchObject({ allowed: false })
+  })
+  it('refuses a release_check key outside its scope with the scope it lacks', () => {
+    const outside = { ...key('release_check'), refusal: 'the key round lacks the scope operator' }
+    expect(chatPolicy(input(outside))).toEqual({ allowed: false, reason: outside.refusal })
   })
 })
 

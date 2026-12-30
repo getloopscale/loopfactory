@@ -1,9 +1,12 @@
 import { chatAgent } from '../factory/chat-agent'
 import { chatModel } from '../factory/models'
-import { ownerOnly } from '../panel/policy'
+import { chatPolicy } from '../panel/policy'
 
-/** Only the signed-in owner talks to the assistant: it can act on the factory and spends model credit. */
-export const policy = ownerOnly
+/**
+ * The owner talks to the assistant, and a `release_check` key acts through it only as its scope allows: its tools
+ * check the subject of each turn before they act (#1815).
+ */
+export const policy = chatPolicy
 
 /**
  * The assistant on OpenRouter, served at `POST /api/agents/chat`. `FACTORY_CHAT_MODEL` changes the model;

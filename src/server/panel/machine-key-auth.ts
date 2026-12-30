@@ -3,6 +3,7 @@ import { AuthRequiredError } from 'loopzero/server/auth'
 import type { MachineKeyScope } from '../../shared/panel'
 
 import {
+  CHAT_AGENT_PATH,
   keyMatches,
   looksLikeKey,
   scopeCovers,
@@ -16,7 +17,9 @@ import {
  * the panel's API and its assistants: never from a cookie or a query parameter, and never on a webhook, which has
  * bearers of its own. A key that is unknown, revoked or expired answers 401 from the next request. A key inside
  * its scope acts with the owner's rights for that request and is recorded by its name (`key:<name>`); a key
- * outside it is a subject every policy refuses with 403, naming the scope it lacks.
+ * outside it is a subject every policy refuses with 403, naming the scope it lacks. On the chat's routes a key in
+ * scope is itself, never the owner: the chat's policy admits it, its approvals belong to it alone, and its tools
+ * check what its scope may do (#1815).
  */
 
 /** Where a bearer key is read. */
@@ -26,6 +29,7 @@ export type MachineClaim = { id: number; name: string; scope: MachineKeyScope }
 
 export type MachineSubject =
   | { id: 'owner'; role: 'owner'; actor: string; machine: MachineClaim }
+  | { id: `key:${number}`; role: 'machine'; actor: string; machine: MachineClaim }
   | { id: `key:${number}`; role: 'machine'; actor: string; machine: MachineClaim; refusal: string }
 
 export type KeyLookup = {
@@ -101,6 +105,8 @@ export async function machineSubject(
     }),
   )
   void lookup.touch(key.id).catch(() => {})
+  if (allowed && CHAT_AGENT_PATH.test(path))
+    return { id: `key:${key.id}`, role: 'machine', actor, machine }
   if (allowed) return { id: 'owner', role: 'owner', actor, machine }
   return {
     id: `key:${key.id}`,

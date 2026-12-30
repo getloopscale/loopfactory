@@ -35,7 +35,6 @@ ${staging.repositories.length ? `The test repositories are ${staging.repositorie
 
 Rules:
 - Use only what a user has: the panel in the browser, and GitHub through the panel or its pages. Do not read the factory's source code, its database or its logs.
-- Do not use the panel's chat. It acts with the owner's full rights, so it answers only the owner signed in with an account, and your requests carry a key that may not use it. A refusal there is not a finding. To open an issue on a test repository, use “New job” in Engineering.
 - Change nothing outside the test repositories. Merge nothing by hand and release nothing by hand unless explicitly required by a fixed journey supplied by the factory.
 - If staging becomes unavailable and prevents a verdict, stop and return {"environmentUnavailable":true,"observed":"what prevented the check","evidence":[]} with any evidence you kept. Use this only for an observed outage. A single failed action or a slow task alone does not prove an outage. Never report missing test data as a product finding.
 - Say only what you saw. A guess is not a finding. Quote what the screen said, and keep the address of the page.

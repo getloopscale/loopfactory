@@ -49,6 +49,46 @@ describe('a request with a machine key (#1756)', () => {
     expect(k.touched).toEqual([4])
   })
 
+  it.each([
+    '/api/agents/chat',
+    '/api/agents/chat-codex',
+    '/api/agents/chat/approve/abc123',
+    '/api/agents/chat-codex/approve/abc123',
+  ])(
+    'is itself, never the owner, on the chat route %s, so its approvals are its own (#1815)',
+    async (path) => {
+      const k = stored('release_check')
+      const subject = await machineSubject(
+        request(path, bearer(k.value), 'POST'),
+        k.lookup,
+        NOW,
+        silent,
+      )
+      expect(subject).toEqual({
+        id: 'key:4',
+        role: 'machine',
+        actor: 'key:release_check key',
+        machine: { id: 4, name: 'release_check key', scope: 'release_check' },
+      })
+    },
+  )
+
+  it('refuses every other scope on the chat, naming the scope it lacks (#1815)', async () => {
+    for (const scope of ['operator', 'self_deploy_gate'] as const) {
+      const k = stored(scope)
+      const subject = await machineSubject(
+        request('/api/agents/chat', bearer(k.value), 'POST'),
+        k.lookup,
+        NOW,
+        silent,
+      )
+      expect(subject).toMatchObject({
+        id: 'key:4',
+        refusal: `the key ${scope} key has the scope ${scope} and lacks the scope release_check`,
+      })
+    }
+  })
+
   it('is a subject refused with the scope it lacks outside its scope', async () => {
     const k = stored('release_check')
     const subject = await machineSubject(

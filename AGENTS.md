@@ -223,7 +223,11 @@ reads that file, not a convention.
   `POST /api/panel/machine-keys` that created it, and expires in at most 90 days. It is read only from
   `Authorization: Bearer` on `/api/panel` and `/api/agents` (`panel/machine-key-auth.ts`, asked by `context.ts`): a key
   that is unknown, revoked or expired throws a 401, a key inside its scope is the owner for that request with the actor
-  `key:<name>`, and one outside it is a subject every policy refuses with 403 naming the scope it lacks. The scopes
+  `key:<name>`, and one outside it is a subject every policy refuses with 403 naming the scope it lacks. On the chat's
+  routes (`CHAT_AGENT_PATH`) a key in scope is itself, `key:<id>`, never the owner, so its approvals are its own; only
+  `release_check` reaches them, and every acting tool of the chat checks the turn's subject before it acts
+  (`panel/chat-access.ts`): such a key only opens an issue, labels it `factory` and answers a question, on a repository
+  of `FACTORY_RELEASE_CHECK_REPOSITORIES` (#1815). The scopes
   are a closed list of methods and paths (`SCOPE_RULES`); a new route a machine needs is a new rule there. No scope
   reaches the keys themselves (`ownerSession`) or a sign-in, and `redactSecrets` removes any `lfk_` value.
 - **A release that changes how the gate or the release check reach staging keeps the old way for one release (#1786).**

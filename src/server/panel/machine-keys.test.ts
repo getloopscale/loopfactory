@@ -170,32 +170,39 @@ describe('what each scope reaches', () => {
       '/api/panel/tasks/7/cancel',
       { self_deploy_gate: false, release_check: false, operator: true },
     ],
-    [
-      'POST',
-      '/api/agents/chat',
-      { self_deploy_gate: false, release_check: false, operator: false },
-    ],
-    // The chat runs its tools as the owner, with no scope check of its own: no key reaches it, its approvals or
-    // the conversation it writes (#1815).
+    // The chat a release check journey uses (#1815): only `release_check` reaches it, and there it is itself, with
+    // its tools holding it to its repositories (`chat-access.ts`). Every other scope is refused.
+    ['POST', '/api/agents/chat', { self_deploy_gate: false, release_check: true, operator: false }],
     [
       'POST',
       '/api/agents/chat-codex',
-      { self_deploy_gate: false, release_check: false, operator: false },
+      { self_deploy_gate: false, release_check: true, operator: false },
     ],
     [
       'POST',
       '/api/agents/chat/approve/abc123',
-      { self_deploy_gate: false, release_check: false, operator: false },
+      { self_deploy_gate: false, release_check: true, operator: false },
     ],
     [
       'POST',
       '/api/agents/chat-codex/approve/abc123',
+      { self_deploy_gate: false, release_check: true, operator: false },
+    ],
+    ['GET', '/api/agents/chat', { self_deploy_gate: false, release_check: false, operator: false }],
+    [
+      'POST',
+      '/api/agents/chat/approve/abc/def',
       { self_deploy_gate: false, release_check: false, operator: false },
     ],
-    ['POST', '/api/panel/chats', { self_deploy_gate: false, release_check: false, operator: true }],
+    ['POST', '/api/panel/chats', { self_deploy_gate: false, release_check: true, operator: true }],
     [
       'PUT',
       '/api/panel/chats/0b6f3a52-6a1e-4c1d-9a4e-2f1c8d7e5b90/messages',
+      { self_deploy_gate: false, release_check: true, operator: true },
+    ],
+    [
+      'DELETE',
+      '/api/panel/chats/0b6f3a52-6a1e-4c1d-9a4e-2f1c8d7e5b90',
       { self_deploy_gate: false, release_check: false, operator: true },
     ],
     [

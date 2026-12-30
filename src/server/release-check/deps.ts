@@ -2,6 +2,7 @@ import { appBotUserId, byFactory } from '../factory/issue-trust'
 import { planDeps } from '../factory/plan-deps'
 import { fetchIssue, listOpenIssues, listIssuesSince } from '../github/issues'
 import { createIssuesApi } from '../github/issues-api'
+import { releaseCheckRepositories } from '../panel/chat-access'
 import { actionDeps } from '../panel/deps'
 
 import { runCanary } from './canary'
@@ -19,11 +20,7 @@ export function stagingFromEnv(env: NodeJS.ProcessEnv): StagingEnv | undefined {
   const url = env.FACTORY_RELEASE_CHECK_STAGING_URL?.trim()
   const key = env.FACTORY_RELEASE_CHECK_STAGING_KEY?.trim()
   if (!url || !key) return undefined
-  const repositories = (env.FACTORY_RELEASE_CHECK_REPOSITORIES ?? '')
-    .split(',')
-    .map((name) => name.trim())
-    .filter((name) => /^[\w.-]+\/[\w.-]+$/.test(name))
-  return { url, key, repositories }
+  return { url, key, repositories: releaseCheckRepositories(env) }
 }
 
 /**

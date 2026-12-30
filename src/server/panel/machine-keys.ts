@@ -119,6 +119,13 @@ const READ = ['GET', 'HEAD']
 const WRITE = ['POST', 'PUT', 'PATCH', 'DELETE']
 const ID = '\\d+'
 const SEGMENT = '[^/]+'
+const UUID = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+
+/**
+ * The chat's own routes: a turn and the approval of a call it proposes. A key in scope there is not the owner but
+ * itself (`machine-key-auth.ts`), so its approvals are its own and its tools check what it may do (#1815).
+ */
+export const CHAT_AGENT_PATH = /^\/api\/agents\/(?:chat|chat-codex)(?:\/approve\/[^/]+)?$/
 
 /** What no key reaches, whatever its scope: the keys themselves and every way of signing in or out. */
 const NEVER = [
@@ -133,8 +140,10 @@ const path = (pattern: string) => new RegExp(`^${pattern}$`)
 /**
  * The closed list of what each scope reaches, as methods and paths. `self_deploy_gate` reads the board and a task.
  * `release_check` reads the panel and makes the changes a round's journeys and canary make: a job, a repository's
- * settings and the proof of its checks, the actions on a task, a finding, and the setup assistants. `operator`
- * reaches the whole panel API.
+ * settings and the proof of its checks, the actions on a task, a finding, the setup assistants, and the chat a
+ * journey uses: a turn, the approval of what it proposes, and saving the conversation, never deleting one. In the
+ * chat it acts as itself, only on the repositories and with the acts `panel/chat-access.ts` allows (#1815).
+ * `operator` reaches the whole panel API.
  */
 export const SCOPE_RULES: Record<MachineKeyScope, readonly Rule[]> = {
   self_deploy_gate: [
@@ -156,6 +165,9 @@ export const SCOPE_RULES: Record<MachineKeyScope, readonly Rule[]> = {
     },
     { methods: WRITE, path: path(`/api/panel/findings/${ID}/resolve`) },
     { methods: ['POST'], path: path('/api/agents/(?:assist|assist-setup)') },
+    { methods: ['POST'], path: CHAT_AGENT_PATH },
+    { methods: ['POST'], path: path('/api/panel/chats') },
+    { methods: ['PUT'], path: path(`/api/panel/chats/${UUID}(?:/messages)?`) },
   ],
   operator: [{ methods: 'any', path: /^\/api\/panel(?:\/|$)/ }],
 }
