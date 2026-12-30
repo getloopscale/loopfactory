@@ -417,7 +417,7 @@ export function checksRule(checks: CheckSpec[] | undefined): string {
     .map((c) => `  - \`${c.command}\``)
     .join(
       '\n',
-    )}\n  Do not run them yourself: they are slow and your pass has a time limit. Run only the tests of the files you touched.\n  One exception: when your work changes what a generated, committed file is made from (a check such as \`generated-docs\` compares them), run the generator, and the build it needs, and commit the result.\n`
+    )}\n  Do not run them yourself: they are slow and your pass has a time limit. That holds for the same work under another command too: the compiler or the linter over the whole project, or a test suite you would first have to install a service for. Run only the tests of the files you touched.\n  One exception: when your work changes what a generated, committed file is made from (a check such as \`generated-docs\` compares them), run the generator, and the build it needs, and commit the result.\n`
 }
 
 /** What the builder is told when the install the factory ran before its pass failed: what it cannot run. */
@@ -431,6 +431,13 @@ export function installFailureRule(
 
 export const OWNER_CHANGE_RULE =
   "The owner's request takes precedence and supersedes conflicting requirements in the original issue and earlier plan. Keep all unaffected requirements, repository rules and verification checks in force."
+
+/**
+ * A pass with no feedback can still start on a branch an earlier pass at the issue left its work on (a retry after a
+ * timeout or a failed check round); a builder that does not look rebuilds or re-verifies all of it (#1845).
+ */
+export const EARLIER_PASS_RULE =
+  '- The branch can already hold an earlier pass at this issue. Look at its last commits first, and build on what they hold instead of starting over.'
 
 export type FeedbackSource = 'person' | 'checks' | 'coordinator'
 
@@ -483,7 +490,7 @@ ${checksRule(input.checks)}${installFailureRule(input.installFailed)}${
       ? '- Nobody is there to answer a question, so do not ask one. When a decision is missing, choose the most reasonable option, say in your final message what you assumed, and go on.'
       : '- If you cannot go on without a decision only a person can make, do not guess. Leave the repository as it is and end your final message with a line that starts with `QUESTION:`. Only the text after that marker reaches the reader. In that text, state the relevant rule or fact in plain language, ask one specific question and explain the options and what each answer will change. If scope needs a decision, ask whether to proceed without those changes.'
   }
-${input.knowledgeDir ? `${LEARNED_RULE}\n` : ''}- Finish with a short summary of what you changed.
+${!input.feedback && role === 'builder' ? `${EARLIER_PASS_RULE}\n` : ''}${input.knowledgeDir ? `${LEARNED_RULE}\n` : ''}- Finish with a short summary of what you changed.
 ${input.knowledgeDir ? `\n${knowledgeRules(input.knowledgeDir)}\n` : ''}${
     input.feedback
       ? `\n${sentBackBy(input)}\n\n${input.feedback}\n\n${input.ownerChange && (input.feedbackFrom ?? 'person') === 'person' ? OWNER_CHANGE_RULE + '\n\n' : ''}${input.startsOver ? 'The branch of that run no longer exists, so none of its work is here. Start from what the repository holds now.' : 'The branch already holds your earlier work. Build on it.'}\n`

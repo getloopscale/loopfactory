@@ -11,6 +11,7 @@ import {
   answerOf,
   executeAgent,
   buildPrompt,
+  EARLIER_PASS_RULE,
   installFailureRule,
   providerRefusal,
   SUMMARY_MAX,
@@ -592,7 +593,19 @@ describe('buildPrompt', () => {
       '- The factory runs these checks on your commit after your pass, and sends the work back when one fails:\n  - `pnpm test`\n  - `pnpm check`',
     )
     expect(prompt).toContain('Do not run them yourself')
+    expect(prompt).toContain(
+      'That holds for the same work under another command too: the compiler or the linter over the whole project, or a test suite you would first have to install a service for.',
+    )
     expect(prompt).toContain('run the generator, and the build it needs')
+  })
+
+  it('tells a builder with no feedback that the branch may already hold an earlier pass', () => {
+    const issue = { repo: 'o/r', issueNumber: 1, title: 't', body: 'b', branch: 'x' }
+    expect(buildPrompt(issue)).toContain(EARLIER_PASS_RULE)
+    const sentBack = buildPrompt({ ...issue, feedback: 'fix it' })
+    expect(sentBack).not.toContain(EARLIER_PASS_RULE)
+    expect(sentBack).toContain('The branch already holds your earlier work. Build on it.')
+    expect(buildPrompt(issue, 'planner')).not.toContain(EARLIER_PASS_RULE)
   })
 
   it('names no commands when the factory has none to run', () => {
