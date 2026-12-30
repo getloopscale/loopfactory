@@ -21,7 +21,7 @@ import { traceIdOf } from '../trace/spans'
 import { FakeGithub } from '../../test/fake-github'
 import { STUB_BASE, stubLoopTrace } from '../../test/looptrace-stub'
 
-import { ensureWatchMonitors, handleMonitorDelivery } from './watch-monitor'
+import { ensureWatchMonitors, handleMonitorDelivery, sweepWatchMonitors } from './watch-monitor'
 
 beforeAll(async () => {
   getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
@@ -401,5 +401,105 @@ describe('handleMonitorDelivery', () => {
     expect(api.callsTo('revertPullRequest')).toHaveLength(0)
     expect((await watches())[0].status).toBe('watching')
     expect((await deliveries())[0]).toMatchObject({ outcome: 'before_integration', monitorId })
+  })
+})
+
+describe('sweepWatchMonitors', () => {
+  const client = () => looptraceMonitors(STUB_BASE, {}, stub.fetch)
+  const sweep = () =>
+    sweepWatchMonitors({
+      db: getDb(),
+      looptrace: client(),
+      github,
+      api,
+      issues: { ensureLabel: async () => {}, addLabels: async () => {} },
+      now: () => NOW,
+    })
+  const monitorRows = () => getDb().select().from(configurationWatchMonitor)
+
+  it('a watch that ends deletes its monitor, and GET /v1/lens/monitors no longer lists it', async () => {
+    const { monitorId } = await monitored()
+    const first = (await watches())[0].id
+    const other = await watch('merge0002abcdef')
+    await ensure()
+    expect(await client().listMonitors()).toEqual([monitorId, 'mon_2'])
+    await getDb()
+      .update(configurationWatch)
+      .set({ status: 'clear' })
+      .where(eq(configurationWatch.id, first))
+
+    const result = await sweep()
+    const deletes = () => stub.calls.filter((c) => c.method === 'DELETE')
+
+    expect(result.deleted).toEqual([{ watchId: first, monitorId }])
+    expect(deletes().map((c) => c.path)).toEqual([`/monitors/${monitorId}`])
+    expect(await client().listMonitors()).toEqual(['mon_2'])
+    const rows = await monitorRows()
+    expect(rows.find((r) => r.watchId === first)).toMatchObject({ monitorId: null, error: null })
+    expect(rows.find((r) => r.watchId === other)?.monitorId).toBe('mon_2')
+
+    await sweep()
+    expect(deletes()).toHaveLength(1)
+  })
+
+  it('keeps a refused delete as the error and deletes on a later pass', async () => {
+    const { monitorId } = await monitored()
+    await getDb().update(configurationWatch).set({ status: 'reverted' })
+    stub.refuse.push({ method: 'DELETE', path: /^\/monitors\//, status: 403 })
+
+    const refused = await sweep()
+
+    expect(refused.deleted).toEqual([])
+    expect(refused.errors[0]).toMatchObject({ monitorId })
+    expect(refused.errors[0].error).toContain('403')
+    expect((await monitorRows())[0]).toMatchObject({ monitorId })
+    expect((await monitorRows())[0].error).toContain('403')
+
+    stub.refuse.length = 0
+    expect((await sweep()).deleted).toEqual([expect.objectContaining({ monitorId })])
+    expect(await client().listMonitors()).toEqual([])
+  })
+
+  it('with the webhook never delivered, a breach LoopTrace lists opens the revert, and a second pass opens nothing', async () => {
+    const { monitorId } = await monitored()
+    await passes(5, new Date('2026-12-09T10:00:00Z'))
+    const after = await passes(17, new Date('2026-12-11T10:00:00Z'))
+    stub.breaches.set(monitorId, after)
+
+    const first = await sweep()
+    const second = await sweep()
+
+    const [w] = await watches()
+    expect(first.reverted).toEqual([{ watchId: w.id, monitorId }])
+    expect(second.reverted).toEqual([])
+    const reverts = api.answered('revertPullRequest')
+    expect(reverts).toHaveLength(1)
+    expect(reverts[0][0]).toBe(12)
+    expect(reverts[0][1].body).toContain(`\`${monitorId}\``)
+    expect(reverts[0][1].body).toContain('57% of the last 30 passes')
+    expect(reverts[0][1].body).toContain('webhook for it never arrived')
+    expect(api.callsTo('mergePullRequest')).toHaveLength(0)
+    expect(w).toMatchObject({ status: 'reverted', indicator: `looptrace_monitor:${monitorId}` })
+    expect(await deliveries()).toEqual([])
+    // The reverted watch's monitor goes in the same pass.
+    expect(first.deleted).toEqual([{ watchId: w.id, monitorId }])
+    expect(await client().listMonitors()).toEqual([])
+  })
+
+  it('opens nothing for breaches the passes before the integration made, nor for a read LoopTrace refuses', async () => {
+    const { monitorId } = await monitored()
+    const before = await passes(10, new Date('2026-12-09T10:00:00Z'))
+    const after = await passes(16, new Date('2026-12-11T10:00:00Z'))
+    stub.breaches.set(monitorId, [...before, ...after])
+
+    expect(await sweep()).toEqual({ reverted: [], deleted: [], errors: [] })
+
+    stub.refuse.push({ method: 'GET', path: /\/breaches$/, status: 503 })
+    const refused = await sweep()
+
+    expect(refused.errors).toEqual([expect.objectContaining({ monitorId })])
+    expect(refused.errors[0].error).toContain('503')
+    expect(api.callsTo('revertPullRequest')).toHaveLength(0)
+    expect((await watches())[0].status).toBe('watching')
   })
 })

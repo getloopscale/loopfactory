@@ -288,6 +288,46 @@ export const TRACE_ROUTES = {
     path: '/monitors',
     reads: { component: 'CreatedMonitorRecord', at: [], fields: ['id'] },
   },
+  /**
+   * The monitors of the workspace (#1887). The document gives this route no schema; LoopTrace answers
+   * `{monitors: MonitorRecord[]}`, so each is read against `MonitorRecord`.
+   */
+  listMonitors: {
+    method: 'GET',
+    path: '/monitors',
+    reads: { component: 'MonitorRecord', at: [], fields: ['id'] },
+  },
+  /** Deletes the monitor of a watch that ended (#1887). Needs a key with `observability:delete`. */
+  deleteMonitor: { method: 'DELETE', path: '/monitors/{id}' },
+  /**
+   * The counts of a monitor over its last seconds (#1887). Called with `?window=<seconds>`, a positive integer, which
+   * LoopTrace requires (400 `INVALID_WINDOW` without it); it answers `{breachCount, evaluatedCount, hasData,
+   * guardExists, monitorExists, windowSeconds}`. The document lists neither (loop-trace#120), so nothing is checked.
+   */
+  breachWindow: { method: 'GET', path: '/monitors/{id}/breach-window' },
+  /**
+   * The traces that breach a monitor (#1887), `{traceIds}`, read by each `measure` pass in case a breach's webhook
+   * never came. The document gives it no schema (loop-trace#120), so nothing is checked.
+   */
+  breaches: { method: 'GET', path: '/monitors/{id}/breaches' },
+  /** The webhook deliveries of a monitor, which the doctor shows (#1887). */
+  monitorDeliveries: {
+    method: 'GET',
+    path: '/monitors/{id}/deliveries',
+    reads: {
+      component: 'MonitorDeliveriesResponse',
+      at: ['deliveries'],
+      fields: [
+        'id',
+        'eventType',
+        'status',
+        'attempts',
+        'lastResponseStatus',
+        'lastError',
+        'createdAt',
+      ],
+    },
+  },
   /** Whether LoopTrace is ready, read by the repository doctor (#1894); a 2xx is ready. */
   ready: { method: 'GET', path: '/health/ready' },
   /** LoopTrace's name, version, git sha and build time, read by the repository doctor (#1894). */

@@ -13,6 +13,8 @@ import { githubPass } from '../github/budget-pass'
 import {
   ensureMonitorsLog,
   ensureWatchMonitors,
+  sweepMonitorsLog,
+  sweepWatchMonitors,
   watchMonitorSettings,
 } from '../factory/watch-monitor'
 import { traceBase, traceHeaders } from '../trace/contract'
@@ -24,7 +26,8 @@ import { looptraceMonitors } from '../trace/monitors'
  * indicator's last week is compared with the four weeks before that date. Then the integrations of held agent
  * configuration the factory made by itself are watched, and one whose indicators left their band gets a revert
  * that a person merges or closes (#1657). Each watch also gets a LoopTrace monitor over the outcome of the passes
- * (#1669). An applied overlay adjustment whose window ended is kept or undone (#1730). Nothing here involves a
+ * (#1669): each pass also reads its monitor's breaching traces, in case a webhook never came, and deletes the
+ * monitor of a watch that ended (#1887). An applied overlay adjustment whose window ended is kept or undone (#1730). Nothing here involves a
  * model, and nothing merges.
  */
 export default defineCron('measure', {
@@ -84,14 +87,23 @@ export default defineCron('measure', {
         )
         return
       }
-      if (!settings || !base) return
-      const monitors = await ensureWatchMonitors({
+      if (!base) return
+      const looptrace = looptraceMonitors(base, traceHeaders())
+      if (settings) {
+        const monitors = await ensureWatchMonitors({ db: getDb(), looptrace, settings })
+        const monitorLine = ensureMonitorsLog(monitors)
+        if (monitorLine) (monitors.errors.length > 0 ? console.error : console.log)(monitorLine)
+      }
+      // A breach whose webhook never came still opens the revert, and an ended watch's monitor is deleted (#1887).
+      const swept = await sweepWatchMonitors({
         db: getDb(),
-        looptrace: looptraceMonitors(base, traceHeaders()),
-        settings,
+        looptrace,
+        github: deps.github,
+        api: createGithubApi(),
+        issues: createIssuesApi(),
       })
-      const monitorLine = ensureMonitorsLog(monitors)
-      if (monitorLine) (monitors.errors.length > 0 ? console.error : console.log)(monitorLine)
+      const sweepLine = sweepMonitorsLog(swept)
+      if (sweepLine) (swept.errors.length > 0 ? console.error : console.log)(sweepLine)
     }),
   ),
 })

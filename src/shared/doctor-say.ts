@@ -41,6 +41,7 @@ export const DOCTOR_SAY_CODES = [
   'lockfile_missing',
   'test_entry_missing',
   'go_image_needed',
+  'watch_monitor_failed',
   'ok_issues',
   'ok_app_access',
   'ok_app_events',
@@ -66,6 +67,8 @@ export const DOCTOR_SAY_CODES = [
   'ok_test_entry',
   'ok_not_applicable',
   'ok_go_module',
+  'ok_watch_monitor',
+  'ok_watch_monitor_none',
 ] as const
 
 /** Every thing the doctor tries to read; an item it could not read says which, so the panel can name it. */
@@ -88,6 +91,7 @@ export const DOCTOR_TRIED_CODES = [
   'merge_queue',
   'proofs',
   'file',
+  'monitor_deliveries',
   'looptrace',
 ] as const
 
@@ -117,6 +121,8 @@ export const DOCTOR_TRIED_EN: DoctorTriedSentences = {
   merge_queue: (v) => `reading the rulesets of ${v.branches} on ${v.repo}`,
   proofs: (v) => `reading the proofs of the checks of ${v.repo}`,
   file: (v) => `reading ${v.path} on ${v.ref} of ${v.repo}`,
+  monitor_deliveries: (v) =>
+    `reading the deliveries of the LoopTrace monitors of the open configuration watches of ${v.repo}`,
   looptrace: (v) => `reading LoopTrace's version and readiness behind the Console at ${v.urls}`,
 }
 
@@ -488,6 +494,20 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
   },
   ok_not_applicable: {
     cause: (v) => `Does not apply: ${v.repo} has no package.json, go.work or go.mod on ${v.ref}.`,
+    repair: () => '',
+  },
+  watch_monitor_failed: {
+    cause: (v) =>
+      `A LoopTrace monitor of an open configuration watch failed to deliver its breach to the factory (${v.monitor}). Its last deliveries: ${v.deliveries}.`,
+    repair: () =>
+      "Check that LoopTrace reaches the webhook FACTORY_LOOPTRACE_WEBHOOK_URL names and that FACTORY_LOOPTRACE_WEBHOOK_KEY is the one the monitor was created with. The measure pass still reads each monitor's breaching traces every hour, so a breach it holds opens the revert.",
+  },
+  ok_watch_monitor: {
+    cause: (v) => `The last deliveries of the open watches' LoopTrace monitors: ${v.deliveries}.`,
+    repair: () => '',
+  },
+  ok_watch_monitor_none: {
+    cause: (v) => `No open configuration watch of ${v.repo} has a LoopTrace monitor.`,
     repair: () => '',
   },
   ok_go_module: {
