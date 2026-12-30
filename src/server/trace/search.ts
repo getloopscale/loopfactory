@@ -13,7 +13,7 @@ import {
   TRACE_ROUTES,
   type TraceEnv,
 } from './contract'
-import { passSpanName, traceIdOf } from './spans'
+import { passSpanName, sessionOf, traceIdOf } from './spans'
 
 export const PAGE_SIZE = 20
 
@@ -137,12 +137,25 @@ async function readPage(
   return parsed.data.traces
 }
 
+/** The console's address, `FACTORY_TRACE_UI_URL` without its trailing slashes, or null when it is not set. */
+const consoleUi = (env: TraceEnv): string | null => {
+  const ui = env.FACTORY_TRACE_UI_URL?.trim()
+  return ui ? ui.replace(/\/+$/, '') : null
+}
+
 /** The console page of a trace, under `FACTORY_TRACE_UI_URL` (the console's address). */
 const traceLink = (id: string, env: TraceEnv): string | null => {
-  const ui = env.FACTORY_TRACE_UI_URL?.trim()
-  return ui
-    ? `${ui.replace(/\/+$/, '')}/observability/traces?trace=${encodeURIComponent(id)}`
-    : null
+  const ui = consoleUi(env)
+  return ui ? `${ui}/observability/traces?trace=${encodeURIComponent(id)}` : null
+}
+
+/**
+ * The console page of a task's session (`task:<id>`, the `session.id` of every span of its passes), under
+ * `FACTORY_TRACE_UI_URL`; null when it is not set (#1898).
+ */
+export const sessionLink = (taskId: number, env: TraceEnv = process.env): string | null => {
+  const ui = consoleUi(env)
+  return ui ? `${ui}/observability/sessions?session=${encodeURIComponent(sessionOf(taskId))}` : null
 }
 
 /** An ISO time from a string of nanoseconds since the epoch. */
