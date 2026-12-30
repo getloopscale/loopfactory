@@ -546,6 +546,35 @@ describe('a red release branch that develop already fixed', () => {
     expect(promotions()).toHaveLength(1)
   })
 
+  it('opens the release when the required failing check never ran on develop, and merges nothing before it passes (#1867)', async () => {
+    await seedRed()
+    repo().required.set('main', ['CI'])
+
+    const result = await coordinate(deps(), 'auto')
+
+    expect(result).toMatchObject({ applied: 1 })
+    expect(promotions()).toHaveLength(1)
+    expect(api.callsTo('enableAutoMerge')).toHaveLength(1)
+    expect(merges()).toEqual([])
+    expect(await actions()).toMatchObject([
+      { exceptionKind: 'release_ready', headSha: DEVELOP, outcome: 'applied' },
+    ])
+    expect(await getDb().select().from(releaseWait)).toMatchObject([
+      { sha: DEVELOP, status: 'waiting' },
+    ])
+  })
+
+  it('stays blocked when the failing check never ran on develop and the release branch does not require it', async () => {
+    await seedRed()
+
+    const result = await coordinate(deps(), 'auto')
+
+    expect(result).toMatchObject({ escalated: 1, applied: 0 })
+    expect(promotions()).toEqual([])
+    const [row] = await actions()
+    expect(row.reason).toContain('does not require them')
+  })
+
   it('stays blocked when the check does not pass on develop', async () => {
     await seedRed()
     repo().checkRun(DEVELOP, { name: 'CI', conclusion: 'failure' })

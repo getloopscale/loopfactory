@@ -1636,6 +1636,8 @@ export const en = {
       codePlaceholder: 'Paste the whole code, with the #',
       connect: 'Connect',
       done: 'Done: the factory already uses the new account, with no restart. I tested it with a call and it answered.',
+      ownerOnly:
+        'Only the owner, signed in with their account, can change the Claude Code account. Sign in to change it.',
     },
     codex: {
       label: 'Change the Codex account',
