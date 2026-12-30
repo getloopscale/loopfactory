@@ -171,6 +171,29 @@ const evaluationsPageSchema = z.object({
   nextCursor: z.string().nullable(),
 })
 
+/** The ranges LoopTrace answers a score series over (`ScoresResponse.range`). */
+export const SCORE_RANGES = ['1h', '24h', '7d', '30d'] as const
+export type ScoreRange = (typeof SCORE_RANGES)[number]
+
+/** One point of a score series of `ScoresResponse` (#1893): an evaluator's verdicts over one period. */
+export const scorePointSchema = z.object({
+  periodStart: z.string(),
+  name: z.string(),
+  sampleCount: z.number().int().nonnegative(),
+  avgScore: z.number().optional(),
+  labels: z.record(z.string(), z.number().int().nonnegative()),
+})
+export type ScorePoint = z.infer<typeof scorePointSchema>
+
+const scoresAnswerSchema = z.object({
+  range: z.enum(SCORE_RANGES),
+  scores: z.array(scorePointSchema),
+})
+export type ScoresAnswer = z.infer<typeof scoresAnswerSchema>
+
+/** How long the page waits for the score series: it is read while the owner waits for the page. */
+const SCORES_TIMEOUT_MS = 5_000
+
 /** The most verdicts one page asks for: LoopTrace's own limit. */
 export const EVALUATIONS_PAGE = 500
 /** The most pages one read follows, so a pass never pages without end. */
@@ -285,6 +308,11 @@ export type LoopTraceJudges = {
     evaluatorId: string,
     ask: { from: Date; to: Date; label: string },
   ): Promise<EvaluationAnswer[]>
+  /**
+   * The score series of every evaluator over a range (#1893). Throws `LoopTraceUnreached` when LoopTrace gives no
+   * answer the factory reads.
+   */
+  scores(range: ScoreRange): Promise<ScoresAnswer>
 }
 
 /**
@@ -437,6 +465,15 @@ export function loopTraceJudges(
         runAnswerSchema,
         `the run of ${evaluatorId}`,
         RUN_TIMEOUT_MS,
+      ),
+    scores: (range) =>
+      request(
+        'GET',
+        `${traceUrl(base, TRACE_ROUTES.scores)}?${new URLSearchParams({ range })}`,
+        undefined,
+        scoresAnswerSchema,
+        `the scores over ${range}`,
+        SCORES_TIMEOUT_MS,
       ),
     runJob: (jobId) =>
       request(

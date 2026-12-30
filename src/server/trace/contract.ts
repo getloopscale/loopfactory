@@ -259,6 +259,19 @@ export const TRACE_ROUTES = {
       ],
     },
   },
+  /**
+   * The score series LoopTrace holds for every evaluator over a range (#1893), shown on the Self-improvement page.
+   * Called with `?range=`; the document lists no parameter, so the factory picks its evaluator out of the answer.
+   */
+  scores: {
+    method: 'GET',
+    path: '/metrics/scores',
+    reads: {
+      component: 'ScoresResponse',
+      at: ['scores'],
+      fields: ['periodStart', 'name', 'sampleCount', 'avgScore', 'labels'],
+    },
+  },
   /** Creates the monitor of a configuration watch, with its webhook (#1669). */
   createMonitor: {
     method: 'POST',

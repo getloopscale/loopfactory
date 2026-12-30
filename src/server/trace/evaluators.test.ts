@@ -441,3 +441,41 @@ describe('the evaluators of past judges are found and stopped (#1885)', () => {
     await expect(loopTraceJudges(env, odd)!.listEvaluators()).rejects.toThrow(LoopTraceUnreached)
   })
 })
+
+describe('the score series LoopTrace holds (#1893)', () => {
+  const env = {
+    FACTORY_TRACE_BASE_URL: 'http://127.0.0.1:1/v1/lens',
+    FACTORY_TRACE_TOKEN: 'loopscale_live_test',
+  }
+  const point = {
+    periodStart: '2026-12-29T00:00:00.000Z',
+    name: 'efficiency_0a1b2c3d',
+    sampleCount: 4,
+    avgScore: 0.75,
+    labels: { efficient: 3, significant_waste: 1 },
+  }
+
+  it('asks for the range with the console key and reads every point', async () => {
+    const urls: URL[] = []
+    const auth: unknown[] = []
+    const send = (async (url: string, init: RequestInit) => {
+      urls.push(new URL(url))
+      auth.push((init.headers as Record<string, string>).authorization)
+      expect(init.method).toBe('GET')
+      return new Response(JSON.stringify({ range: '7d', scores: [point] }))
+    }) as typeof fetch
+    const read = await loopTraceJudges(env, send)!.scores('7d')
+    expect(read).toEqual({ range: '7d', scores: [point] })
+    expect(urls[0]!.pathname).toBe('/v1/lens/metrics/scores')
+    expect(Object.fromEntries(urls[0]!.searchParams)).toEqual({ range: '7d' })
+    expect(auth).toEqual(['Bearer loopscale_live_test'])
+  })
+
+  it('is unreached on a refusal or an answer in another shape', async () => {
+    const refused = (async () =>
+      new Response('{"code":"FORBIDDEN"}', { status: 403 })) as unknown as typeof fetch
+    await expect(loopTraceJudges(env, refused)!.scores('7d')).rejects.toThrow(/403 FORBIDDEN/)
+    const odd = (async () => new Response('{"series":[]}')) as unknown as typeof fetch
+    await expect(loopTraceJudges(env, odd)!.scores('7d')).rejects.toThrow(LoopTraceUnreached)
+  })
+})
