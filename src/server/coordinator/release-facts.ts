@@ -259,17 +259,23 @@ async function readLabels(
   }
 }
 
-/** The checks that failed on the red release commit and what `develop` reports at its head. */
+/**
+ * The checks that failed on the red release commit, what `develop` reports at its head, and the checks the
+ * release branch requires, which a release pull request runs on that head and waits for.
+ */
 async function readRecovery(
   deps: ReleaseFactsDeps,
   f: RepositoryReleaseFacts,
-  head: string,
+  at: { head: string; releaseBranch: string | null },
   token: string,
 ): Promise<Read<RedRecovery>> {
+  const { head } = at
   const sha = f.branch.sha ?? ''
   try {
     const red = await deps.api.commitChecks(f.repository, token, sha)
     const develop = await deps.api.commitChecks(f.repository, token, head)
+    const target = await releaseBranchOf(deps.api, f.repository, token, at)
+    const required = await deps.api.requiredChecks(f.repository, token, target)
     return readOf({
       failing: failingNames(red.checkRuns),
       failingStatuses: red.statuses,
@@ -279,10 +285,11 @@ async function readRecovery(
         .filter((s) => s.state === 'failure' || s.state === 'error')
         .map((s) => s.context),
       developContexts: develop.statusContexts ?? [],
+      required,
     })
   } catch (error) {
     return unread(
-      `the checks of ${sha.slice(0, 7)} and ${head.slice(0, 7)} of ${f.repository}`,
+      `the checks of ${sha.slice(0, 7)} and ${head.slice(0, 7)} of ${f.repository}, and the checks its release branch requires`,
       message(error),
     )
   }
@@ -311,7 +318,10 @@ async function lookFurther(
     waitRefusal: await waitRefusal(deps.db, f.repository, head.value),
   }
   const checked = needsRecovery(seen)
-    ? { ...seen, recovery: await readRecovery(deps, seen, head.value, token) }
+    ? {
+        ...seen,
+        recovery: await readRecovery(deps, seen, { head: head.value, releaseBranch }, token),
+      }
     : seen
   if (!attemptDue(checked)) return checked
   // The merges are compared only when a release is due, so a head the train already released costs no call.

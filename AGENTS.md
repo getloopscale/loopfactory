@@ -400,7 +400,9 @@ reads that file, not a convention.
   The row is recorded on the repository's oldest such task, with the head of `develop`. The bump is
   `bumpFor`: `major` only for an issue labelled `breaking`, `minor` for one labelled `enhancement` or `feature`,
   `patch` otherwise; a changesets repository follows its changesets. A red release branch is a `release_blocked`
-  exception, escalated, and nothing is called; the one retry of a passing refusal is a `release_retry` exception on
+  exception, escalated, and nothing is called, unless the head of `develop` passed every check that failed there or
+  only lacks a run of failing checks the release branch requires (`awaitsRun`, #1867): the release pull request
+  runs those on that head and its pinned auto-merge waits for them; the one retry of a passing refusal is a `release_retry` exception on
   the same head. A publication that has waited `PUBLICATION_STALL_MS` (three hours) is a `publication_stalled`
   exception on the task whose release started it, escalated once per publication (the head is `publication:<id>`),
   so a train held behind it shows up for a person instead of waiting in silence. A repository in `trial` gets its decision recorded as `trial`, and one in `manual` is never read.
