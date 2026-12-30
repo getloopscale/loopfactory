@@ -4,12 +4,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ClaudeLoginState } from '../../shared/panel'
 
+import { ApiError } from '../lib/api'
+import { CopyProvider, LANGUAGE_KEY } from '../lib/copy'
 import { en } from '../lib/copy/en'
+import { ptBR } from '../lib/copy/pt-BR'
 
 import { ClaudeAccount } from './ClaudeAccount'
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), del: vi.fn() }))
-vi.mock('../lib/api', () => api)
+vi.mock('../lib/api', async (actual) => ({
+  ...(await actual<typeof import('../lib/api')>()),
+  ...api,
+}))
 
 const LINK = 'https://claude.ai/oauth/authorize?x=1'
 const waiting: ClaudeLoginState = {
@@ -26,6 +32,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
+  window.localStorage.removeItem(LANGUAGE_KEY)
 })
 
 const mount = () => {
@@ -103,6 +110,45 @@ describe('changing the Claude Code account from the panel', () => {
     expect((await screen.findByRole('status')).textContent).toBe(
       en.account.checking(en.account.oneMinute),
     )
+  })
+})
+
+describe('a caller who may not change the account', () => {
+  const scopeText =
+    'the key release check has the scope release_check; only the owner signed in with an account may do this'
+
+  it('tells a caller who may not change the account that only the signed-in owner can', async () => {
+    api.get.mockRejectedValue(new ApiError(`Access denied: ${scopeText}`, 403))
+    mount()
+    expect(await screen.findByText(en.account.claude.ownerOnly)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: en.account.signInOther })).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByText(/release_check/)).toBeNull()
+  })
+
+  it('says it in the language of the page', async () => {
+    window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
+    api.get.mockRejectedValue(new ApiError(`Access denied: ${scopeText}`, 403))
+    render(<ClaudeAccount onChanged={vi.fn()} />, { wrapper: CopyProvider })
+    expect(await screen.findByText(ptBR.account.claude.ownerOnly)).toBeTruthy()
+    expect(screen.queryByText(/Access denied/)).toBeNull()
+  })
+
+  it('treats a refused action the same way, not as a failed login', async () => {
+    api.post.mockRejectedValueOnce(new ApiError('Unauthorized', 401))
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: en.account.signInOther }))
+    expect(await screen.findByText(en.account.claude.ownerOnly)).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('button', { name: en.account.tryAgain })).toBeNull()
+  })
+
+  it('still shows any other failed action as an error', async () => {
+    api.post.mockRejectedValueOnce(new ApiError('claude is down', 500))
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: en.account.signInOther }))
+    expect((await screen.findByRole('alert')).textContent).toBe('claude is down')
+    expect(screen.getByRole('button', { name: en.account.tryAgain })).toBeTruthy()
   })
 })
 

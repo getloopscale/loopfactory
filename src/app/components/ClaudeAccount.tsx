@@ -2,13 +2,16 @@ import { Button, Input } from '@getloopscale/ui'
 import { useEffect, useState } from 'react'
 
 import type { ClaudeLoginState } from '../../shared/panel'
-import { del, get, post } from '../lib/api'
+import { ApiError, del, get, post } from '../lib/api'
 import { useCopy } from '../lib/copy'
 
 import { RetryWaiting } from './RetryWaiting'
 
 const LOGIN_URL = '/api/panel/claude/login'
 const POLL_MS = 3000
+/** A refusal of who is asking (a machine key outside its scope, a lapsed session), not a failed login. */
+const refused = (error: unknown) =>
+  error instanceof ApiError && (error.status === 401 || error.status === 403)
 
 /**
  * Changing the Claude Code account without leaving the panel. The owner opens a link signed in to the
@@ -21,13 +24,17 @@ export function ClaudeAccount({ onChanged }: { onChanged: () => void }) {
   const [login, setLogin] = useState<ClaudeLoginState>({ status: 'idle' })
   const [code, setCode] = useState('')
   const [busy, setBusy] = useState(false)
+  // Only the owner signed in with an account may change it; anyone else reads that, not the server's refusal.
+  const [denied, setDenied] = useState(false)
 
   // A login started before the page was reloaded is still waiting for its code.
   useEffect(() => {
     let alive = true
-    get<ClaudeLoginState>('/api/panel/claude/login')
+    get<ClaudeLoginState>(LOGIN_URL)
       .then((state) => alive && setLogin(state))
-      .catch(() => {})
+      .catch((error: unknown) => {
+        if (alive && refused(error)) setDenied(true)
+      })
     return () => {
       alive = false
     }
@@ -36,7 +43,7 @@ export function ClaudeAccount({ onChanged }: { onChanged: () => void }) {
   // While the account is checked, the page asks how it went, as the Codex one does.
   const status = login.status
   useEffect(() => {
-    if (status !== 'checking') return
+    if (denied || status !== 'checking') return
     let alive = true
     const timer = setInterval(() => {
       get<ClaudeLoginState>(LOGIN_URL)
@@ -45,13 +52,15 @@ export function ClaudeAccount({ onChanged }: { onChanged: () => void }) {
           setLogin(next)
           if (next.status === 'done') onChanged()
         })
-        .catch(() => {})
+        .catch((error: unknown) => {
+          if (alive && refused(error)) setDenied(true)
+        })
     }, POLL_MS)
     return () => {
       alive = false
       clearInterval(timer)
     }
-  }, [status, onChanged])
+  }, [status, denied, onChanged])
 
   async function act(run: () => Promise<ClaudeLoginState>) {
     setBusy(true)
@@ -60,23 +69,34 @@ export function ClaudeAccount({ onChanged }: { onChanged: () => void }) {
       setLogin(next)
       if (next.status === 'done') onChanged()
     } catch (error) {
+      if (refused(error)) {
+        setDenied(true)
+        return
+      }
       setLogin({ status: 'error', message: error instanceof Error ? error.message : String(error) })
     } finally {
       setBusy(false)
     }
   }
 
-  const start = () => act(() => post<ClaudeLoginState>('/api/panel/claude/login'))
+  const start = () => act(() => post<ClaudeLoginState>(LOGIN_URL))
   const cancel = () => {
     setCode('')
-    return act(() => del<ClaudeLoginState>('/api/panel/claude/login'))
+    return act(() => del<ClaudeLoginState>(LOGIN_URL))
   }
   const send = () =>
     act(async () => {
-      const next = await post<ClaudeLoginState>('/api/panel/claude/login/code', { code })
+      const next = await post<ClaudeLoginState>(`${LOGIN_URL}/code`, { code })
       setCode('')
       return next
     })
+
+  if (denied)
+    return (
+      <section aria-label={c.label} className="rounded-md bg-muted/40 p-3 text-sm">
+        <p className="text-muted-foreground">{c.ownerOnly}</p>
+      </section>
+    )
 
   return (
     <section aria-label={c.label} className="rounded-md bg-muted/40 p-3 text-sm">
