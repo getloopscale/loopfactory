@@ -170,9 +170,17 @@ describe('what each scope reaches', () => {
       '/api/panel/tasks/7/cancel',
       { self_deploy_gate: false, release_check: false, operator: true },
     ],
+    // The panel's chat, on either model (#1816); a page's guide stays the owner's.
+    ['POST', '/api/agents/chat', { self_deploy_gate: false, release_check: true, operator: false }],
     [
       'POST',
-      '/api/agents/chat',
+      '/api/agents/chat-codex',
+      { self_deploy_gate: false, release_check: true, operator: false },
+    ],
+    ['GET', '/api/agents/chat', { self_deploy_gate: false, release_check: false, operator: false }],
+    [
+      'POST',
+      '/api/agents/guide-board',
       { self_deploy_gate: false, release_check: false, operator: false },
     ],
     [
