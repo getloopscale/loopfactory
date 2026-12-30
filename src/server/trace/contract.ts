@@ -21,7 +21,7 @@ const TOKEN_VARIABLE = 'FACTORY_TRACE_TOKEN'
 export const CONSOLE_PREFIX = '/v1/lens'
 
 export type TraceRoute = {
-  method: 'GET' | 'POST'
+  method: 'GET' | 'POST' | 'DELETE'
   /** Under the base, with `{name}` for a parameter. */
   path: string
   /** What the factory reads of the answer: the fields of the object at `at` under an OpenAPI component. */
@@ -224,6 +224,13 @@ export const TRACE_ROUTES = {
       ],
     },
   },
+  /**
+   * A person's label of a pass as a human annotation on its root span (#1890): one per span, name and annotator
+   * kind, the latest write wins. The document gives the route no request body, and the factory reads only the status.
+   */
+  annotate: { method: 'POST', path: '/traces/{traceId}/annotations' },
+  /** Takes a person's annotation off again when the label is removed; needs `observability:delete` on the key. */
+  annotationDelete: { method: 'DELETE', path: '/traces/{traceId}/annotations' },
   /** Creates the monitor of a configuration watch, with its webhook (#1669). */
   createMonitor: {
     method: 'POST',

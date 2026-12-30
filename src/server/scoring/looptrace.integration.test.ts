@@ -29,13 +29,13 @@ import type { NewIssue } from '../github/issues-api'
 import type { CalibrationAnswer, EvaluatorAnswer } from '../trace/evaluators'
 import { decisionsEvaluatorBodySchema } from '../../test/looptrace-decisions-contract'
 import { judgeEvaluatorName, loopTraceJudges, nativeEvaluatorName } from '../trace/evaluators'
-import { traceIdOf } from '../trace/spans'
-import { truthKey, truthPayloadOf, type TruthInput } from '../trace/truth-store'
+import { spanIdOf, traceIdOf } from '../trace/spans'
+import { annotationKey, truthKey, truthPayloadOf, type TruthInput } from '../trace/truth-store'
 import { verdictPayloadOf } from '../trace/verdict-store'
 
 import { scorePasses, type ScoringDeps } from './apply'
 import { loopTraceStandings, nativeStandings } from './looptrace-store'
-import { saveLabel } from './calibration-store'
+import { removeLabel, saveLabel } from './calibration-store'
 import {
   ABSTENTION_BANDS,
   DECISIONS_JUDGE_MODEL,
@@ -49,7 +49,7 @@ import { scorerOf, type ScorerKey } from './scorers'
 
 type Queued = {
   name: string
-  input: { runId: number; verdict?: number; truth?: TruthInput }
+  input: { runId: number; verdict?: number; truth?: TruthInput; annotation?: { scorer: ScorerKey } }
   idempotencyKey: string
 }
 const queued: Queued[] = []
@@ -185,6 +185,13 @@ beforeEach(async () => {
       }
       if (req.method === 'POST' && path === '/v1/lens/traces') {
         res.end('{}')
+        return
+      }
+      if (
+        (req.method === 'POST' || req.method === 'DELETE') &&
+        /^\/v1\/lens\/traces\/[0-9a-f]+\/annotations$/.test(path)
+      ) {
+        res.end('{"annotations":[]}')
         return
       }
       if (req.method === 'POST' && /^\/v1\/lens\/evaluators\/[^/]+\/run$/.test(path)) {
@@ -581,6 +588,111 @@ describe("outcome labels reach LoopTrace as each scorer's truth (#1706)", () => 
         groundTruth: { source: 'span_evaluation', name: `truth_${scorer}` },
       })
     }
+  })
+})
+
+describe("a person's label reaches LoopTrace as a human annotation (#1890)", () => {
+  const annotationJob = (runId: number, at: Date) => ({
+    name: 'export-trace',
+    input: { runId, annotation: { scorer: 'task_compliance' } },
+    idempotencyKey: annotationKey(runId, 'task_compliance', at),
+  })
+  /** Runs each queued job as the queue would, in the order queued. */
+  async function runJobs(jobs: Queued[]) {
+    const job = (await import('../jobs/export-trace')).default
+    for (const q of jobs) {
+      await job.handler({
+        input: q.input,
+        inputs: [q.input],
+        traceId: 't',
+        attempt: 1,
+        signal: new AbortController().signal,
+        extendLease: async () => {},
+        queue: undefined as never,
+      } as never)
+    }
+  }
+  const annotationCalls = () => seen.filter((s) => s.path.endsWith('/annotations'))
+
+  it('saving a label queues one export that posts it; removing it queues one that deletes it', async () => {
+    const runId = await aPass(await aTask(1))
+    await saveLabel(getDb(), {
+      runId,
+      scorer: 'task_compliance',
+      label: 'partial',
+      by: 'owner',
+      now: NOW,
+    })
+    expect(queued).toEqual([annotationJob(runId, NOW)])
+    await runJobs(queued)
+    const key = {
+      spanId: spanIdOf(runId, 'root'),
+      name: 'truth_task_compliance',
+      annotatorKind: 'HUMAN',
+    }
+    expect(annotationCalls()).toEqual([
+      {
+        method: 'POST',
+        path: `/v1/lens/traces/${traceIdOf(runId)}/annotations`,
+        auth: 'Bearer loopscale_live_test',
+        body: { ...key, label: 'partial' },
+      },
+    ])
+
+    const removed = new Date(NOW.getTime() + HOUR)
+    await removeLabel(getDb(), runId, 'task_compliance', { now: removed })
+    expect(queued).toEqual([annotationJob(runId, NOW), annotationJob(runId, removed)])
+    await runJobs(queued.slice(1))
+    expect(annotationCalls().at(-1)).toEqual({
+      method: 'DELETE',
+      path: `/v1/lens/traces/${traceIdOf(runId)}/annotations`,
+      auth: 'Bearer loopscale_live_test',
+      body: key,
+    })
+    expect(annotationCalls()).toHaveLength(2)
+  })
+
+  it('removing a pass with no label of a person, an outcome label among them, queues nothing', async () => {
+    const runId = await aPass(await aTask(1))
+    await removeLabel(getDb(), runId, 'task_compliance')
+    await getDb().insert(scorerCalibrationLabel).values({
+      runId,
+      scorer: 'task_compliance',
+      label: 'fully_compliant',
+      labelledBy: 'outcome',
+      source: 'outcome',
+    })
+    await removeLabel(getDb(), runId, 'task_compliance')
+    expect(queued).toEqual([])
+  })
+
+  it('a job sends the label the pass holds when it runs, so an older job never puts back a removed one', async () => {
+    const runId = await aPass(await aTask(1))
+    await saveLabel(getDb(), { runId, scorer: 'task_compliance', label: 'partial', by: 'owner' })
+    await removeLabel(getDb(), runId, 'task_compliance')
+    await runJobs(queued)
+    expect(annotationCalls().map((s) => s.method)).toEqual(['DELETE', 'DELETE'])
+  })
+
+  it('queues nothing without LoopTrace, and stores no label when the queue refuses', async () => {
+    const runId = await aPass(await aTask(1))
+    await expect(
+      saveLabel(
+        getDb(),
+        { runId, scorer: 'task_compliance', label: 'partial', by: 'owner' },
+        {
+          enqueue: async () => {
+            throw new Error('the queue is down')
+          },
+        },
+      ),
+    ).rejects.toThrow('the queue is down')
+    expect(await getDb().select().from(scorerCalibrationLabel)).toEqual([])
+
+    delete process.env.FACTORY_TRACE_BASE_URL
+    await saveLabel(getDb(), { runId, scorer: 'task_compliance', label: 'partial', by: 'owner' })
+    await removeLabel(getDb(), runId, 'task_compliance')
+    expect(queued).toEqual([])
   })
 })
 
