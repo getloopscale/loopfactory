@@ -226,7 +226,7 @@ reads that file, not a convention.
   an account; `FACTORY_PANEL_TOKEN` is not read, and an owner cookie that names no account is nobody. A machine key
   (`panel/machine-keys.ts`) is `lfk_` and 32 random bytes, stored only as its sha256 in `machine_key`, shown once by the
   `POST /api/panel/machine-keys` that created it, and expires in at most 90 days. It is read only from
-  `Authorization: Bearer` on `/api/panel` and `/api/agents` (`panel/machine-key-auth.ts`, asked by `context.ts`): a key
+  `Authorization: Bearer` on `/api/panel`, `/api/requests` and `/api/agents` (`panel/machine-key-auth.ts`, asked by `context.ts`): a key
   that is unknown, revoked or expired throws a 401, a key inside its scope is the owner for that request with the actor
   `key:<name>`, and one outside it is a subject every policy refuses with 403 naming the scope it lacks. The scopes
   are a closed list of methods and paths (`SCOPE_RULES`); a new route a machine needs is a new rule there. No scope
