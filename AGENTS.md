@@ -801,6 +801,11 @@ reads that file, not a convention.
   trace (`trace/outcome.ts`, `eval.outcome.label/score/explanation`): the `self-improve` cron reads the outcomes
   that settled (`settleOutcomes` in `trace/outcome-store.ts`) and claims each pass and outcome in `trace_outcome`,
   which is what sends it once, queuing `export-trace` with `outcome` in the same transaction.
+  That job also tags the pass's trace (`POST /traces/{traceId}/tags`, `trace/tags.ts`, #1891): `outcome:<label>`,
+  `reverted` for a reverted merge, and `config:<sha>` of the newest `configuration_watch` integrated before the pass.
+  The same cron tags `reverted` on every pass recorded between a reverted configuration watch's integration and its
+  revert, and on its task's last builder pass (`tagRevertedConfigurations` in `trace/tags-store.ts`, once per
+  destination in `trace_sent`).
   A pass of a task still `cancelled`, with no other outcome, carries `cancelled` with the reason of its `cancelled`
   stage event and no `eval.outcome.score` (#1847): `trace_outcome.score` holds a placeholder for it, so a reader of
   scores filters by outcome (`isScored`, `SCORED_LABELS`), as `outcomesBefore` in `factory/watch-monitor.ts` does.
