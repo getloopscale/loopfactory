@@ -2,7 +2,8 @@ import { NonRetryableError } from 'loopzero/server/jobs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The `export-trace` job's handler, with the database, the gate's store and the queue replaced: what it does with a
-// refusal for the rate limit (#1906).
+// refusal for the rate limit (#1906). It lives here, not next to the job: `loopzero build` imports every file in
+// `src/server/jobs/` as a job and fails on a test there (AGENTS.md, "`src/server/jobs/` holds only jobs").
 const enqueue = vi.fn(async (..._args: unknown[]) => ({ jobId: 'next' }))
 vi.mock('../factory/job-backend', () => ({ jobBackend: () => ({ enqueue }) }))
 vi.mock('../db', () => ({ getDb: () => ({}) }))
