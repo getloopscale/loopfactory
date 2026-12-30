@@ -1,9 +1,9 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { engineRoutePath, TRACE_ROUTES, type TraceRoute } from './contract'
+import { engineRoutePath, RECORDED_LOOPTRACE, TRACE_ROUTES, type TraceRoute } from './contract'
 import { calibrationAsk } from '../scoring/looptrace-calibration'
 import { scorerOf } from '../scoring/scorers'
 import {
@@ -161,4 +161,9 @@ describe("the routes the factory calls are in LoopTrace's OpenAPI document", () 
     ).parameters.map((p) => p.name)
     expect(params).toEqual(expect.arrayContaining(['from', 'to', 'label', 'cursor', 'limit']))
   })
+})
+
+it('names the recorded copy by the git sha the doctor compares LoopTrace with (#1894)', () => {
+  const recorded = `../../test/recorded/looptrace-${RECORDED_LOOPTRACE.gitSha}-openapi.json`
+  expect(existsSync(join(__dirname, recorded))).toBe(true)
 })
