@@ -737,7 +737,9 @@ reads that file, not a convention.
   `evals/cases.json` and `evals/baseline.json` at its own build commit, which the integration branch or the release
   branch (a release tag is a merge commit only it holds) must hold, judges
   the bundles and records the comparison in the handover; an unavailable evaluation names its cause there and in the
-  log. Trial receipts never count as deploy passes.
+  log. Trial receipts never count as deploy passes. An evaluation whose worker the self-deploy drained (its
+  `evaluate-change` recorded the worker, so `recordDrainSql` names the job) is queued again once for the same head
+  (`deployRetry` on the new pending event); one interrupted with no drain record, or by a second deploy, is handed over.
   With `FACTORY_EVALUATION_MODE=auto`, the draft also keeps the `merge` detail the work would have been approved with
   (none when the issue asks for approval). An evaluation that passes (`evaluationPassed`) enters `merge` through
   `recordMerge`, pinned to the evaluated head, once the issue still has no `needs-approval` label, and its comparison
