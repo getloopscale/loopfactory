@@ -87,7 +87,8 @@ it('counts a failing reference test against an approved branch and removes repos
         }),
       }
     if (command.includes('dd if=')) {
-      const failed = command.includes('judge-candidate')
+      // The phases share a report directory: the candidate's reports come after its checkout.
+      const failed = sandbox.ran.some((r) => r.command.includes('git checkout'))
       const status = failed ? 'failed' : 'passed'
       // The nonce the host put beside the report, as the trusted reporter copies it (#1755).
       const nonce = [...sandbox.backend.files].find(
@@ -105,7 +106,8 @@ it('counts a failing reference test against an approved branch and removes repos
         numPassedTests: Number(!failed),
         testResults: [
           {
-            name: '/tmp/judge-work/answer.test.js',
+            // The trusted reporter names files relative to the checkout.
+            name: 'answer.test.js',
             status,
             assertionResults: [{ title: 'answer', ancestorTitles: [], status }],
           },
@@ -113,7 +115,9 @@ it('counts a failing reference test against an approved branch and removes repos
       }
       return { stdout: Buffer.from(JSON.stringify(report)).toString('base64') + '.' }
     }
-    if (command.startsWith('bwrap ') && command.includes('judge-candidate')) return { exitCode: 1 }
+    // The candidate's check: the trusted Vitest, which runs outside any jail.
+    if (command.includes(' --outputFile=') && command.includes('JUDGE_ROOT=/tmp/judge-candidate'))
+      return { exitCode: 1 }
   })
   const example = {
     ...c,
@@ -133,7 +137,7 @@ it('counts a failing reference test against an approved branch and removes repos
   expect(judged.comparison.regressions).toEqual([c.id])
   expect(sandbox.ran[0].egress[0].headers).toBeDefined()
   expect(
-    sandbox.ran.filter((r) => r.command.startsWith('bwrap ')).map((r) => r.egress[0].headers),
+    sandbox.ran.filter((r) => r.command.includes(' --outputFile=')).map((r) => r.egress[0].headers),
   ).toEqual([undefined, undefined])
 }, 15000)
 

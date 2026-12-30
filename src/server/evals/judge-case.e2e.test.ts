@@ -11,7 +11,7 @@ import type { EvalCase } from './cases'
 import { judgeCase } from './judge-case'
 
 // Runs the case judge on a real E2B sandbox: needs E2B_API_KEY. It proves what the unit tests cannot (#1755): that
-// the nested Bubblewrap jail of every Vitest worker, the report outside its reach and the host's nonce work on the
+// the Bubblewrap jail of every Vitest worker, started by a main process in no jail, the report outside its reach and the host's nonce work on the
 // provider the factory evaluates with. The origin is a repository uploaded into the sandbox in place of GitHub, as
 // the unit fixture substitutes a local one, so the test needs no repository of its own.
 const enabled = Boolean(process.env.E2B_API_KEY)

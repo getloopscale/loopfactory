@@ -50,10 +50,42 @@ const smoke = { 'smoke.test.js': "import { test } from 'vitest'; test('runs', ()
 const TRUSTED_VITEST = '/tmp/node_modules/.bin/vitest'
 // Made for each run, beside its report, where no worker can read it.
 const TRUSTED_CONFIG = String.raw`/tmp/node_modules/\.report/[\w-]+\.json\.config\.mjs`
+/** A check's run: the trusted Vitest outside any jail, after and before the lifecycle scripts in theirs. */
+const isRun = (cmd: string) => cmd.includes(' --outputFile=')
+/** The candidate's reports of a synthetic sandbox, which shares one report directory between the phases. */
+const candidateReports = new WeakMap<FakeSandbox, Set<string>>()
+const isCandidateReport = (sandbox: FakeSandbox, path: string) =>
+  candidateReports.get(sandbox)?.has(path) ?? false
 const passed = {
   status: 'passed',
   reason: 'Every withheld reference test passed in reports only the trusted runner wrote',
   evidence: [{ command: 'npm test', referenceExitCode: 0, exitCode: 0 }],
+}
+
+// Moves the judge's /tmp under the test's own directory. The main process sees that directory where the judge says
+// /tmp, and so names the files it gives its workers by it. Each jail shows the phase root at /tmp, as in a sandbox,
+// and also binds the phase root, the runner, the main process's modules and the report tmpfs at the test's paths,
+// where the main process names them.
+const KEEP = '\u0000'
+const ROOT = '\u0001'
+function remap(root: string, text: string) {
+  const jailed = text.replace(/bwrap .*? -- /gs, (jail) =>
+    jail
+      .replaceAll('/tmp', KEEP)
+      .replace(new RegExp(`--bind ${KEEP}/(judge-\\w+) ${KEEP} `), `--bind ${ROOT}/$1 ${KEEP} `)
+      .replace(
+        new RegExp(`(--(?:ro-)?bind) ${KEEP}(/\\S+) ${KEEP}\\2 `, 'g'),
+        `$1 ${ROOT}$2 ${KEEP}$2 $1 ${ROOT}$2 ${ROOT}$2 `,
+      )
+      .replace(
+        `--tmpfs ${KEEP}/node_modules/.report`,
+        `--tmpfs ${KEEP}/node_modules/.report --tmpfs ${ROOT}/node_modules/.report`,
+      ),
+  )
+  return jailed
+    .replace(/\/tmp(?=[/\s'"]|$)/g, ROOT)
+    .replaceAll(KEEP, '/tmp')
+    .replaceAll(ROOT, root)
 }
 
 // Only test-owned fixtures run locally. Substitute a temporary origin and sandbox filesystem
@@ -104,12 +136,7 @@ function fixture(
   git('-C', repo, 'checkout', '-q', 'workspace')
   git('-C', repo, 'branch', '-D', 'candidate')
   const sandbox: FakeSandbox = new FakeSandbox((cmd) => {
-    // Only remap outer provider paths. Inside Bubblewrap /tmp is already phase-local.
-    const local = cmd.startsWith('bwrap ')
-      ? cmd
-          .replaceAll('--bind /tmp/judge-', '--bind ' + root + '/judge-')
-          .replaceAll('--ro-bind /tmp/judge-modules', '--ro-bind ' + root + '/judge-modules')
-      : cmd.replaceAll('/tmp/', root + '/').replace('https://github.com/o/r.git', repo)
+    const local = remap(root, cmd).replace('https://github.com/o/r.git', repo)
     const result = spawnSync('sh', ['-c', local], {
       cwd: root,
       encoding: 'utf8',
@@ -127,7 +154,7 @@ function fixture(
     return { exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr }
   })
   vi.spyOn(sandbox.backend, 'uploadFile').mockImplementation(async (path, data) => {
-    writeFileSync(path.replace('/tmp/', root + '/'), data)
+    writeFileSync(remap(root, path), typeof data === 'string' ? remap(root, data) : data)
   })
   const c = {
     ...example,
@@ -175,27 +202,31 @@ describe('judgeCase', () => {
       evidence: [{ command, referenceExitCode: 0, exitCode: 1 }],
     })
     expect(sandbox.specs).toHaveLength(1)
-    const checks = execute.mock.calls.filter(([cmd]) => cmd.startsWith('bwrap '))
+    const checks = execute.mock.calls.filter(([cmd]) => isRun(cmd))
     expect(checks).toHaveLength(2)
     for (const [i, phase] of ['reference', 'candidate'].entries()) {
       expect(checks[i]).toEqual([
-        expect.stringContaining(`--bind /tmp/judge-${phase} /tmp`),
+        expect.stringContaining(`JUDGE_ROOT=/tmp/judge-${phase} `),
         { timeoutMs: DEFAULT_CHECK_MS },
       ])
-      // The factory's Vitest and config run it, never a package manager or npx.
-      expect(checks[i][0]).toMatch(new RegExp(`sh -c '${TRUSTED_VITEST} run --config=${TRUSTED_CONFIG} `))
+      // The factory's Vitest and config run it, never a package manager or npx, and in no jail of its own.
+      expect(checks[i][0]).toMatch(
+        new RegExp(
+          `(^|&& )env -C /tmp/judge-${phase}/judge-work -u NODE_PATH JUDGE_ROOT=/tmp/judge-${phase} TMPDIR=/tmp/judge-main ${TRUSTED_VITEST} run --config=${TRUSTED_CONFIG} `,
+        ),
+      )
       const manager = /^(npm|pnpm|yarn) test$/.exec(command)?.[1]
       // The lifecycle script runs first, in a jail where the report directory is a tmpfs.
-      if (manager)
+      if (manager) {
         expect(checks[i][0]).toMatch(
           new RegExp(
-            `^bwrap .*--tmpfs /tmp/node_modules/\\.report .*-- sh -c '${manager} run pretest' >/dev/null 2>&1 && bwrap `,
+            `^bwrap .*--bind /tmp/judge-${phase} /tmp .*--tmpfs /tmp/node_modules/\\.report .*-- sh -c '${manager} run pretest' >/dev/null 2>>/tmp/judge-main/[\\w-]+\\.json\\.err && env `,
           ),
         )
-      else expect(checks[i][0]).not.toContain('pretest')
-      expect(checks[i][0]).toContain('--setenv YARN_OFFLINE true')
-      expect(checks[i][0]).toContain('--setenv COREPACK_ENABLE_NETWORK 0')
-      expect(checks[i][0]).toContain('--setenv npm_config_offline true')
+        expect(checks[i][0]).toContain('--setenv YARN_OFFLINE true')
+        expect(checks[i][0]).toContain('--setenv COREPACK_ENABLE_NETWORK 0')
+        expect(checks[i][0]).toContain('--setenv npm_config_offline true')
+      } else expect(checks[i][0]).not.toContain('pretest')
     }
   })
 
@@ -550,6 +581,26 @@ test('cannot reach the report or the main process', () => {
     expect(await run()).toEqual(passed)
   })
 
+  it("leaves a run whose workers' jail cannot start unverified, naming Bubblewrap's error", async () => {
+    const { run, sandbox } = fixture(fix, fix)
+    const upload = sandbox.backend.uploadFile
+    // A jail Bubblewrap refuses to set up, as a nested one is refused where AppArmor confines Bubblewrap.
+    sandbox.backend.uploadFile = (path, data) =>
+      upload(
+        path,
+        path === '/tmp/judge-worker' && typeof data === 'string'
+          ? data.replace('exec bwrap ', 'exec bwrap --bind /judge-no-such-source /x ')
+          : data,
+      )
+    expect(await run()).toEqual({
+      status: 'unverified',
+      command: 'npm test',
+      reason:
+        "A jail of the reference run could not start: bwrap: Can't find source path /judge-no-such-source: No such file or directory",
+      evidence: [{ command: 'npm test', referenceExitCode: 1 }],
+    })
+  })
+
   it.each([
     ['before the reference tests run', 'process.exit(0); module.exports = 42'],
     ['while the reference tests run', 'setTimeout(() => process.exit(0), 50); module.exports = 42'],
@@ -810,7 +861,7 @@ test('has', () => {
       ],
     })
     expect(sandbox.specs).toHaveLength(1)
-    expect(sandbox.backend.commands.filter((cmd) => cmd.startsWith('bwrap '))).toHaveLength(4)
+    expect(sandbox.backend.commands.filter((cmd) => isRun(cmd))).toHaveLength(4)
   })
 
   it('stops before the candidate when the recorded filters miss a withheld file', async () => {
@@ -821,7 +872,7 @@ test('has', () => {
       reason: expect.stringContaining('Withheld tests'),
       evidence: [{ command, referenceExitCode: 0 }],
     })
-    expect(sandbox.backend.commands.filter((cmd) => cmd.startsWith('bwrap '))).toHaveLength(1)
+    expect(sandbox.backend.commands.filter((cmd) => isRun(cmd))).toHaveLength(1)
   })
 
   it('runs each check once per phase in order with shared state and no extra commands', async () => {
@@ -850,8 +901,9 @@ test('has', () => {
       evidence: commands.map((command) => ({ command, referenceExitCode: 0, exitCode: 0 })),
     })
     expect(sandbox.specs).toHaveLength(1)
-    const checks = execute.mock.calls.filter(([cmd]) => cmd.startsWith('bwrap '))
-    for (const [cmd] of checks) expect(cmd).toContain('--chdir /tmp/judge-work -- sh -c')
+    const checks = execute.mock.calls.filter(([cmd]) => isRun(cmd))
+    for (const [cmd] of checks.filter(([cmd]) => cmd.includes('pretest')))
+      expect(cmd).toContain('--chdir /tmp/judge-work -- sh -c')
     const ran = [
       `${TRUSTED_VITEST} run --config=`,
       `${TRUSTED_VITEST} run answer.test.js --config=`,
@@ -866,7 +918,8 @@ test('has', () => {
     const transfers = sandbox.backend.commands.filter((cmd) => cmd.includes('dd if='))
     expect(transfers).toHaveLength(6)
     for (const [i, transfer] of transfers.entries()) {
-      expect(transfer).toContain(i < 3 ? '/tmp/judge-reference-report/' : '/tmp/judge-candidate-report/')
+      expect(transfer).toContain('/tmp/node_modules/.report/')
+      expect(transfer).toContain(/[\w-]+\.json/.exec(checks[i][0])![0])
       expect(transfer).toContain('skip=0 count=8388608')
     }
     expect(sandbox.backend.commands).toHaveLength(9 + transfers.length)
@@ -1016,6 +1069,7 @@ test('has', () => {
     referenceTitles = ['first', 'second'],
     testScript = 'vitest run',
   ) {
+    const candidates = new Set<string>()
     const sandbox: FakeSandbox = new FakeSandbox((cmd) => {
       if (cmd.includes('prepare.cjs'))
         return {
@@ -1035,7 +1089,8 @@ test('has', () => {
       const reference = !sandbox.backend.commands.some((command) =>
         command.includes('git checkout'),
       )
-      const folder = `/tmp/judge-${reference ? 'reference' : 'candidate'}-report/`
+      const folder = '/tmp/node_modules/.report/'
+      if (!reference) candidates.add(folder + file)
       const nonce = sandbox.backend.files.get(folder + file + '.nonce')
       const titles = reference ? referenceTitles : [...candidate, ...failures]
       const failed = reference ? 0 : failures.length
@@ -1053,7 +1108,8 @@ test('has', () => {
             numPassedTests: titles.length - failed,
             testResults: [
               {
-                name: '/tmp/judge-work/answer.test.js',
+                // The trusted reporter names files relative to the checkout.
+                name: 'answer.test.js',
                 status: failed ? 'failed' : 'passed',
                 assertionResults: titles.map((title, index) => ({
                   title,
@@ -1071,7 +1127,7 @@ test('has', () => {
     const execute = sandbox.backend.execute.bind(sandbox.backend)
     sandbox.backend.execute = async (cmd) => {
       const result = await execute(cmd)
-      const path = [...sandbox.backend.downloads.keys()].find((key) => cmd.includes(key))
+      const path = [...sandbox.backend.downloads.keys()].find((key) => cmd.includes('dd if=') && cmd.includes(key))
       if (!path || !sandbox.backend.downloadFile) return result
       const bytes = await sandbox.backend.downloadFile(path)
       return { ...result, stdout: bytes.toString('base64') + '.' }
@@ -1079,8 +1135,9 @@ test('has', () => {
     // Synthetic reports need no on-disk checkout or text copy of the runner archive. Keep the nonces.
     const upload = sandbox.backend.uploadFile.bind(sandbox.backend)
     vi.spyOn(sandbox.backend, 'uploadFile').mockImplementation(async (path, data) => {
-      if (path.endsWith('.nonce')) await upload(path, data)
+      if (path.endsWith('.nonce') || path === '/tmp/judge-worker') await upload(path, data)
     })
+    candidateReports.set(sandbox, candidates)
     return sandbox
   }
 
@@ -1094,12 +1151,14 @@ test('has', () => {
         ? 'prepare'
         : cmd.includes('git checkout')
           ? 'checkout'
-          : cmd.startsWith('bwrap ')
+          : isRun(cmd)
             ? cmd.includes('judge-candidate')
               ? 'candidate'
               : 'reference'
             : undefined
       if (!phase) return result
+      const main = mkdtempSync(join(tmpdir(), 'judge-main-'))
+      roots.push(main)
       // Exercise the actual outer shell redirections with a small provider buffer.
       // Preparation returns trusted metadata on stdout, even when Git is noisy.
       const probe = spawnSync(
@@ -1112,7 +1171,8 @@ test('has', () => {
         node() { head -c 200000 /dev/zero >&2; printf metadata; }
         git() { head -c 200000 /dev/zero; head -c 200000 /dev/zero >&2; }
         bwrap() { git; return ${result.exitCode}; }
-        ${cmd}
+        env() { git; return ${result.exitCode}; }
+        ${cmd.replaceAll('/tmp/judge-main/', main + '/')}
       `,
         ],
         { maxBuffer: 4096 },
@@ -1141,10 +1201,10 @@ test('has', () => {
       const sandbox = reports(['first', 'second'], 0, false, [], undefined, 'npx vitest run')
       const checks = [{ name: 'test', command }]
       await judgeCase({ sandbox }, { ...example, checks }, delivery)
-      const runs = sandbox.backend.commands.filter((cmd) => cmd.startsWith('bwrap '))
+      const runs = sandbox.backend.commands.filter((cmd) => isRun(cmd))
       expect(runs).toHaveLength(2)
       for (const run of runs) {
-        expect(run).toMatch(new RegExp(`sh -c '${TRUSTED_VITEST} run --config=${TRUSTED_CONFIG} `))
+        expect(run).toMatch(new RegExp(` ${TRUSTED_VITEST} run --config=${TRUSTED_CONFIG} `))
         expect(run).not.toContain('npx')
       }
     },
@@ -1189,7 +1249,7 @@ test('has', () => {
     const download = sandbox.backend.downloadFile.bind(sandbox.backend)
     vi.spyOn(sandbox.backend, 'downloadFile').mockImplementation(async (path) => {
       const bytes = await download(path)
-      if (!path.includes('judge-candidate')) return bytes
+      if (!isCandidateReport(sandbox, path)) return bytes
       const report = JSON.parse(bytes.toString())
       forge(report, sandbox)
       return Buffer.from(JSON.stringify(report))
@@ -1225,15 +1285,14 @@ test('has', () => {
     const given = nonces(sandbox)
     expect(new Set(given.map(([, nonce]) => nonce)).size).toBe(4)
     for (const [path, nonce] of given) {
-      expect(path).toMatch(/^\/tmp\/judge-(reference|candidate)-report\/[\w-]+\.json\.nonce$/)
+      expect(path).toMatch(/^\/tmp\/node_modules\/\.report\/[\w-]+\.json\.nonce$/)
       expect(nonce).toMatch(/^[a-f0-9]{64}$/)
       for (const command of sandbox.backend.commands) expect(command).not.toContain(nonce)
     }
-    const runs = sandbox.backend.commands.filter((cmd) => cmd.startsWith('bwrap '))
-    for (const run of runs) {
-      expect(run).toContain('--bind /tmp/judge-')
-      expect(run).toMatch(/--bind \/tmp\/judge-(reference|candidate)-report \/tmp\/node_modules\/\.report /)
-    }
+    const runs = sandbox.backend.commands.filter((cmd) => isRun(cmd))
+    for (const run of runs) expect(run).toMatch(/ --outputFile=\/tmp\/node_modules\/\.report\/[\w-]+\.json/)
+    // Where every worker's jail puts a tmpfs.
+    expect(sandbox.backend.files.get('/tmp/judge-worker')).toContain('--tmpfs /tmp/node_modules/.report ')
   })
 
   it('records passed and failed advisory verdicts from Vitest reports', async () => {
@@ -1319,12 +1378,12 @@ test('has', () => {
     const execute = sandbox.backend.execute.bind(sandbox.backend)
     vi.spyOn(sandbox.backend, 'execute').mockImplementation(async (cmd) => {
       const result = await execute(cmd)
-      const path = [...sandbox.backend.downloads.keys()].find((key) => cmd.includes(key))
+      const path = [...sandbox.backend.downloads.keys()].find((key) => cmd.includes('dd if=') && cmd.includes(key))
       if (!path) return result
-      const candidate = path.includes('judge-candidate')
+      const candidate = isCandidateReport(sandbox, path)
       if (candidate && options.unavailable) return { ...result, exitCode: 1 }
       const bytes = Buffer.from(sandbox.backend.downloads.get(path)!)
-      if (options.corrupt && path.includes('judge-' + options.corrupt)) {
+      if (options.corrupt && (options.corrupt === 'candidate') === candidate) {
         bytes[bytes.indexOf('first')] = 0xff
       }
       // A truncated transfer can still contain valid JSON if only whitespace is lost.
@@ -1383,7 +1442,7 @@ test('has', () => {
     let transferred = 0
     vi.spyOn(sandbox.backend, 'execute').mockImplementation(async (cmd) => {
       const path = [...sandbox.backend.downloads.keys()].find((key) =>
-        key.includes('judge-candidate') && cmd.includes(key),
+        isCandidateReport(sandbox, key) && cmd.includes('dd if=') && cmd.includes(key),
       )
       if (!path) return execute(cmd)
       const stdout = execFileSync('sh', ['-c', cmd.replace(path, '/dev/zero')], {
@@ -1464,7 +1523,7 @@ test('has', () => {
       const download = sandbox.backend.downloadFile.bind(sandbox.backend)
       vi.spyOn(sandbox.backend, 'downloadFile').mockImplementation(async (path) => {
         const bytes = await download(path)
-        if (!path.includes('judge-' + phase)) return bytes
+        if ((phase === 'candidate') !== isCandidateReport(sandbox, path)) return bytes
         const invalid = corrupt(bytes.toString())
         return typeof invalid === 'string' ? Buffer.from(invalid) : invalid
       })
@@ -1515,7 +1574,7 @@ test('has', () => {
       ],
     })
     // Three reference runs, and the candidate stops at the second.
-    expect(sandbox.backend.commands.filter((cmd) => cmd.startsWith('bwrap '))).toHaveLength(5)
+    expect(sandbox.backend.commands.filter((cmd) => isRun(cmd))).toHaveLength(5)
   })
 
   it('preserves reference evidence when the reference report is missing', async () => {
@@ -1600,7 +1659,7 @@ test('has', () => {
       status: 'unverified',
       reason: expect.stringContaining('trusted Vitest runner'),
     })
-    expect(sandbox.backend.commands.some((cmd) => cmd.startsWith('bwrap '))).toBe(false)
+    expect(sandbox.backend.commands.some((cmd) => isRun(cmd))).toBe(false)
     expect(sandbox.stopped).toBe(1)
   })
 

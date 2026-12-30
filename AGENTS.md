@@ -717,7 +717,9 @@ reads that file, not a convention.
   own (new PID namespace, a tmpfs over the report directory), and writes the report outside the phase's writable
   root with a nonce the host made for that run. Vitest's main process loads only the factory's packed runner and
   its own config (`--config`, never the project's config, plugins, `globalSetup` or PostCSS config), is started
-  without a package manager, and the `pre` and `post` scripts a package manager would run around the check run
+  without a package manager and in no jail itself: the workers' jails are the only namespace layer, since Ubuntu's
+  AppArmor profile for bubblewrap refuses a jail nested in another. A jail that cannot start makes the case
+  `unverified` with bubblewrap's error in the reason. The `pre` and `post` scripts a package manager would run around the check run
   apart in a jail of their own that cannot see the report directory either; delivered Vitest configs, setup files, reporters and `package.json`
   are `unverified`, naming the file, and a pass needs no unhandled error and the reference's exit code. The delivery's
   code runs in the same worker and realm as the reference tests, so the judge's config, made for each run and kept
