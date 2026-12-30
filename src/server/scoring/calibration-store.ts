@@ -28,6 +28,7 @@ import {
 } from './calibration'
 import { SETTLE_MS } from './decide'
 import { judgeMessage } from './evidence'
+import { passBandOf } from './outcome-store'
 import {
   SCORED_ROLES,
   SCORERS,
@@ -435,5 +436,6 @@ export async function evidenceOf(
   if (!scorer) return undefined
   const pass = await loadPass(db, runId)
   if (!pass) return undefined
-  return judgeMessage({ scorer, ...pass })
+  const band = scorer.key === 'efficiency' ? await passBandOf(db, runId, new Date()) : undefined
+  return judgeMessage({ scorer, ...pass, band })
 }
