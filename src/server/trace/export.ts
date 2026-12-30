@@ -7,7 +7,50 @@ import { traceBase, traceHeaders, traceUrl, TRACE_ROUTES, type TraceEnv } from '
 
 export type { TraceEnv } from './contract'
 
-/** Throws on any answer but a 2xx, so the queue retries the job. With no base set, sends nothing. */
+/**
+ * A 2xx answer whose OTLP `partial_success` names rejected spans (#1888): what LoopTrace refused was not delivered,
+ * so the job fails and gives back its `trace_sent` claim for a retry or a resend to send it again.
+ */
+export class TraceRejectedError extends Error {
+  constructor(
+    readonly rejected: number,
+    readonly reason: string,
+  ) {
+    super(`LoopTrace rejected ${rejected} span(s): ${reason || 'no message given'}`)
+    this.name = 'TraceRejectedError'
+  }
+}
+
+/** The rejected spans and LoopTrace's message of an answer's `partial_success`, in OTLP JSON's camelCase or not. */
+function rejectionOf(body: unknown): { rejected: number; reason: string } {
+  if (typeof body !== 'object' || body === null) return { rejected: 0, reason: '' }
+  const record = body as Record<string, unknown>
+  const partial = record.partialSuccess ?? record.partial_success
+  if (typeof partial !== 'object' || partial === null) return { rejected: 0, reason: '' }
+  const fields = partial as Record<string, unknown>
+  // OTLP JSON writes an int64 as a string.
+  const rejected = Number(fields.rejectedSpans ?? fields.rejected_spans ?? 0)
+  const message = fields.errorMessage ?? fields.error_message
+  return {
+    rejected: Number.isFinite(rejected) ? rejected : 0,
+    reason: typeof message === 'string' ? message : '',
+  }
+}
+
+/** The answer's JSON, or undefined for a body that is empty or not JSON: such an answer rejected nothing. */
+async function bodyOf(response: Response): Promise<unknown> {
+  if (typeof response.text !== 'function') return undefined
+  try {
+    return JSON.parse(await response.text())
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Throws on any answer but a 2xx, so the queue retries the job, and with `TraceRejectedError` on a 2xx that rejected
+ * spans. With no base set, sends nothing.
+ */
 export async function exportTrace(
   payload: unknown,
   env: TraceEnv = process.env,
@@ -22,6 +65,8 @@ export async function exportTrace(
     signal: AbortSignal.timeout(30_000),
   })
   if (!response.ok) throw new Error(`the trace endpoint answered ${response.status}`)
+  const { rejected, reason } = rejectionOf(await bodyOf(response))
+  if (rejected > 0) throw new TraceRejectedError(rejected, reason)
   return true
 }
 
