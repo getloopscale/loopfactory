@@ -2,7 +2,7 @@ import { Button } from '@getloopscale/ui'
 import { useEffect, useState } from 'react'
 
 import type { CodexConnection } from '../../shared/panel'
-import { del, get, post } from '../lib/api'
+import { ApiError, del, get, post } from '../lib/api'
 import { useCopy } from '../lib/copy'
 
 import { RetryWaiting } from './RetryWaiting'
@@ -12,6 +12,9 @@ const failed = (error: unknown): CodexConnection => ({
   account: { connected: false },
   login: { status: 'error', message: error instanceof Error ? error.message : String(error) },
 })
+/** A refusal of who is asking (a machine key outside its scope, a lapsed session), not a failed login. */
+const refused = (error: unknown) =>
+  error instanceof ApiError && (error.status === 401 || error.status === 403)
 
 /**
  * Changing the factory's Codex account without leaving the panel. The owner opens an address signed in to
@@ -23,13 +26,19 @@ export function CodexAccount({ onChanged }: { onChanged: () => void }) {
   const c = t.account.codex
   const [conn, setConn] = useState<CodexConnection>()
   const [busy, setBusy] = useState(false)
+  // Only the owner signed in with an account may change it; anyone else reads that, not the server's refusal.
+  const [denied, setDenied] = useState(false)
   const status = conn?.login.status
 
   useEffect(() => {
     let alive = true
     get<CodexConnection>(LOGIN_URL)
       .then((next) => alive && setConn(next))
-      .catch((error: unknown) => alive && setConn(failed(error)))
+      .catch((error: unknown) => {
+        if (!alive) return
+        if (refused(error)) setDenied(true)
+        else setConn(failed(error))
+      })
     return () => {
       alive = false
     }
@@ -37,24 +46,28 @@ export function CodexAccount({ onChanged }: { onChanged: () => void }) {
 
   // While the owner approves, and while the account is checked, the page asks how it is going.
   useEffect(() => {
-    if (status !== 'waiting' && status !== 'checking') return
+    if (denied || (status !== 'waiting' && status !== 'checking')) return
     const timer = setInterval(() => {
       get<CodexConnection>(LOGIN_URL)
         .then((next) => {
           setConn(next)
           if (next.login.status === 'done') onChanged()
         })
-        .catch((error: unknown) => setConn(failed(error)))
+        .catch((error: unknown) => {
+          if (refused(error)) setDenied(true)
+          else setConn(failed(error))
+        })
     }, 3000)
     return () => clearInterval(timer)
-  }, [status, onChanged])
+  }, [status, denied, onChanged])
 
   async function act(run: () => Promise<CodexConnection>) {
     setBusy(true)
     try {
       setConn(await run())
     } catch (error) {
-      setConn(failed(error))
+      if (refused(error)) setDenied(true)
+      else setConn(failed(error))
     } finally {
       setBusy(false)
     }
@@ -62,6 +75,12 @@ export function CodexAccount({ onChanged }: { onChanged: () => void }) {
   const start = () => act(() => post<CodexConnection>(LOGIN_URL))
   const cancel = () => act(() => del<CodexConnection>(LOGIN_URL))
 
+  if (denied)
+    return (
+      <section aria-label={c.label} className="rounded-md bg-muted/40 p-3 text-sm">
+        <p className="text-muted-foreground">{c.ownerOnly}</p>
+      </section>
+    )
   if (!conn) return null
   const { account, login } = conn
 

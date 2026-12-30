@@ -3,12 +3,18 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { CodexConnection } from '../../shared/panel'
+import { ApiError } from '../lib/api'
+import { CopyProvider, LANGUAGE_KEY } from '../lib/copy'
 import { en } from '../lib/copy/en'
+import { ptBR } from '../lib/copy/pt-BR'
 
 import { CodexAccount } from './CodexAccount'
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), del: vi.fn() }))
-vi.mock('../lib/api', () => api)
+vi.mock('../lib/api', async (actual) => ({
+  ...(await actual<typeof import('../lib/api')>()),
+  ...api,
+}))
 
 const connected: CodexConnection['account'] = {
   connected: true,
@@ -33,6 +39,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
+  window.localStorage.removeItem(LANGUAGE_KEY)
 })
 
 const mount = () => {
@@ -115,5 +122,40 @@ describe('changing the Codex account from the panel', () => {
     api.get.mockImplementationOnce(() => Promise.reject(new Error('HTTP 502')))
     mount()
     expect((await screen.findByRole('alert')).textContent).toBe('HTTP 502')
+  })
+
+  const scopeText =
+    'the key release check has the scope release_check; only the owner signed in with an account may do this'
+
+  it('tells a caller who may not change the account that only the signed-in owner can', async () => {
+    api.get.mockRejectedValue(new ApiError(`Access denied: ${scopeText}`, 403))
+    mount()
+    expect(await screen.findByText(en.account.codex.ownerOnly)).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByText(/release_check/)).toBeNull()
+    expect(screen.queryByRole('button', { name: en.account.tryAgain })).toBeNull()
+  })
+
+  it('says it in the language of the page', async () => {
+    window.localStorage.setItem(LANGUAGE_KEY, 'pt-BR')
+    api.get.mockRejectedValue(new ApiError(`Access denied: ${scopeText}`, 403))
+    render(<CodexAccount onChanged={vi.fn()} />, { wrapper: CopyProvider })
+    expect(await screen.findByText(ptBR.account.codex.ownerOnly)).toBeTruthy()
+    expect(screen.queryByText(/Access denied/)).toBeNull()
+  })
+
+  it('treats a refused action the same way, not as a failed login', async () => {
+    api.post.mockRejectedValueOnce(new ApiError('Unauthorized', 401))
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: en.account.signInOther }))
+    expect(await screen.findByText(en.account.codex.ownerOnly)).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('still shows any other failed request as an error', async () => {
+    api.get.mockRejectedValueOnce(new ApiError('codex is down', 500))
+    mount()
+    expect((await screen.findByRole('alert')).textContent).toBe('codex is down')
+    expect(screen.getByRole('button', { name: en.account.tryAgain })).toBeTruthy()
   })
 })
