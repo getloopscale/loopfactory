@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  ABSTENTION_MAX,
   CALIBRATION_MIN_LABELS,
   CALIBRATION_SET_MAX,
   agreementOf,
@@ -102,6 +103,38 @@ describe('calibrationStatus (#1235)', () => {
     agreement: agreementOf(efficiency, entries),
   })
   const good = [entry('severely_wasteful', 'severely_wasteful'), entry('efficient', 'efficient')]
+  const times = (n: number, e: CalibrationEntry) => Array.from({ length: n }, () => e)
+
+  it('counts an abstention on a pass a person failed as a false pass', () => {
+    // 1 abstention in 20 entries (5%), on one of the 10 passes a person failed: it may hide a false pass, so it is one.
+    const entries = [
+      ...times(9, entry('severely_wasteful', 'severely_wasteful')),
+      entry('severely_wasteful', 'insufficient_evidence'),
+      ...times(10, entry('efficient', 'efficient')),
+    ]
+    expect(calibrationStatus(run(entries), CURRENT, 0.1)).toBe('calibrated')
+    expect(calibrationStatus(run(entries), CURRENT, 0.05)).toBe('above_threshold')
+  })
+
+  it('takes an abstention on a pass a person passed within the abstention limit, at a threshold of zero', () => {
+    // 1 abstention in 11 entries (9%), on a pass a person passed: it hides no false pass.
+    const entries = [
+      entry('severely_wasteful', 'severely_wasteful'),
+      ...times(9, entry('efficient', 'efficient')),
+      entry('efficient', 'insufficient_evidence'),
+    ]
+    expect(calibrationStatus(run(entries), CURRENT, 0)).toBe('calibrated')
+  })
+
+  it(`is insufficient when the judge abstains on more than ${ABSTENTION_MAX * 100}% of the entries`, () => {
+    // 3 abstentions in 20 entries (15%), all on passes a person passed.
+    const entries = [
+      ...times(10, entry('severely_wasteful', 'severely_wasteful')),
+      ...times(7, entry('efficient', 'efficient')),
+      ...times(3, entry('efficient', 'insufficient_evidence')),
+    ]
+    expect(calibrationStatus(run(entries), CURRENT, 0.2)).toBe('insufficient')
+  })
 
   it('is never without a completed run, and stale once the model or the instructions changed', () => {
     expect(calibrationStatus(undefined, CURRENT, 0.2)).toBe('never')

@@ -5,8 +5,15 @@ import { describe, expect, it } from 'vitest'
 import { judgeEvaluatorName } from './evaluators'
 import { outcomeSpanIdOf } from './outcome'
 import { sessionOf, spanIdOf, traceIdOf } from './spans'
-import { verdictKey } from './verdict-store'
-import { ABSTAIN_LABEL, verdictSpanIdOf, verdictToOtlp } from './verdict'
+import { calibrationKey, verdictKey } from './verdict-store'
+import {
+  ABSTAIN_LABEL,
+  calibrationVerdictOf,
+  verdictSpanIdOf,
+  verdictSpanKey,
+  verdictToOtlp,
+  type CalibrationJudgement,
+} from './verdict'
 
 const at = new Date('2026-12-28T10:00:00Z')
 const judge = { judgeModel: 'anthropic/claude-haiku-5.5', fingerprint: 'a1b2c3d4e5f60718' }
@@ -158,5 +165,89 @@ describe('verdict span', () => {
     )
     expect(span!.spanId).toBe(verdictSpanIdOf(7, efficiency))
     expect(span!.spanId).not.toBe(byScorer(7, 'efficiency'))
+  })
+})
+
+describe('calibration verdict span (#1838)', () => {
+  const entry = (over: Partial<CalibrationJudgement> = {}): CalibrationJudgement => ({
+    scorer: 'efficiency',
+    judge,
+    outcome: 'judged',
+    judgeLabel: 'severely_wasteful',
+    passProbability: null,
+    reason: 'ran the suite nine times',
+    judgedAt: at,
+    ...over,
+  })
+
+  it('is a verdict of the judge the run was for, with its label and score, on the pass trace', () => {
+    const verdict = calibrationVerdictOf(entry())
+    expect(verdict).toEqual({
+      scorer: 'efficiency',
+      label: 'severely_wasteful',
+      score: 0,
+      passProbability: null,
+      judged: true,
+      reason: 'ran the suite nine times',
+      judge,
+      at,
+    })
+    const [span] = spanOf(verdictToOtlp(7, 42, verdict!))
+    expect(span!.traceId).toBe(traceIdOf(7))
+    expect(span!.parentSpanId).toBe(spanIdOf(7, 'root'))
+    expect(attrs(span!)).toMatchObject({
+      [`eval.${efficiency}.label`]: 'severely_wasteful',
+      [`eval.${efficiency}.score`]: 0,
+      [`eval.${efficiency}.explanation`]: 'ran the suite nine times',
+    })
+  })
+
+  it('sends an abstention as abstain, with the passing probability as the score', () => {
+    const verdict = calibrationVerdictOf(
+      entry({ judgeLabel: 'insufficient_evidence', passProbability: 0.48 }),
+    )
+    expect(verdict).toMatchObject({ judged: false, passProbability: 0.48 })
+    const [span] = spanOf(verdictToOtlp(7, 42, verdict!))
+    expect(attrs(span!)).toMatchObject({
+      [`eval.${efficiency}.label`]: ABSTAIN_LABEL,
+      [`eval.${efficiency}.score`]: 0.48,
+    })
+  })
+
+  it('gives no span for an entry not judged, an error, or an unknown label or scorer', () => {
+    expect(calibrationVerdictOf(entry({ outcome: null, judgeLabel: null, judgedAt: null }))).toBe(
+      undefined,
+    )
+    expect(calibrationVerdictOf(entry({ outcome: 'error', judgeLabel: null }))).toBe(undefined)
+    expect(calibrationVerdictOf(entry({ judgeLabel: 'partial' }))).toBe(undefined)
+    expect(calibrationVerdictOf(entry({ scorer: 'gone' }))).toBe(undefined)
+  })
+
+  it('is the same span as a verdict of the same pass by the same judge, and claimed once per pass and evaluator', () => {
+    const [calibration] = spanOf(verdictToOtlp(7, 42, calibrationVerdictOf(entry())!))
+    const [sampled] = spanOf(
+      verdictToOtlp(7, 42, {
+        scorer: 'efficiency',
+        label: 'efficient',
+        score: 1,
+        judged: true,
+        reason: 'fine',
+        judge,
+        at: new Date('2027-01-02T00:00:00Z'),
+      }),
+    )
+    expect(calibration!.spanId).toBe(sampled!.spanId)
+    expect(calibration!.traceId).toBe(sampled!.traceId)
+    // Another judge of the scorer has a span of its own.
+    const [other] = spanOf(
+      verdictToOtlp(
+        7,
+        42,
+        calibrationVerdictOf(entry({ judge: { ...judge, fingerprint: '298ac74d00000000' } }))!,
+      ),
+    )
+    expect(other!.spanId).not.toBe(calibration!.spanId)
+    expect(verdictSpanKey(7, efficiency)).toBe(`verdict-span-7-${efficiency}`)
+    expect(calibrationKey(5)).toBe('calibration-5')
   })
 })

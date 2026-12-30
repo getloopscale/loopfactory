@@ -1900,6 +1900,11 @@ export const scorerCalibrationResult = pgTable(
     outcome: text('outcome', { enum: ['judged', 'error'] }),
     judgeLabel: text('judge_label'),
     reason: text('reason'),
+    /**
+     * The probability of the scorer's passing labels, from a judge that gives one (#1706); null for a text judge. Its
+     * verdict span carries it as the score (#1838).
+     */
+    passProbability: real('pass_probability'),
     costUsd: real('cost_usd'),
     judgedAt: timestamp('judged_at', { withTimezone: true }),
   },

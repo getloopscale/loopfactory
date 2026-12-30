@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 
 import { redactSecrets } from '../factory/transcript'
+import { labelOf, scorerOf } from '../scoring/scorers'
 
 import { judgeEvaluatorName, type JudgeIdentity } from './evaluators'
 import { attributes, double, SESSION_ATTRIBUTE, sessionOf, spanIdOf, traceIdOf } from './spans'
@@ -44,6 +45,48 @@ export const verdictSpanIdOf = (runId: number, evaluator: string) =>
     .update(`loopfactory:verdict:${runId}:${evaluator}`)
     .digest('hex')
     .slice(0, 16)
+
+/**
+ * The claim of one verdict span in `trace_sent` (#1838): one per pass and evaluator, as its span id is, so two
+ * calibration runs of the same judge over the same pass queue its span once.
+ */
+export const verdictSpanKey = (runId: number, evaluator: string) =>
+  `verdict-span-${runId}-${evaluator}`
+
+/** One judged entry of a calibration run, with the scorer and the judge the run was for. */
+export type CalibrationJudgement = {
+  scorer: string
+  judge: JudgeIdentity
+  outcome: 'judged' | 'error' | null
+  judgeLabel: string | null
+  passProbability: number | null
+  reason: string | null
+  judgedAt: Date | null
+}
+
+/**
+ * A calibration run's judgement as a verdict of the judge that made it (#1838): the same label, score and probability
+ * a verdict of that judge on the pass would carry, so its span is that verdict's span (`verdictSpanIdOf`). Undefined
+ * for an entry not judged, an error, or a label the scorer does not have.
+ */
+export function calibrationVerdictOf(entry: CalibrationJudgement): SentVerdict | undefined {
+  const scorer = scorerOf(entry.scorer)
+  if (!scorer || entry.outcome !== 'judged' || entry.judgeLabel === null || !entry.judgedAt) {
+    return undefined
+  }
+  const label = labelOf(scorer, entry.judgeLabel)
+  if (!label) return undefined
+  return {
+    scorer: scorer.key,
+    label: label.value,
+    score: label.score,
+    passProbability: entry.passProbability,
+    judged: label.judged,
+    reason: entry.reason ?? '',
+    judge: entry.judge,
+    at: entry.judgedAt,
+  }
+}
 
 /**
  * What LoopTrace is told the judge answered: its own label, or `abstain` when it could not tell. An abstention of a

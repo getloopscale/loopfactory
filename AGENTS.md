@@ -486,9 +486,9 @@ reads that file, not a convention.
   `CALIBRATION_PER_PASS` entries a pass through the same `askJudge` as a verdict, apart from `PER_PASS`, and records
   no `scorer_verdict`. `calibration.ts` is pure: `agreementOf` (exact label, pass or fail, and the false-pass rate over
   the passes a person failed) and `calibrationStatus` (`never`, `stale` for another model or other instructions,
-  `insufficient` for an entry without a judged label (unanswered, or the judge could not tell) or no pass a person
+  `insufficient` for an entry unanswered, abstentions over `ABSTENTION_MAX` (10%) of the entries or no pass a person
   failed, `above_threshold` over the owner's
-  `falsePassMax`, 20% by default, or `calibrated`). A verdict records its judge's model and fingerprint, and in `auto`
+  `falsePassMax`, 20% by default, counting an abstention on a pass a person failed as a false pass (#1671), or `calibrated`). A verdict records its judge's model and fingerprint, and in `auto`
   only a failure recorded by the judge a `calibrated` run was for files an issue; any other is proposed as in `trial`.
   Every scorer still judges. A run for a judge that changed before it ended is closed as it is, and `queueStale`
   queues a new one for every scorer with a labelled set whose last run was for another judge, and a first one for a

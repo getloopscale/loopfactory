@@ -2,7 +2,9 @@ import type { LoopTraceStatus } from '../../shared/panel'
 import type { CalibrationAsk, EvaluationAnswer } from '../trace/evaluators'
 import { truthEvaluationOf } from '../trace/truth'
 
-import { CALIBRATION_MIN_LABELS, type CalibrationStatus } from './calibration'
+import { ABSTENTION_MAX, CALIBRATION_MIN_LABELS, type CalibrationStatus } from './calibration'
+
+export { ABSTENTION_MAX }
 import { CANDIDATE_DAYS } from './calibration-store'
 import { failed, labelOf, type ScoredRole, type Scorer } from './scorers'
 
@@ -21,14 +23,6 @@ import { failed, labelOf, type ScoredRole, type Scorer } from './scorers'
  * slight: under 0.4 the judge agrees with what became of the work little more than chance would.
  */
 export const KAPPA_MIN = 0.4
-
-/**
- * The highest share of its verdicts a judge may abstain on and still file. LoopTrace leaves an abstention out of
- * the false pass rate, so a judge that abstains on the hard passes would look better than it is. This is a policy
- * of the factory, not a figure from the literature: abstentions may hide at most half of what the default false
- * pass limit (`DEFAULT_FALSE_PASS_MAX`, 0.2) allows.
- */
-export const ABSTENTION_MAX = 0.1
 
 /** The fewest pairs of a verdict and a truth a calibration needs: as many as a factory calibration needs labels. */
 export const MIN_PAIRS = CALIBRATION_MIN_LABELS
