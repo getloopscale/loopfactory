@@ -9,7 +9,7 @@ import { OUTCOME_LABELS, outcomeToOtlp } from '../trace/outcome'
 import { loadPass } from '../trace/record'
 import { passToOtlp } from '../trace/spans'
 import { truthPayloadOf } from '../trace/truth-store'
-import { verdictPayloadOf } from '../trace/verdict-store'
+import { calibrationPayloadOf, verdictPayloadOf } from '../trace/verdict-store'
 import { SCORER_KEYS } from '../scoring/scorers'
 
 export default defineJob('export-trace', {
@@ -19,6 +19,8 @@ export default defineJob('export-trace', {
     outcome: z.enum(OUTCOME_LABELS).optional(),
     // A scorer's verdict on the pass, sent as one new span on its trace (`trace/verdict.ts`, #1670).
     verdict: z.number().int().positive().optional(),
+    // A calibration run's judgement of the pass, sent as the verdict span of the judge that made it (#1838).
+    calibration: z.number().int().positive().optional(),
     // One write of a scorer's truth on the pass, sent as one new span on its trace (`trace/truth.ts`, #1706).
     truth: z
       .object({ scorer: z.enum(SCORER_KEYS), label: z.string().min(1), at: z.iso.datetime() })
@@ -54,6 +56,21 @@ export default defineJob('export-trace', {
           event: 'trace_verdict_exported',
           runId: input.runId,
           verdict: input.verdict,
+          sent,
+        }),
+      )
+      return
+    }
+    if (input.calibration) {
+      const payload = await calibrationPayloadOf(getDb(), input.calibration)
+      // A judgement deleted since, or one that holds no label of the judge: nothing to send.
+      if (!payload) return
+      const sent = await exportTrace(payload)
+      console.log(
+        JSON.stringify({
+          event: 'trace_calibration_exported',
+          runId: input.runId,
+          calibration: input.calibration,
           sent,
         }),
       )

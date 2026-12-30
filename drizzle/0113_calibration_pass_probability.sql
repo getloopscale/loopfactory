@@ -1,0 +1,1 @@
+ALTER TABLE "scorer_calibration_result" ADD COLUMN "pass_probability" real;
