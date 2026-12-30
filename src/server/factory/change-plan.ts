@@ -1,4 +1,4 @@
-import { buildPrompt } from './harness'
+import { buildPrompt, SUMMARY_RULE } from './harness'
 import { jsonObjects } from './review'
 
 /**
@@ -108,7 +108,7 @@ ${renderChangePlan(plan)}
 Implement it, following the rules above.
 ${input.askQuestions === false ? '' : `- ${ASK_OPEN_DECISION}\n`}- Hold to the files the plan names. If the work needs a file the plan does not name, change it and say why in your final summary: a reviewer compares the diff with the plan, and a file outside it with no reason is sent back.
 - When the code shows the plan is wrong about something (a file, a function or a behaviour that is not there), do what the issue needs and say in your final summary where you left the plan and why.
-- Finish with a short summary of what you changed.
+- ${SUMMARY_RULE}
 `
 }
 
@@ -133,7 +133,7 @@ export function implementPlanPrompt(input: { discarded: boolean; askQuestions?: 
         ]
       : []),
     'Hold to the files the plan names. If the work needs a file the plan does not name, change it and say why in your final summary: a reviewer compares the diff with the plan, and a file outside it with no reason is sent back.',
-    'Finish with a short summary of what you changed.',
+    SUMMARY_RULE,
   ].join('\n\n')
 }
 

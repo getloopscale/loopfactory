@@ -14,6 +14,7 @@ import {
   installFailureRule,
   providerRefusal,
   SUMMARY_MAX,
+  SUMMARY_RULE,
 } from './harness'
 import {
   anthropicEgress,
@@ -593,6 +594,13 @@ describe('buildPrompt', () => {
     )
     expect(prompt).toContain('Do not run them yourself')
     expect(prompt).toContain('run the generator, and the build it needs')
+  })
+
+  it('ends asking for each thing the issue asks to be named as done or left out, with why (#1850)', () => {
+    const prompt = buildPrompt({ repo: 'o/r', issueNumber: 1, title: 't', body: 'b', branch: 'x' })
+    expect(prompt).toContain(`- ${SUMMARY_RULE}`)
+    expect(SUMMARY_RULE).toContain('For each thing the issue asks')
+    expect(prompt).not.toContain('- Finish with a short summary of what you changed.\n')
   })
 
   it('names no commands when the factory has none to run', () => {

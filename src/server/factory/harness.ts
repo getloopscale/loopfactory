@@ -429,6 +429,13 @@ export function installFailureRule(
   return `- The factory ran \`${failed.command}\` before your pass to install the project, and it ${failed.timedOut ? 'ran out of time' : 'failed'}. Dependencies may be missing, so tests, the typecheck and the linter may not run here. Its last lines:\n\`\`\`\n${tail}\n\`\`\`\n`
 }
 
+/**
+ * How every builder pass ends (#1850). A summary of the changes alone left the task-compliance judge unable to
+ * tell a requirement the builder dropped from one it did, so the summary also accounts for what the issue asks.
+ */
+export const SUMMARY_RULE =
+  'Finish with a short summary of what you changed. For each thing the issue asks, say that it is done or that you left it out, and why.'
+
 export const OWNER_CHANGE_RULE =
   "The owner's request takes precedence and supersedes conflicting requirements in the original issue and earlier plan. Keep all unaffected requirements, repository rules and verification checks in force."
 
@@ -483,7 +490,7 @@ ${checksRule(input.checks)}${installFailureRule(input.installFailed)}${
       ? '- Nobody is there to answer a question, so do not ask one. When a decision is missing, choose the most reasonable option, say in your final message what you assumed, and go on.'
       : '- If you cannot go on without a decision only a person can make, do not guess. Leave the repository as it is and end your final message with a line that starts with `QUESTION:`. Only the text after that marker reaches the reader. In that text, state the relevant rule or fact in plain language, ask one specific question and explain the options and what each answer will change. If scope needs a decision, ask whether to proceed without those changes.'
   }
-${input.knowledgeDir ? `${LEARNED_RULE}\n` : ''}- Finish with a short summary of what you changed.
+${input.knowledgeDir ? `${LEARNED_RULE}\n` : ''}- ${SUMMARY_RULE}
 ${input.knowledgeDir ? `\n${knowledgeRules(input.knowledgeDir)}\n` : ''}${
     input.feedback
       ? `\n${sentBackBy(input)}\n\n${input.feedback}\n\n${input.ownerChange && (input.feedbackFrom ?? 'person') === 'person' ? OWNER_CHANGE_RULE + '\n\n' : ''}${input.startsOver ? 'The branch of that run no longer exists, so none of its work is here. Start from what the repository holds now.' : 'The branch already holds your earlier work. Build on it.'}\n`

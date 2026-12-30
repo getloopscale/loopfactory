@@ -12,6 +12,7 @@ import {
   withWaivers,
   type ChangePlan,
 } from './change-plan'
+import { SUMMARY_RULE } from './harness'
 
 const plan: ChangePlan = {
   acceptance: [{ id: 'A1', statement: 'a negative max is refused', evidence: 'truncate.test.ts' }],
@@ -203,6 +204,10 @@ describe('the prompts', () => {
     )
   })
 
+  it('ends asking for what the issue asks to be named as done or left out (#1850)', () => {
+    expect(implementPlanPrompt({ discarded: false })).toContain(SUMMARY_RULE)
+  })
+
   it('says so when the edits made while planning were thrown away', () => {
     expect(implementPlanPrompt({ discarded: true })).toContain('discarded')
   })
@@ -230,6 +235,10 @@ describe('the plan another agent wrote', () => {
     const prompt = givenPlanPrompt(input, plan, 'codex')
     expect(prompt).toContain('Hold to the files the plan names')
     expect(prompt).toContain('say why in your final summary')
+  })
+
+  it('ends asking for what the issue asks to be named as done or left out (#1850)', () => {
+    expect(givenPlanPrompt(input, plan, 'codex')).toContain(`- ${SUMMARY_RULE}\n`)
   })
 
   it('has the builder ask a decision the plan left open (#1792)', () => {
