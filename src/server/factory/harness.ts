@@ -473,7 +473,7 @@ ${input.body || '(the issue has no description)'}
 ${clarificationsOf(input.clarifications)}
 Rules:
 - Read AGENTS.md first and follow it.
-- Add or update tests for the behavior you change, and run the project's tests until they pass.
+- Add or update tests for the behavior you change, and run the tests that cover it until they pass.
 - Keep the change small and limited to what the issue asks.
 - Do not run git commit, git push or any other git command that writes. The factory commits and pushes.
 ${forbiddenPathsRule()}

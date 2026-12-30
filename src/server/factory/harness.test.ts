@@ -595,6 +595,14 @@ describe('buildPrompt', () => {
     expect(prompt).toContain('run the generator, and the build it needs')
   })
 
+  it('asks for the tests that cover the change, not the whole suite the checks rule says not to run', () => {
+    const prompt = buildPrompt({ repo: 'o/r', issueNumber: 1, title: 't', body: 'b', branch: 'x' })
+    expect(prompt).toContain(
+      '- Add or update tests for the behavior you change, and run the tests that cover it until they pass.',
+    )
+    expect(prompt).not.toContain("run the project's tests")
+  })
+
   it('names no commands when the factory has none to run', () => {
     const prompt = buildPrompt({ repo: 'o/r', issueNumber: 1, title: 't', body: 'b', branch: 'x' })
     expect(prompt).not.toContain('The factory runs these checks')
