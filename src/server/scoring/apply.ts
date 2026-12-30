@@ -53,7 +53,7 @@ import {
   nativeStandings,
   recordNativeUnread,
 } from './looptrace-store'
-import { recordOutcomeLabels } from './outcome-store'
+import { passBandOf, recordOutcomeLabels } from './outcome-store'
 import {
   BACKFILL_FIRST,
   JUDGE_WINDOW_MS,
@@ -181,7 +181,12 @@ async function askJudge(
   const issue = scorer.needsIssue
     ? await deps.readIssue(pass.task.repository, pass.task.issueNumber)
     : undefined
-  const reply = await deps.judge(scorer.key)(judgeMessage({ scorer, ...pass, issue }))
+  // An efficiency judge is shown the band its truth label holds the pass to (#1812).
+  const band =
+    scorer.key === 'efficiency'
+      ? await passBandOf(deps.db, runId, deps.now?.() ?? new Date())
+      : undefined
+  const reply = await deps.judge(scorer.key)(judgeMessage({ scorer, ...pass, issue, band }))
   return { taskId: pass.task.id, ...decidedOf(scorer, reply), cost: reply.cost }
 }
 

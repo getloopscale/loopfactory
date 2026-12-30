@@ -499,7 +499,9 @@ reads that file, not a convention.
   pass before a send-back that stands (not a run that only merged the base), and the last builder pass of a task whose
   merge got a revert or whose release alone a release check found broken; it passes the builder passes of a task
   released with an approval in its first round. `efficiency` fails a pass out of time or above its role's upper band
-  (3 deviations over the period's mean, cost or stored steps) and passes one inside both of a finished task. A
+  (3 deviations over the period's mean, cost or stored steps) and passes one inside both of a finished task. An
+  `efficiency` judge is shown that band (#1812): `passBandOf` in `outcome-store.ts` reads its role's mean and upper
+  band of cost and steps over the same period, and whether the pass ran out of time, and `passFacts` prints them. A
   pass, the best judged label; a failure, the worst. An outcome not settled, or mixed (a finding on a release of
   several tasks), is no label. `verbosity` and `rework` get none, and `verbosity` is `calibrated: false`, so it never
   files. A person's label always wins: `saveLabel` replaces an outcome row, and the outcome never overwrites a
