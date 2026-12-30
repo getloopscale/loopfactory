@@ -800,6 +800,18 @@ describe('what the assistant asks the owner', () => {
     expect(screen.getByText(ptBR.assistProblems.signIn)).toBeDefined()
     expect(screen.queryByText(/context\.ts|server log|403/)).toBeNull()
   })
+
+  it('asks the owner to try again when the request fails another way, never its path or the server reason (#1830)', () => {
+    agent.thread = [text('u', 'user', 'oi')]
+    agent.status = 'error'
+    agent.error = new Error(
+      'Agent request to /api/agents/chat failed: 500 Internal Server Error. ctx.subject was undefined in server/context.ts',
+    )
+    render(tree())
+    expect(screen.getByText('Não consegui responder')).toBeDefined()
+    expect(screen.getByText(ptBR.chat.failedHint)).toBeDefined()
+    expect(screen.queryByText(/api\/agents|500|ctx\.subject|context\.ts/)).toBeNull()
+  })
 })
 
 describe('choosing the ChatGPT subscription', () => {
