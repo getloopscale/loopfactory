@@ -1,4 +1,4 @@
-import { and, eq, gt, gte, inArray, isNull, lt, lte, sql } from 'drizzle-orm'
+import { and, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
 import {
@@ -247,11 +247,11 @@ export function breachSignal(
 /** The breaching traces of a breach that are passes the factory recorded after the integration and before it was sent. */
 async function breachingAfter(
   db: Database,
-  breach: Breach,
+  traceIds: string[],
   integratedAt: Date,
   sentAt: Date,
 ): Promise<number> {
-  const named = new Set(breach.data.traceIds)
+  const named = new Set(traceIds)
   if (named.size === 0) return 0
   const runs = await db
     .select({ id: agentRun.id })
@@ -346,7 +346,12 @@ export async function handleMonitorDelivery(
       await settle('not_a_breach', 'the body is not the breach of a window monitor')
       return answer(202, 'not_a_breach')
     }
-    const after = await breachingAfter(deps.db, breach.data, known.integratedAt, sentAt)
+    const after = await breachingAfter(
+      deps.db,
+      breach.data.data.traceIds,
+      known.integratedAt,
+      sentAt,
+    )
     const decision = decideMonitorBreach(
       {
         watch: { status: known.status, integratedAt: known.integratedAt },
@@ -391,4 +396,188 @@ export async function handleMonitorDelivery(
     await deps.db.delete(monitorDelivery).where(eq(monitorDelivery.webhookId, id))
     throw error
   }
+}
+
+export type SweepMonitorsDeps = ConfigWatchGithub & {
+  db: Database
+  looptrace: Pick<LoopTraceMonitors, 'breaches' | 'deleteMonitor'>
+  now?: () => Date
+  config?: ConfigurationWatchConfig
+}
+
+export type SweepMonitorsResult = {
+  /** Watches whose revert a breach read from the monitor's `breaches` opened, since no webhook had. */
+  reverted: { watchId: number; monitorId: string }[]
+  /** Monitors of ended watches deleted in LoopTrace. */
+  deleted: { watchId: number; monitorId: string }[]
+  /** What this pass could not read or delete; the next pass asks again. */
+  errors: { watchId: number; monitorId: string; error: string }[]
+}
+
+/** The line the measure cron logs for a sweep, or null when nothing moved or failed. */
+export function sweepMonitorsLog(result: SweepMonitorsResult): string | null {
+  if (result.reverted.length + result.deleted.length + result.errors.length === 0) return null
+  return JSON.stringify({ event: 'configuration_watch_monitor_sweep', ...result })
+}
+
+/**
+ * The breaching traces LoopTrace lists for a monitor, as the breach its webhook would have carried at `now`.
+ * `breaches` answers only trace ids, so the window is the one the monitor was created with, and its value the share
+ * of it the listed traces fill.
+ */
+function listedBreach(
+  monitorId: string,
+  traceIds: string[],
+  row: { windowSize: number; rateThreshold: number },
+  now: Date,
+): Breach {
+  return {
+    type: 'monitor.breached',
+    timestamp: now.toISOString(),
+    data: {
+      monitorId,
+      evaluatorName: OUTCOME_EVALUATION,
+      mode: 'window',
+      value: Math.min(1, traceIds.length / row.windowSize),
+      rateThreshold: row.rateThreshold,
+      windowSize: row.windowSize,
+      evaluatedCount: row.windowSize,
+      breachCount: traceIds.length,
+      traceIds,
+    },
+  }
+}
+
+/** Reads the breaching traces of each watching watch's monitor, and opens the revert a breach there calls for. */
+async function pollBreaches(
+  deps: SweepMonitorsDeps,
+  now: Date,
+  result: SweepMonitorsResult,
+): Promise<void> {
+  const open = await deps.db
+    .select({
+      monitorId: configurationWatchMonitor.monitorId,
+      windowSize: configurationWatchMonitor.windowSize,
+      breachCount: configurationWatchMonitor.breachCount,
+      rateThreshold: configurationWatchMonitor.rateThreshold,
+      baselineRate: configurationWatchMonitor.baselineRate,
+      baselineOutcomes: configurationWatchMonitor.baselineOutcomes,
+      watchId: configurationWatch.id,
+      status: configurationWatch.status,
+      repository: configurationWatch.repository,
+      issueNumber: configurationWatch.issueNumber,
+      issueTitle: task.issueTitle,
+      sha: configurationWatch.sha,
+      pullRequestNumber: configurationWatch.pullRequestNumber,
+      integratedAt: configurationWatch.integratedAt,
+    })
+    .from(configurationWatchMonitor)
+    .innerJoin(configurationWatch, eq(configurationWatch.id, configurationWatchMonitor.watchId))
+    .innerJoin(task, eq(task.id, configurationWatch.taskId))
+    .where(
+      and(
+        eq(configurationWatch.status, 'watching'),
+        isNotNull(configurationWatchMonitor.monitorId),
+      ),
+    )
+  for (const w of open) {
+    const monitorId = w.monitorId!
+    try {
+      const traceIds = await deps.looptrace.breaches(monitorId)
+      const after = await breachingAfter(deps.db, traceIds, w.integratedAt, now)
+      const decision = decideMonitorBreach(
+        {
+          watch: { status: w.status, integratedAt: w.integratedAt },
+          sentAt: now,
+          windowSize: w.windowSize,
+          breachCount: w.breachCount,
+          breachingAfter: after,
+        },
+        deps.config ?? CONFIGURATION_WATCH,
+      )
+      if (decision.kind === 'ignore') continue
+      const signal = breachSignal(listedBreach(monitorId, traceIds, w, now), w, after)
+      signal.lines.push(
+        `- Read from the monitor's breaching traces by the factory's own pass: LoopTrace's webhook for it never arrived.`,
+      )
+      const opened = await revertWatch(
+        deps,
+        databaseStore(deps.db, now),
+        {
+          id: w.watchId,
+          repository: w.repository,
+          issueNumber: w.issueNumber,
+          issueTitle: w.issueTitle,
+          sha: w.sha,
+          pullRequestNumber: w.pullRequestNumber,
+          integratedAt: w.integratedAt,
+        },
+        signal,
+      )
+      if (opened) result.reverted.push({ watchId: w.watchId, monitorId })
+    } catch (error) {
+      result.errors.push({ watchId: w.watchId, monitorId, error: errorMessage(error) })
+    }
+  }
+}
+
+/**
+ * Deletes the monitor of each watch that ended (`reverted` or `clear`) and clears its id, so the row keeps the
+ * threshold it was set with and is never asked again. A delete LoopTrace refuses (a key without
+ * `observability:delete` answers 403) is kept as the row's error and tried by the next pass.
+ */
+async function deleteEndedMonitors(
+  deps: SweepMonitorsDeps,
+  result: SweepMonitorsResult,
+): Promise<void> {
+  const ended = await deps.db
+    .select({
+      watchId: configurationWatchMonitor.watchId,
+      monitorId: configurationWatchMonitor.monitorId,
+    })
+    .from(configurationWatchMonitor)
+    .innerJoin(configurationWatch, eq(configurationWatch.id, configurationWatchMonitor.watchId))
+    .where(
+      and(
+        inArray(configurationWatch.status, ['reverted', 'clear']),
+        isNotNull(configurationWatchMonitor.monitorId),
+      ),
+    )
+  for (const { watchId, monitorId } of ended) {
+    const id = monitorId!
+    try {
+      await deps.looptrace.deleteMonitor(id)
+      await deps.db
+        .update(configurationWatchMonitor)
+        .set({ monitorId: null, error: null })
+        .where(
+          and(
+            eq(configurationWatchMonitor.watchId, watchId),
+            eq(configurationWatchMonitor.monitorId, id),
+          ),
+        )
+      result.deleted.push({ watchId, monitorId: id })
+    } catch (error) {
+      const message = errorMessage(error)
+      await deps.db
+        .update(configurationWatchMonitor)
+        .set({ error: message })
+        .where(eq(configurationWatchMonitor.watchId, watchId))
+      result.errors.push({ watchId, monitorId: id, error: message })
+    }
+  }
+}
+
+/**
+ * The `measure` cron's pass over the watches' monitors (#1887). A breach LoopTrace lists for a watching watch's
+ * monitor (`GET /monitors/{id}/breaches`) that no webhook delivered opens the same revert, decided as a delivered one is (`decideMonitorBreach`), and
+ * `revertWatch` takes the watch, so an integration still gets one revert. Then the monitor of every watch that
+ * ended, this pass's reverts included, is deleted, so none keeps firing at a watch that is over.
+ */
+export async function sweepWatchMonitors(deps: SweepMonitorsDeps): Promise<SweepMonitorsResult> {
+  const now = (deps.now ?? (() => new Date()))()
+  const result: SweepMonitorsResult = { reverted: [], deleted: [], errors: [] }
+  await pollBreaches(deps, now, result)
+  await deleteEndedMonitors(deps, result)
+  return result
 }
