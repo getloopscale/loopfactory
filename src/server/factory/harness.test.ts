@@ -592,6 +592,10 @@ describe('buildPrompt', () => {
       '- The factory runs these checks on your commit after your pass, and sends the work back when one fails:\n  - `pnpm test`\n  - `pnpm check`',
     )
     expect(prompt).toContain('Do not run them yourself')
+    expect(prompt).toContain(
+      'That holds under another name too: no typecheck, linter or formatter over the whole project (such as `pnpm exec tsc --noEmit -p .`).',
+    )
+    expect(prompt).toContain('Run only the tests of the files you touched.')
     expect(prompt).toContain('run the generator, and the build it needs')
   })
 
