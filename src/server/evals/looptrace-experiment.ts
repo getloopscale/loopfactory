@@ -8,6 +8,9 @@
  * draws that many items of split `held_out` with that seed and records the seed, the count and the drawn items on the
  * run, and the check runs exactly those cases and posts their results to that run, never to the candidate's.
  *
+ * The dataset holds only what the suite has (#1896): given every case of `evals/cases.json`, a check deletes the
+ * item of a case taken out of it, and a drawn item the check holds no case for fails the check with its id.
+ *
  * Only an `inferior` verdict on the pass rate refuses a candidate (`pairedRefusal`); the factory's own thresholds
  * stay as they are until the verdict was compared with them over ten runs. A comparison whose minimum detectable
  * effect is above its margin cannot show the drop the margin guards against (`underpowered`), and an inconclusive
@@ -192,12 +195,39 @@ const keyOf = (split: string, caseId: unknown, baseCommit: unknown) =>
   `${split} ${String(caseId)}@${String(baseCommit)}`
 
 /**
+ * The items a dataset holds that the suite no longer has (#1896): an item of split `fixed` whose case, at its base
+ * commit, is neither a case of `suite` nor one being synced, and an item of split `held_out` whose case is a case of
+ * the suite, since a fixed case is never drawn as held out.
+ */
+function staleItems(
+  items: z.infer<typeof itemSchema>[],
+  suite: DatasetCase[],
+  cases: { split: Split; case: DatasetCase }[],
+): string[] {
+  const kept = new Set([
+    ...suite.map((c) => keyOf('fixed', c.id, c.baseSha)),
+    ...cases.filter((c) => c.split === 'fixed').map((c) => keyOf('fixed', c.case.id, c.case.baseSha)),
+  ])
+  const fixedIds = new Set(suite.map((c) => c.id))
+  return items
+    .filter((item) =>
+      item.split === 'fixed'
+        ? !kept.has(keyOf(item.split, item.metadata?.caseId, item.metadata?.baseCommit))
+        : item.split === 'held_out' && fixedIds.has(String(item.metadata?.caseId)),
+    )
+    .map((item) => item.traceId)
+}
+
+/**
  * The dataset with an item for every case, added only where none is there yet, so a check of the same cases
- * adds nothing and keeps the version. Answers the dataset, its version and the item of each case by split.
+ * adds nothing and keeps the version. Given the whole suite, the items of cases it no longer has are deleted first
+ * (`staleItems`); a delete LoopTrace refuses (a key without `observability:delete`) is logged and the item kept.
+ * Answers the dataset, its version and the item of each case by split.
  */
 async function syncDataset(
   client: Client,
   cases: { split: Split; case: DatasetCase }[],
+  suite?: DatasetCase[],
 ): Promise<{
   id: string
   version: number
@@ -208,6 +238,19 @@ async function syncDataset(
   const { id } = await call(client, TRACE_ROUTES.datasetEnsure, datasetSchema, { body: { name: EVALS_DATASET } })
   const detail = await call(client, TRACE_ROUTES.datasetDetail, detailSchema, { params: { datasetId: id } })
   let version = detail.version
+  let listed = detail.items
+  for (const traceId of suite ? staleItems(detail.items, suite, cases) : []) {
+    try {
+      const after = await call(client, TRACE_ROUTES.datasetItemDelete, detailSchema, {
+        params: { datasetId: id, traceId },
+      })
+      version = after.version
+      listed = after.items
+    } catch (error) {
+      if (!(error instanceof LooptraceFailure)) throw error
+      console.warn(JSON.stringify({ event: 'eval_looptrace_prune_failed', traceId, reason: error.message }))
+    }
+  }
   const items = new Map<string, string>()
   const held = new Map<string, { caseId?: string; baseCommit?: string }>()
   const text = (value: unknown) => (typeof value === 'string' ? value : undefined)
@@ -217,7 +260,7 @@ async function syncDataset(
       held.set(item.traceId, { caseId: text(item.metadata?.caseId), baseCommit: text(item.metadata?.baseCommit) })
     }
   }
-  index(detail.items)
+  index(listed)
   for (const { split, case: c } of cases) {
     const key = keyOf(split, c.id, c.baseSha)
     if (items.has(key)) continue
@@ -338,6 +381,8 @@ export type DrawInput = {
   fixed: DatasetCase[]
   /** The held-out cases LoopTrace may draw from, synced as split `held_out`. */
   pool: DatasetCase[]
+  /** Every case of `evals/cases.json`. Given, the items of cases it no longer has are deleted (#1896). */
+  suite?: DatasetCase[]
   count: number
   seed: string
   /** What the candidate is, as `pairedExperiment` names it. */
@@ -345,10 +390,14 @@ export type DrawInput = {
 }
 
 async function draw(client: Client, input: DrawInput): Promise<HeldOutDraw> {
-  const dataset = await syncDataset(client, [
-    ...input.fixed.map((c) => ({ split: 'fixed' as const, case: c })),
-    ...input.pool.map((c) => ({ split: 'held_out' as const, case: c })),
-  ])
+  const dataset = await syncDataset(
+    client,
+    [
+      ...input.fixed.map((c) => ({ split: 'fixed' as const, case: c })),
+      ...input.pool.map((c) => ({ split: 'held_out' as const, case: c })),
+    ],
+    input.suite,
+  )
   const run = await call(client, TRACE_ROUTES.experimentRunCreate, heldOutRunSchema, {
     body: {
       ...runBody(dataset, `held-out ${input.candidate}`),
@@ -389,27 +438,30 @@ export async function looptraceDraw(input: DrawInput): Promise<HeldOutDraw> {
 
 /**
  * The held-out cases a check runs. With a draw LoopTrace made, the cases of the pool its items hold (same case, same
- * base commit) under LoopTrace's seed; an item no case of the pool holds stays in `ids`, so it is unmeasured. With
- * none, the first `count` of the pool, which the caller ranked by `seed`, as the factory drew before.
+ * base commit) under LoopTrace's seed; an item no case of the pool holds stays in `ids` and is named in `missing`,
+ * which fails the check (#1896). With none, the first `count` of the pool, which the caller ranked by `seed`, as the
+ * factory drew before.
  */
 export function heldOutChoice<C extends DatasetCase>(
   drawn: HeldOutDraw | undefined,
   pool: C[],
   count: number,
   seed: string,
-): { seed: string; ids: string[]; cases: C[] } {
+): { seed: string; ids: string[]; cases: C[]; missing: string[] } {
   if (drawn?.status !== 'reached') {
     const cases = pool.slice(0, Math.max(0, count))
-    return { seed, ids: cases.map((c) => c.id), cases }
+    return { seed, ids: cases.map((c) => c.id), cases, missing: [] }
   }
   const cases: C[] = []
   const ids: string[] = []
+  const missing: string[] = []
   for (const item of drawn.drawn) {
     const found = pool.find((c) => c.id === item.caseId && c.baseSha === item.baseCommit)
     if (found && !cases.includes(found)) cases.push(found)
     ids.push(item.caseId ?? item.traceId)
+    if (!found) missing.push(item.caseId ?? item.traceId)
   }
-  return { seed: drawn.seed, ids, cases }
+  return { seed: drawn.seed, ids, cases, missing }
 }
 
 export type ExperimentInput = {
@@ -417,6 +469,8 @@ export type ExperimentInput = {
   send?: typeof fetch
   /** Every fixed case of the suite, run or not. */
   fixed: DatasetCase[]
+  /** Every case of `evals/cases.json`. Given, the items of cases it no longer has are deleted (#1896). */
+  suite?: DatasetCase[]
   /** The held-out draw of this check (`looptraceDraw`); one LoopTrace did not make leaves the record unreached. */
   draw?: HeldOutDraw
   baseline: Baseline
@@ -435,6 +489,7 @@ async function experiment(client: Client, input: ExperimentInput): Promise<Loopt
   const dataset = await syncDataset(
     client,
     input.fixed.map((c) => ({ split: 'fixed' as const, case: c })),
+    input.suite,
   )
   const bases = new Map(input.fixed.map((c) => [c.id, c.baseSha]))
   const traceOf = (id: string) => {
