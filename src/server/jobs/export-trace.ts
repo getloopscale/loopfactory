@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { getDb } from '../db'
 import { agentRun, traceOutcome } from '../db/schema'
 import { exportTrace } from '../trace/export'
-import { OUTCOME_LABELS, outcomeToOtlp } from '../trace/outcome'
+import { isScored, OUTCOME_LABELS, outcomeToOtlp } from '../trace/outcome'
 import { loadPass } from '../trace/record'
 import { passToOtlp } from '../trace/spans'
 import { truthPayloadOf } from '../trace/truth-store'
@@ -90,7 +90,12 @@ export default defineJob('export-trace', {
       // A pass deleted since: nothing to send.
       if (!row || row.taskId === null) return
       const sent = await exportTrace(
-        outcomeToOtlp(input.runId, row.taskId, { label: input.outcome, ...row }),
+        outcomeToOtlp(input.runId, row.taskId, {
+          label: input.outcome,
+          ...row,
+          // The stored score of an unscored outcome (`cancelled`) is a placeholder: it is sent with none.
+          score: isScored(input.outcome) ? row.score : null,
+        }),
       )
       console.log(
         JSON.stringify({
