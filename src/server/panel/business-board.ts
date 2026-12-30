@@ -41,6 +41,7 @@ import type { GithubApp } from '../github/app'
 import type { Issue, ListedIssue } from '../github/issues'
 import type { IssuesApi } from '../github/issues-api'
 import type { GithubApi } from '../github/pulls'
+import { isFactoryRepository } from '../evals/cases'
 import { JOURNEYS } from '../release-check/journeys'
 import { priorityOf } from '../scheduler/order'
 import {
@@ -48,6 +49,8 @@ import {
   columnSince,
   DEFAULT_METRIC_PERIOD,
   mayTakeMoreRounds,
+  nestFollowUps,
+  notReviewedDays,
   PRIORITIES,
   REQUEST_KINDS,
   shipmentOf,
@@ -194,13 +197,18 @@ function currentPriority(
   return seen.reduce((a, b) => (b.at >= a.at ? b : a)).priority
 }
 
-/** How long a request stays in Live after it shipped, unless older ones are asked for (#1237). */
+/**
+ * How long an accepted request stays on the board after it shipped, unless older ones are asked for (#1237). A request
+ * waiting for its acceptance is never folded: it waits for a person (#1858).
+ */
 export const LIVE_RECENT_MS = 14 * 86_400_000
 
 /**
  * The board as `subject` may see it: every request for the owner and a PM, only their own for a requester. A request
- * whose issue the factory has not taken yet is queued with no task. Live holds what shipped in the last
- * `LIVE_RECENT_MS`, newest first, and every shipped request with `olderLive`. It reads and asks GitHub nothing.
+ * whose issue the factory has not taken yet is queued with no task. What shipped is newest first: every request
+ * waiting for its acceptance, and the accepted ones that shipped in the last `LIVE_RECENT_MS`, all of them with
+ * `olderLive`. A request sent back for changes is shown inside its follow-up (`nestFollowUps`). It reads and asks
+ * GitHub nothing.
  */
 export async function businessBoard(
   db: Database,
@@ -343,21 +351,29 @@ export async function businessBoard(
     const shipment = shipmentOf(card.stage === 'released' ? lastReleased?.detail : null)
     const q = asked.get(card.id)
     const answered = q?.answer != null
-    const column = businessColumn(card, { shipped: shipment.shipped, answered })
-    // When it went live: the release that shipped it.
-    const shippedAt = column === 'live' && lastReleased ? Date.parse(lastReleased.at) : null
-    return { card, list, shipment, q, answered, column, shippedAt }
+    const column = businessColumn(card, {
+      shipped: shipment.shipped,
+      answered,
+      review: reviews.get(card.id)?.kind,
+    })
+    const delivered = column === 'to_accept' || column === 'accepted'
+    // When it shipped: the release that shipped it.
+    const shippedAt = delivered && lastReleased ? Date.parse(lastReleased.at) : null
+    return { card, list, shipment, q, answered, column, delivered, shippedAt }
   })
-  // Live is about what moves: what shipped in the last two weeks, newest first, the rest only when asked for.
+  // Accepted is about what moves: what shipped in the last two weeks, newest first, the rest only when asked for.
+  // Nothing waiting for its acceptance is folded.
   const recent = (s: (typeof placed)[number]) =>
     s.shippedAt === null || now - s.shippedAt <= LIVE_RECENT_MS
   const child = (s: (typeof placed)[number]) =>
     grouped.has(keyOf(s.card.repository, s.card.issueNumber))
-  let older = placed.filter((s) => !child(s) && s.column === 'live' && !recent(s)).length
+  let older = placed.filter((s) => !child(s) && s.column === 'accepted' && !recent(s)).length
   const shaped = [
-    ...placed.filter((s) => s.column !== 'live'),
+    ...placed.filter((s) => !s.delivered),
     ...placed
-      .filter((s) => s.column === 'live' && (child(s) || olderLive || recent(s)))
+      .filter(
+        (s) => s.delivered && (s.column === 'to_accept' || child(s) || olderLive || recent(s)),
+      )
       .sort((a, b) => (b.shippedAt ?? 0) - (a.shippedAt ?? 0)),
   ]
   const places = await positions(
@@ -366,16 +382,16 @@ export async function businessBoard(
   )
   const rounds = await passedRounds(
     db,
-    shaped.flatMap(({ card, column, shipment }) =>
-      column === 'live'
-        ? shipment.versions.map((tag) => ({ repository: card.repository, tag }))
-        : [],
+    shaped.flatMap(({ card, delivered, shipment }) =>
+      delivered ? shipment.versions.map((tag) => ({ repository: card.repository, tag })) : [],
     ),
   )
 
   const individual: BusinessCard[] = shaped.map(
-    ({ card, list, shipment, q, answered, column, shippedAt }) => {
+    ({ card, list, shipment, q, answered, column, delivered, shippedAt }) => {
       const request = byIssue.get(keyOf(card.repository, card.issueNumber))
+      const review = reviews.get(card.id)
+      // An accepted request is in its column since its acceptance.
       const since =
         request?.planId && shippedAt !== null
           ? new Date(shippedAt).toISOString()
@@ -383,10 +399,14 @@ export async function businessBoard(
               list,
               column,
               card.createdAt,
-              answered ? q?.answeredAt?.toISOString() : undefined,
+              answered
+                ? q?.answeredAt?.toISOString()
+                : column === 'accepted' && review?.kind === 'accepted'
+                  ? review.at
+                  : undefined,
               request?.createdAt.toISOString(),
             )
-      const versions = column === 'live' ? shipment.versions : []
+      const versions = delivered ? shipment.versions : []
       const round = versions
         .map((tag) => rounds.get(`${card.repository.toLowerCase()}@${tag}`))
         .find((found) => found !== undefined)
@@ -394,9 +414,9 @@ export async function businessBoard(
       const unpostedQuestion = unpostedOf.get(card.id)
       return {
         taskId: card.id,
-        review: reviews.get(card.id),
+        review,
         canAskForChanges:
-          column === 'live' &&
+          column === 'to_accept' &&
           githubTasks.has(card.id) &&
           enabledNames.has(card.repository.toLowerCase()),
         repository: card.repository,
@@ -408,6 +428,7 @@ export async function businessBoard(
         column,
         since,
         stalled: stalled(column, since, now),
+        notReviewedDays: notReviewedDays(column, since, now),
         queuePosition: column === 'queued' ? (places.get(card.id) ?? null) : null,
         question:
           column === 'needs_answer' && q && !answered
@@ -423,6 +444,7 @@ export async function businessBoard(
         unpostedAnswer:
           unpostedQuestion === undefined ? null : { taskId: card.id, questionId: unpostedQuestion },
         versions,
+        inProduction: delivered && isFactoryRepository(card.repository),
         releaseCheck: round ?? null,
         mayTakeMoreRounds: mayTakeMoreRounds(labels),
         priority: currentPriority(card, observed),
@@ -452,7 +474,7 @@ export async function businessBoard(
         withCost ? group.p.costUsd : undefined,
       ),
     )
-    const old = card.column === 'live' && now - Date.parse(card.since) > LIVE_RECENT_MS
+    const old = card.column === 'accepted' && now - Date.parse(card.since) > LIVE_RECENT_MS
     if (old) older++
     if (!old || olderLive) cards.push(card)
   }
@@ -506,7 +528,13 @@ export async function businessBoard(
     periodDays: period,
     withCost,
   })
-  return { role, cards, repositories: enabled.map((r) => r.fullName), olderLive: older, metrics }
+  return {
+    role,
+    cards: nestFollowUps(cards),
+    repositories: enabled.map((r) => r.fullName),
+    olderLive: older,
+    metrics,
+  }
 }
 
 /**

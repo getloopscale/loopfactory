@@ -11,7 +11,8 @@ export const BUSINESS_COLUMNS = [
   'being_built',
   'with_engineering',
   'ready',
-  'live',
+  'to_accept',
+  'accepted',
   'cancelled',
 ] as const
 export type BusinessColumn = (typeof BUSINESS_COLUMNS)[number]
@@ -34,7 +35,7 @@ export const STAGE_COLUMN: Record<Stage, BusinessColumn> = {
   merge: 'being_built',
   pr: 'being_built',
   done: 'ready',
-  released: 'live',
+  released: 'to_accept',
   handoff: 'with_engineering',
   failed: 'with_engineering',
   cancelled: 'cancelled',
@@ -50,7 +51,7 @@ const BY_COLUMN: Record<Column, BusinessColumn> = {
   attention: 'with_engineering',
   review: 'ready',
   resolved: 'ready',
-  released: 'live',
+  released: 'to_accept',
 }
 
 /** A changesets tag, `name@version`: one package's release. */
@@ -88,12 +89,16 @@ export function shipmentOf(detail: Record<string, unknown> | null | undefined): 
 
 /**
  * What the Engineering card does not say and the business column needs: whether the last `released` event shipped
- * in a named version (`shipmentOf`), and whether the question a waiting task stopped on has its answer stored, so it
- * only waits for a worker to resume it.
+ * in a named version (`shipmentOf`), whether the question a waiting task stopped on has its answer stored, so it
+ * only waits for a worker to resume it, and the decision a person took on what shipped (#1858).
  */
-export type ColumnFacts = { shipped: boolean; answered: boolean }
+export type ColumnFacts = { shipped: boolean; answered: boolean; review?: LiveReview['kind'] }
 
-/** The one place a task's business column is decided, from what the Engineering board knows of it and `facts`. */
+/**
+ * The one place a task's business column is decided, from what the Engineering board knows of it and `facts`. What
+ * shipped waits in `to_accept` until a person decides: accepted, it is `accepted`; sent back for changes, it is still
+ * `to_accept` here and `nestFollowUps` shows it inside its follow-up instead of on its own.
+ */
 export function businessColumn(
   card: Pick<TaskCard, 'stage' | 'column'>,
   facts: ColumnFacts,
@@ -101,7 +106,41 @@ export function businessColumn(
   if (card.stage === 'cancelled') return STAGE_COLUMN.cancelled
   if (card.stage === 'released' && !facts.shipped) return 'ready'
   if (card.stage === 'waiting' && facts.answered) return 'queued'
-  return BY_COLUMN[card.column]
+  const column = BY_COLUMN[card.column]
+  return column === 'to_accept' && facts.review === 'accepted' ? 'accepted' : column
+}
+
+/**
+ * The board's cards with every request sent back for changes taken out and shown inside the card of its follow-up
+ * (#1858): it no longer waits for a decision, its follow-up does. A request whose follow-up is not on the board stays
+ * where it is, with its link to the follow-up.
+ */
+export function nestFollowUps(cards: readonly BusinessCard[]): BusinessCard[] {
+  const key = (repository: string, issueNumber: number) =>
+    `${repository.toLowerCase()}#${issueNumber}`
+  const byIssue = new Map(
+    cards.flatMap((c) =>
+      c.issueNumber === null ? [] : [[key(c.repository, c.issueNumber), c] as const],
+    ),
+  )
+  const nested = new Map<BusinessCard, NonNullable<BusinessCard['followUpOf']>>()
+  const hidden = new Set<BusinessCard>()
+  for (const c of cards) {
+    if (c.review?.kind !== 'changes') continue
+    const followUp = byIssue.get(key(c.repository, c.review.number))
+    if (!followUp || followUp === c) continue
+    hidden.add(c)
+    nested.set(followUp, {
+      issueNumber: c.issueNumber,
+      title: c.title,
+      url: c.url,
+      versions: c.versions,
+      inProduction: c.inProduction ?? false,
+    })
+  }
+  return cards
+    .filter((c) => !hidden.has(c))
+    .map((c) => (nested.has(c) ? { ...c, followUpOf: nested.get(c) } : c))
 }
 
 export type ColumnEvent = { stage: Stage; at: string; detail: Record<string, unknown> | null }
@@ -126,7 +165,7 @@ export function eventColumn(event: ColumnEvent, next?: ColumnEvent): BusinessCol
         ? 'queued'
         : 'with_engineering'
     case 'released':
-      return shipmentOf(event.detail).shipped ? 'live' : 'ready'
+      return shipmentOf(event.detail).shipped ? 'to_accept' : 'ready'
     default:
       return STAGE_COLUMN[event.stage]
   }
@@ -169,6 +208,15 @@ export function columnSince(
 /** Whether a card has waited on a person for two days or more. */
 export function stalled(column: BusinessColumn, since: string, now: number): boolean {
   return WAITING_ON_A_PERSON.includes(column) && now - Date.parse(since) >= STALLED_MS
+}
+
+/** How long a delivered request may wait for its acceptance before the board marks it as not reviewed (#1858). */
+export const UNREVIEWED_MS = 7 * 24 * 60 * 60 * 1000
+
+/** For how many whole days a card in `to_accept` has not been reviewed, once it is there for more than seven; else null. */
+export function notReviewedDays(column: BusinessColumn, since: string, now: number): number | null {
+  const waited = now - Date.parse(since)
+  return column === 'to_accept' && waited > UNREVIEWED_MS ? Math.floor(waited / 86_400_000) : null
 }
 
 /** The kinds of request the board offers, each the label its issue gets. */
@@ -250,8 +298,20 @@ export type BusinessCard = {
    * sending it again posts the comment unless GitHub has it. Its step may differ from the active question or review.
    */
   unpostedAnswer: { taskId: number; questionId: number } | null
-  /** The versions it shipped in, in "Live", from the release that shipped it. */
+  /** The versions it shipped in, in `to_accept` and `accepted`, from the release that shipped it. */
   versions: string[]
+  /** Whether those versions run in production: only for the factory's own repository, which deploys every release. */
+  inProduction?: boolean
+  /** In `to_accept`, for how many days it waits for a decision once that is more than seven; null otherwise. */
+  notReviewedDays?: number | null
+  /** The request this one follows up, sent back for changes, shown inside this card instead of on its own. */
+  followUpOf?: {
+    issueNumber: number | null
+    title: string
+    url: string
+    versions: string[]
+    inProduction: boolean
+  }
   /** A passed Release check round of the same repository and one of those versions, if one passed. */
   releaseCheck: { roundId: number; tag: string; passedAt: string } | null
   mayTakeMoreRounds: boolean
@@ -265,7 +325,7 @@ export type BusinessBoardView = {
   cards: BusinessCard[]
   /** The repositories a request may go to: the enabled ones. */
   repositories: string[]
-  /** How many live requests shipped before the recent window (#1237); they are in `cards` only when asked for. */
+  /** How many accepted requests shipped before the recent window (#1237, #1858); they are in `cards` only when asked for. */
   olderLive: number
   /** The measures of the requests this viewer sees, over the period they picked (#1195). */
   metrics: BusinessMetrics

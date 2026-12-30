@@ -284,7 +284,7 @@ describe('quantile', () => {
 
 it('counts one request from submission through the last shipment with all recorded costs', () => {
   const steps = [liveTask(4, 1, [], { costs: [1] }), liveTask(2, 12, [], { costs: [2, 3] })]
-  const group = planMetric(at(5), steps, { column: 'live', since: at(2, 12) }, 0.5)
+  const group = planMetric(at(5), steps, { column: 'to_accept', since: at(2, 12) }, 0.5)
   expect(measure([group])).toMatchObject({
     live: 1,
     open: 0,

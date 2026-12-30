@@ -4,10 +4,12 @@ import type { Database } from '../db'
 import { businessRequest, plan, planItem, task, stageEvent } from '../db/schema'
 import {
   shipmentOf,
+  notReviewedDays,
   stalled,
   type BusinessCard,
   type BusinessColumn,
 } from '../../shared/business-board'
+import { isFactoryRepository } from '../evals/cases'
 import { roleOf } from './policy'
 import { ActionRefused } from './actions'
 import { getPlan } from './work'
@@ -81,7 +83,7 @@ export function planCard(
 ): BusinessCard {
   const canOpen = canOpenPlan(subject, r)
   const filed = items.filter((i) => i.issueNumber !== null).length
-  const live = children.filter((c) => c?.column === 'live').length
+  const live = children.filter((c) => c?.column === 'to_accept' || c?.column === 'accepted').length
   const confirmed = !!p.confirmedAt
   const steps = items.map((i, index) => ({
     title: i.title,
@@ -106,13 +108,15 @@ export function planCard(
         : !confirmed || filed < items.length
           ? 'needs_answer'
           : live === items.length && live > 0
-            ? 'live'
+            ? children[0]?.review?.kind === 'accepted'
+              ? 'accepted'
+              : 'to_accept'
             : (order.find((col) => steps.some((s) => s.column === col)) ?? 'queued')
-  const anchor = column === 'live' ? children[0] : waiting
-  const since =
-    column === 'live'
-      ? new Date(Math.max(...children.map((c) => Date.parse(c!.since)))).toISOString()
-      : (children.find((c) => c?.column === column)?.since ?? p.updatedAt.toISOString())
+  const delivered = column === 'to_accept' || column === 'accepted'
+  const anchor = delivered ? children[0] : waiting
+  const since = delivered
+    ? new Date(Math.max(...children.map((c) => Date.parse(c!.since)))).toISOString()
+    : (children.find((c) => c?.column === column)?.since ?? p.updatedAt.toISOString())
   return {
     plan: {
       id: p.id,
@@ -122,7 +126,10 @@ export function planCard(
       filed,
       live,
       canOpen,
-      steps: canOpen ? steps : steps.filter((s) => s.issueNumber !== null),
+      // The plan's one review is its first step's: once accepted, every step of it is.
+      steps: (canOpen ? steps : steps.filter((s) => s.issueNumber !== null)).map((s) =>
+        column === 'accepted' && s.column === 'to_accept' ? { ...s, column } : s,
+      ),
     },
     taskId: anchor?.taskId ?? null,
     repository: r.repository,
@@ -135,12 +142,14 @@ export function planCard(
     column,
     since,
     stalled: stalled(column, since, now),
+    notReviewedDays: notReviewedDays(column, since, now),
     queuePosition: null,
     question: waiting?.question ?? null,
     unpostedAnswer: retry?.unpostedAnswer ?? null,
-    review: column === 'live' ? anchor?.review : undefined,
-    canAskForChanges: column === 'live' && anchor?.canAskForChanges,
+    review: delivered ? anchor?.review : undefined,
+    canAskForChanges: column === 'to_accept' && anchor?.canAskForChanges,
     versions: [...new Set(children.flatMap((c) => c?.versions ?? []))],
+    inProduction: delivered && isFactoryRepository(r.repository),
     releaseCheck: null,
     mayTakeMoreRounds: false,
     priority: null,

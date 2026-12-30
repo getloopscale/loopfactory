@@ -380,7 +380,8 @@ export const ptBR: Copy = {
       being_built: 'Em construção',
       with_engineering: 'Com a engenharia',
       ready: 'Pronto, esperando uma versão',
-      live: 'No ar',
+      to_accept: 'Entregues, para aceitar',
+      accepted: 'Aceitos',
       cancelled: 'Cancelada',
     },
     empty: 'Nada aqui.',
@@ -390,6 +391,7 @@ export const ptBR: Copy = {
     inColumn: (days: number, hours: number) =>
       days > 0 ? `${days}d ${hours}h nesta coluna` : `${hours}h nesta coluna`,
     stalled: 'Parado: esperando uma pessoa há dois dias ou mais',
+    notReviewed: (days: number) => `Sem revisão há ${days} dias`,
     queuePlace: (n: number) => `Número ${n} na fila`,
     withEngineering: 'Uma pessoa da engenharia está olhando.',
     mayTakeMoreRounds: 'Esse tipo de pedido costuma precisar de mais de uma rodada.',
@@ -401,7 +403,11 @@ export const ptBR: Copy = {
     alreadyOpen: (n: number) =>
       `O pedido de alteração #${n} já está aberto. Sua nova mensagem não foi publicada.`,
     followUp: (n: number) => `Pedido de alteração #${n}`,
-    version: (v: string) => `Entregue na versão ${v}`,
+    publishedIn: (v: string) => `Publicado na versão ${v}`,
+    inProductionSince: (v: string) => `Em produção desde a versão ${v}`,
+    followUpOf: (n: string, v: string) => `Continuação de ${n}, publicado na versão ${v}`,
+    followUpOfInProduction: (n: string, v: string) =>
+      `Continuação de ${n}, em produção desde a versão ${v}`,
     beingOpened: 'sendo aberto',
     unconfirmed: 'ainda não confirmado pelo GitHub',
     checkAgain: 'Verificar de novo',
