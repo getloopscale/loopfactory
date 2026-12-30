@@ -50,6 +50,7 @@ import {
   nativeStandings,
   type LoopTraceStanding,
 } from '../scoring/looptrace-store'
+import { traceDestination } from '../trace/contract'
 import { judgeEvaluatorName, nativeEvaluatorName } from '../trace/evaluators'
 import { instructionsFingerprint } from '../scoring/judge'
 import {
@@ -335,15 +336,23 @@ export async function selfImprovementBoard(
     judgeModel: model(scorer),
     fingerprint: instructionsFingerprint(scorer, model(scorer)),
   })
+  // Only what the LoopTrace the factory is on now answered is shown (#1884); nothing when tracing is off, or when its
+  // base is one the cron refuses too.
+  let destination: string | undefined
+  try {
+    destination = traceDestination(process.env)
+  } catch {
+    destination = undefined
+  }
   const calibration = calibrationsOf({
     latest: await latestCalibrations(db),
     labelled: await labelCounts(db),
     running: await runningCalibrations(db),
     current,
     falsePassMax: set.settings.falsePassMax,
-    looptrace: await loopTraceStandings(db, current),
-    native: await nativeStandings(db, current),
-    answered: await answeredDays(db, current, now),
+    looptrace: destination ? await loopTraceStandings(db, current, destination) : undefined,
+    native: destination ? await nativeStandings(db, current, destination) : undefined,
+    answered: destination ? await answeredDays(db, current, now, destination) : undefined,
     rate: rateOf(set.settings),
     now,
   })
