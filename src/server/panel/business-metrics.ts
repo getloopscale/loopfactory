@@ -22,7 +22,8 @@ export function planMetric(
   return {
     createdAt,
     steps,
-    wholeLiveAt: card.column === 'live' ? time(card.since) : null,
+    wholeLiveAt:
+      card.column === 'to_accept' || card.column === 'accepted' ? time(card.since) : null,
     review: card.review?.kind,
     events: steps.flatMap((s) => s.events),
     questions: steps.flatMap((s) => s.questions),

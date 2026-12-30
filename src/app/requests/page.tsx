@@ -37,7 +37,8 @@ const COLUMN_TONE: Record<BusinessColumn, Tone> = {
   being_built: 'primary',
   with_engineering: 'destructive',
   ready: 'info',
-  live: 'success',
+  to_accept: 'warning',
+  accepted: 'success',
   cancelled: 'neutral',
 }
 
@@ -73,13 +74,14 @@ function Board() {
   const navigate = useNavigate()
   const { t } = useCopy()
   const [period, setPeriod] = useState<MetricPeriod>(DEFAULT_METRIC_PERIOD)
-  // Live holds what shipped in the last two weeks; the older ones only when asked for (#1237).
+  // Accepted holds what shipped in the last two weeks; the older ones only when asked for (#1237). Nothing waiting for
+  // its acceptance is folded (#1858).
   const [older, setOlder] = useState(false)
   const board = useResource<BusinessBoardView>(boardPath(period, older), {
     stream: false,
     everyMs: 20_000,
   })
-  // A new period, or the other view of Live, is a new path, which `useResource` reads from nothing: the board read
+  // A new period, or the other view of Accepted, is a new path, which `useResource` reads from nothing: the board read
   // last stays until it answers, so the cards and the form, and what is typed in them, stay mounted.
   const last = useRef<BusinessBoardView>(undefined)
   if (board.data) last.current = board.data
@@ -157,7 +159,11 @@ function Board() {
                     count={cards.length}
                     className="h-full"
                   >
-                    <div data-column-scroll="" className="min-h-0 flex-1 overflow-y-auto">
+                    <div
+                      data-column-scroll=""
+                      data-column={column}
+                      className="min-h-0 flex-1 overflow-y-auto"
+                    >
                       {cards.length === 0 ? (
                         <div className="px-4 py-3">
                           <Quiet>{t.requests.empty}</Quiet>
@@ -178,7 +184,7 @@ function Board() {
                           ))}
                         </Rows>
                       )}
-                      {column === 'live' && (older || view.olderLive > 0) ? (
+                      {column === 'accepted' && (older || view.olderLive > 0) ? (
                         <div className="border-t border-border px-4 py-2">
                           <Button
                             size="sm"
@@ -203,7 +209,7 @@ function Board() {
 }
 
 /**
- * The board's path for a period of the measures and the view of Live; the default ones are the board's own path.
+ * The board's path for a period of the measures and the view of Accepted; the default ones are the board's own path.
  */
 export const boardPath = (period: MetricPeriod, older = false) => {
   const query = [
@@ -397,11 +403,18 @@ export function RequestCard({
           {t.requests.stalled}
         </p>
       ) : null}
+      {card.notReviewedDays ? (
+        <p className="flex items-center gap-1.5 text-xs text-foreground" data-not-reviewed="">
+          <span aria-hidden className="size-2 rounded-full bg-warning" />
+          {t.requests.notReviewed(card.notReviewedDays)}
+        </p>
+      ) : null}
+      {card.followUpOf ? <FollowUpOf original={card.followUpOf} /> : null}
       {card.column === 'with_engineering' ? <p>{t.requests.withEngineering}</p> : null}
-      {card.mayTakeMoreRounds && card.column !== 'live' && card.column !== 'cancelled' ? (
+      {card.mayTakeMoreRounds && !delivered(card.column) && card.column !== 'cancelled' ? (
         <p className="text-xs text-muted-foreground">{t.requests.mayTakeMoreRounds}</p>
       ) : null}
-      {card.column === 'live' ? (
+      {delivered(card.column) ? (
         <>
           <Live card={card} role={role} now={now} />
           <LiveActions card={card} role={role} onChange={onChange} />
@@ -442,6 +455,30 @@ export function RequestCard({
         <Priority taskId={card.taskId} priority={card.priority} onChanged={onChange} />
       ) : null}
     </li>
+  )
+}
+
+/** Whether a card shipped: it waits for its acceptance or was accepted. */
+const delivered = (column: BusinessColumn) => column === 'to_accept' || column === 'accepted'
+
+/** The request a follow-up was opened for, sent back for changes, shown inside the follow-up's card (#1858). */
+function FollowUpOf({ original }: { original: NonNullable<BusinessCard['followUpOf']> }) {
+  const { t } = useCopy()
+  const versions = original.versions.join(', ')
+  const name = original.issueNumber === null ? original.title : '#' + original.issueNumber
+  const text = original.inProduction
+    ? t.requests.followUpOfInProduction(name, versions)
+    : t.requests.followUpOf(name, versions)
+  return (
+    <p className="text-xs text-muted-foreground" data-follow-up-of="">
+      {original.url ? (
+        <a className="underline" href={original.url} target="_blank" rel="noreferrer">
+          {text}
+        </a>
+      ) : (
+        text
+      )}
+    </p>
   )
 }
 
@@ -500,7 +537,11 @@ function Live({
   const check = card.releaseCheck
   return (
     <div className="space-y-1">
-      <p>{t.requests.version(card.versions.join(', '))}</p>
+      <p>
+        {card.inProduction
+          ? t.requests.inProductionSince(card.versions.join(', '))
+          : t.requests.publishedIn(card.versions.join(', '))}
+      </p>
       {check ? (
         <p className="flex flex-wrap items-center gap-2 text-xs">
           <span aria-hidden className="size-2 rounded-full bg-success" />

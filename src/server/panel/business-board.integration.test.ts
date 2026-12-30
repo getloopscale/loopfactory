@@ -1098,8 +1098,8 @@ describe('answering from the board', () => {
   })
 })
 
-describe('a request that is live', () => {
-  it('is live only on a release that names its versions, with its passed round of the same repository', async () => {
+describe('a request that shipped', () => {
+  it('waits for its acceptance only on a release that names its versions, with its passed round of the same repository', async () => {
     const [round] = await getDb()
       .insert(releaseCheckRound)
       .values({ repository: 'paulo/app', tag: 'v1.2.0', sha: 'abc', mode: 'auto', state: 'passed' })
@@ -1121,12 +1121,13 @@ describe('a request that is live', () => {
     const cards = await cardsOf(PM)
     const of = (n: number) => cards.find((c) => c.issueNumber === n)
     expect(of(1)).toMatchObject({
-      column: 'live',
+      column: 'to_accept',
+      inProduction: false,
       versions: ['v1.2.0'],
       releaseCheck: { roundId: round.id, tag: 'v1.2.0' },
     })
     expect(of(2)).toMatchObject({ column: 'ready', versions: [], releaseCheck: null })
-    expect(of(3)).toMatchObject({ column: 'live', versions: ['v1.3.0'], releaseCheck: null })
+    expect(of(3)).toMatchObject({ column: 'to_accept', versions: ['v1.3.0'], releaseCheck: null })
     expect(of(4)).toMatchObject({ column: 'ready', versions: [] })
   })
 
@@ -1145,13 +1146,13 @@ describe('a request that is live', () => {
       { stage: 'released', detail: { tag: 'a@1.0.0, b@2.0.0', versions: ['a@1.0.0'] } },
     ])
     expect((await cardsOf(PM))[0]).toMatchObject({
-      column: 'live',
+      column: 'to_accept',
       versions: ['a@1.0.0'],
       releaseCheck: null,
     })
   })
 
-  it('holds only what went live in the last 14 days, newest first, and the older ones when asked (#1237)', async () => {
+  it('holds only what was accepted and shipped in the last 14 days, newest first, and the older ones when asked (#1237)', async () => {
     const DAY = 86_400_000
     const now = Date.now()
     const merged = { stage: 'done', detail: { mergedSha: 'm' } }
@@ -1160,13 +1161,19 @@ describe('a request that is live', () => {
       detail: { tag: `v1.${days}.0` },
       at: new Date(now - days * DAY),
     })
-    await aTask(10, ['intake', merged, shippedAgo(40)])
-    await aTask(11, ['intake', merged, shippedAgo(3)])
-    await aTask(12, ['intake', merged, shippedAgo(1)])
-    await aTask(13, ['intake', merged, shippedAgo(14)])
+    const accepted = [
+      await aTask(10, ['intake', merged, shippedAgo(40)]),
+      await aTask(11, ['intake', merged, shippedAgo(3)]),
+      await aTask(12, ['intake', merged, shippedAgo(1)]),
+      await aTask(13, ['intake', merged, shippedAgo(14)]),
+    ]
     await aTask(14, ['intake', 'build'])
+    for (const taskId of accepted)
+      await getDb()
+        .insert(businessReview)
+        .values({ taskId, actor: 'pm', at: new Date(now) })
     const live = (view: { cards: { column: string; issueNumber: number | null }[] }) =>
-      view.cards.filter((c) => c.column === 'live').map((c) => c.issueNumber)
+      view.cards.filter((c) => c.column === 'accepted').map((c) => c.issueNumber)
 
     const recent = await businessBoard(getDb(), PM as never, now)
     expect(live(recent)).toEqual([12, 11, 13])
@@ -1178,7 +1185,28 @@ describe('a request that is live', () => {
     expect(all.olderLive).toBe(1)
   })
 
-  it('shows a requester only their own older live requests', async () => {
+  it('never folds a request waiting for its acceptance, and marks it not reviewed past seven days (#1858)', async () => {
+    const DAY = 86_400_000
+    const now = Date.now()
+    const merged = { stage: 'done', detail: { mergedSha: 'm' } }
+    await aTask(20, [
+      'intake',
+      merged,
+      { stage: 'released', detail: { tag: 'v1.0.0' }, at: new Date(now - 20 * DAY) },
+    ])
+    await aTask(21, [
+      'intake',
+      merged,
+      { stage: 'released', detail: { tag: 'v1.1.0' }, at: new Date(now - 3 * DAY) },
+    ])
+    const view = await businessBoard(getDb(), PM as never, now)
+    expect(view.olderLive).toBe(0)
+    const of = (n: number) => view.cards.find((c) => c.issueNumber === n)
+    expect(of(20)).toMatchObject({ column: 'to_accept', notReviewedDays: 20 })
+    expect(of(21)).toMatchObject({ column: 'to_accept', notReviewedDays: null })
+  })
+
+  it('shows a requester only their own older accepted requests', async () => {
     const DAY = 86_400_000
     const now = Date.now()
     const merged = { stage: 'done', detail: { mergedSha: 'm' } }
@@ -1186,8 +1214,13 @@ describe('a request that is live', () => {
     const { deps } = github()
     await createRequest(deps, ALICE, request())
     await createRequest(deps, BOB, { ...request(), title: 'Bob' })
-    await aTask(100, ['intake', merged, old])
-    await aTask(101, ['intake', merged, old])
+    for (const taskId of [
+      await aTask(100, ['intake', merged, old]),
+      await aTask(101, ['intake', merged, old]),
+    ])
+      await getDb()
+        .insert(businessReview)
+        .values({ taskId, actor: 'pm', at: new Date(now) })
     const view = await businessBoard(getDb(), ALICE as never, now, undefined, { olderLive: true })
     expect(view.cards.map((c) => c.issueNumber)).toEqual([100])
     expect(view.olderLive).toBe(1)
@@ -1263,14 +1296,12 @@ describe('reviewing a live request', () => {
     })
     expect(world.issues[1].body.split('\n\n')[0]).toBe(plain(changes.note))
     const view = await businessBoard(getDb(), ALICE)
-    expect(view.cards.find((c) => c.taskId === id)?.review).toMatchObject({
-      kind: 'changes',
-      number: 101,
-      url: 'https://github.com/Paulo/App/issues/101',
-    })
+    // The original waits for no decision now: it is shown inside its follow-up (#1858).
+    expect(view.cards.find((c) => c.taskId === id)).toBeUndefined()
     expect(view.cards.find((c) => c.issueNumber === 101)).toMatchObject({
       column: 'queued',
       mine: true,
+      followUpOf: { issueNumber: 100, versions: ['v1.2.0'], inProduction: false },
     })
     expect(view.metrics.reviews.changes).toBe(1)
     expect(await cardsOf(BOB)).toHaveLength(0)
@@ -1740,7 +1771,7 @@ describe('plans inside Requests', () => {
     expect(byTitle(1)?.column).toBe('needs_answer')
     expect(byTitle(2)?.column).toBe('with_engineering')
     expect(byTitle(3)?.plan).toMatchObject({ confirmed: true, filed: 1, total: 2 })
-    expect(byTitle(4)).toMatchObject({ column: 'live', plan: { total: 1, live: 1 } })
+    expect(byTitle(4)).toMatchObject({ column: 'to_accept', plan: { total: 1, live: 1 } })
     expect((await requestPlan(db, OWNER, rows[4].id)).goal).toContain('Private details')
     expect((await cardsOf(VIEWER)).map((c) => c.title)).not.toContain('Goal 1')
     expect(
@@ -1778,7 +1809,7 @@ describe('plans inside Requests', () => {
     expect((await createPlanIssues(work, legacy.id, { start: true })).created).toEqual([100])
     await aTask(100, [{ stage: 'released', detail: { tag: 'v2' } }])
     const [card] = await cardsOf(OWNER)
-    expect(card.column).toBe('live')
+    expect(card.column).toBe('to_accept')
     expect(card.review).toBeUndefined()
     expect((await businessBoard(db, OWNER)).metrics.reviews.accepted).toBe(0)
     expect(await reviewLive(deps, OWNER, first, { kind: 'accept' })).toMatchObject({
@@ -1917,7 +1948,7 @@ describe('plans inside Requests', () => {
       )
     const board = await businessBoard(getDb(), ALICE)
     expect(board.cards).toMatchObject([
-      { column: 'live', taskId: first, plan: { total: 2, live: 2 } },
+      { column: 'to_accept', taskId: first, plan: { total: 2, live: 2 } },
     ])
     expect(board.metrics).toMatchObject({ live: 1, open: 0, requestToLive: { medianMs: 3 * day } })
     expect(board.metrics).not.toHaveProperty('costPerRequest')
@@ -1945,7 +1976,7 @@ describe('plans inside Requests', () => {
     await db.insert(requestAnswer).values({ questionId: pending.id, actor: ALICE.actor })
     const retry = { taskId: second.id, questionId: pending.id }
     expect((await cardsOf(ALICE))[0]).toMatchObject({
-      column: 'live',
+      column: 'to_accept',
       taskId: first,
       unpostedAnswer: retry,
     })

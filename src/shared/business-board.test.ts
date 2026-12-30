@@ -7,10 +7,14 @@ import {
   columnSince,
   eventColumn,
   mayTakeMoreRounds,
+  nestFollowUps,
+  notReviewedDays,
   shipmentOf,
   STAGE_COLUMN,
   STALLED_MS,
   stalled,
+  UNREVIEWED_MS,
+  type BusinessCard,
   type BusinessColumn,
   type ColumnEvent,
 } from './business-board'
@@ -26,10 +30,11 @@ function everyCard() {
         for (const integrated of [false, true])
           for (const shipped of [false, true])
             for (const answered of [false, true])
-              cards.push({
-                card: { stage, column: columnOf(stage, retryable, { resolved, integrated }) },
-                facts: { shipped, answered },
-              })
+              for (const review of [undefined, 'accepted', 'changes'] as const)
+                cards.push({
+                  card: { stage, column: columnOf(stage, retryable, { resolved, integrated }) },
+                  facts: { shipped, answered, review },
+                })
   return cards
 }
 
@@ -43,7 +48,7 @@ const LANE_COLUMNS: Record<Lane, BusinessColumn[]> = {
   building: ['being_built'],
   integrating: ['being_built'],
   awaiting_release: ['ready'],
-  released: ['live', 'ready'],
+  released: ['to_accept', 'accepted', 'ready'],
   cancelled: ['cancelled'],
 }
 
@@ -81,12 +86,86 @@ describe('the business column of a task', () => {
       businessColumn({ stage: 'failed', column: columnOf('failed', 'environment') }, facts),
     ).toBe('queued')
     expect(at('done', { integrated: true })).toBe('ready')
-    expect(at('released')).toBe('live')
+    expect(at('released')).toBe('to_accept')
   })
 
-  it('keeps a release that did not ship out of Live, and an answered question out of Needs your answer', () => {
+  it('keeps a release that did not ship out of the delivered columns, and an answered question out of Needs your answer', () => {
     expect(at2('released', { shipped: false, answered: false })).toBe('ready')
     expect(at2('waiting', { shipped: true, answered: true })).toBe('queued')
+  })
+})
+
+describe('a delivered request (#1858)', () => {
+  const shipped = (review?: 'accepted' | 'changes') =>
+    businessColumn(
+      { stage: 'released', column: columnOf('released') },
+      { shipped: true, answered: false, review },
+    )
+  const card = (over: Partial<BusinessCard>): BusinessCard => ({
+    taskId: 1,
+    repository: 'paulo/app',
+    issueNumber: 7,
+    opening: null,
+    claim: null,
+    url: 'https://github.com/paulo/app/issues/7',
+    title: 'Export',
+    column: 'queued',
+    since: '2026-12-01T00:00:00Z',
+    stalled: false,
+    queuePosition: null,
+    question: null,
+    unpostedAnswer: null,
+    versions: [],
+    releaseCheck: null,
+    mayTakeMoreRounds: false,
+    priority: null,
+    mine: false,
+    ...over,
+  })
+
+  it('waits in to accept with no review, is accepted once accepted, and sent back for changes is in neither but inside its follow-up', () => {
+    expect(shipped()).toBe('to_accept')
+    expect(shipped('accepted')).toBe('accepted')
+    const original = card({
+      column: shipped('changes'),
+      versions: ['v1.2.0'],
+      review: { kind: 'changes', number: 9, url: 'https://github.com/Paulo/App/issues/9' },
+    })
+    const followUp = card({ taskId: null, issueNumber: 9, title: 'Changes to #7 (v1.2.0)' })
+    const accepted = card({
+      taskId: 3,
+      issueNumber: 3,
+      column: shipped('accepted'),
+      review: { kind: 'accepted', actor: 'Alice', at: '2026-12-02T00:00:00Z' },
+    })
+    const cards = nestFollowUps([original, followUp, accepted])
+    expect(cards.map((c) => c.issueNumber)).toEqual([9, 3])
+    expect(cards.filter((c) => c.column === 'to_accept')).toEqual([])
+    expect(cards.find((c) => c.column === 'accepted')?.issueNumber).toBe(3)
+    expect(cards[0].followUpOf).toEqual({
+      issueNumber: 7,
+      title: 'Export',
+      url: 'https://github.com/paulo/app/issues/7',
+      versions: ['v1.2.0'],
+      inProduction: false,
+    })
+  })
+
+  it('keeps a request sent back for changes in place when its follow-up is not on the board', () => {
+    const original = card({
+      column: 'to_accept',
+      review: { kind: 'changes', number: 9, url: 'u' },
+    })
+    expect(nestFollowUps([original])).toEqual([original])
+  })
+
+  it('marks a request not reviewed only in to accept, after seven days, with its days', () => {
+    const since = '2026-12-01T00:00:00Z'
+    const t = Date.parse(since)
+    expect(notReviewedDays('to_accept', since, t + UNREVIEWED_MS)).toBeNull()
+    expect(notReviewedDays('to_accept', since, t + UNREVIEWED_MS + 1)).toBe(7)
+    expect(notReviewedDays('to_accept', since, t + 20 * 86_400_000)).toBe(20)
+    expect(notReviewedDays('accepted', since, t + 20 * 86_400_000)).toBeNull()
   })
 })
 
@@ -154,7 +233,7 @@ describe('how long a card is in its column', () => {
     const released = [...integrated, e('released', '03T00:00:00', { releaseError: 'failed' })]
     expect(columnSince(released, 'ready', 'x')).toBe('2026-12-02T05:00:00Z')
     const shipped = [...released, e('released', '04T00:00:00', { tag: 'v2' })]
-    expect(columnSince(shipped, 'live', 'x')).toBe('2026-12-04T00:00:00Z')
+    expect(columnSince(shipped, 'to_accept', 'x')).toBe('2026-12-04T00:00:00Z')
   })
 
   it('counts a task a person resolved as Ready from the resolution, and keeps it there through a release that did not ship', () => {
@@ -226,7 +305,7 @@ describe('how long a card is in its column', () => {
   it('reads each event the way the card is read', () => {
     expect(eventColumn(e('done', '01T00:00:00', { unchanged: true }))).toBe('ready')
     expect(eventColumn(e('done', '01T00:00:00'))).toBe('being_built')
-    expect(eventColumn(e('released', '01T00:00:00', { tag: 'v1' }))).toBe('live')
+    expect(eventColumn(e('released', '01T00:00:00', { tag: 'v1' }))).toBe('to_accept')
     expect(eventColumn(e('released', '01T00:00:00', { resolvedSha: 'a' }))).toBe('ready')
     const failed = e('failed', '01T00:00:00', { quota: true })
     expect(eventColumn(failed, e('intake', '01T01:00:00', { automatic: true }))).toBe('queued')
