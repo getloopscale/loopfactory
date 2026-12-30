@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
+import { parseClaudeResult } from '../factory/harness-claude'
+
 import { passToOtlp, sessionOf, spanIdOf, traceIdOf, type PassEvent, type PassRun } from './spans'
 
 const run: PassRun = {
@@ -68,6 +70,45 @@ describe('passToOtlp', () => {
     expect(attr(unmeasured!, 'gen_ai.usage.cost')).toBeUndefined()
     const [, child] = spans()
     expect(attr(child!, 'gen_ai.usage.cost')).toBeUndefined()
+  })
+
+  it('sends no cache counts and the whole input when the pass reported none', () => {
+    const [root] = spans(passToOtlp({ ...run, cacheReadTokens: null }, task, events))
+    expect(attr(root!, 'gen_ai.usage.input_tokens')).toEqual({ intValue: '100' })
+    expect(attr(root!, 'gen_ai.usage.cache_read_input_tokens')).toBeUndefined()
+    expect(attr(root!, 'gen_ai.usage.cache_creation_input_tokens')).toBeUndefined()
+  })
+
+  it('a Claude pass with cache reads sends the three input counts apart, adding up to its input', () => {
+    const result = parseClaudeResult(
+      0,
+      JSON.stringify({
+        result: 'done',
+        usage: {
+          input_tokens: 10,
+          cache_creation_input_tokens: 20,
+          cache_read_input_tokens: 30,
+          output_tokens: 7,
+        },
+      }),
+      '',
+    )
+    const claudeRun: PassRun = {
+      ...run,
+      tokensIn: result.tokensIn ?? null,
+      tokensOut: result.tokensOut ?? null,
+      cacheReadTokens: result.cacheReadTokens ?? null,
+      cacheCreationTokens: result.cacheCreationTokens ?? null,
+    }
+    const [root] = spans(passToOtlp(claudeRun, task, events))
+    const counts = [
+      'gen_ai.usage.input_tokens',
+      'gen_ai.usage.cache_read_input_tokens',
+      'gen_ai.usage.cache_creation_input_tokens',
+    ].map((key) => Number((attr(root!, key) as { intValue: string }).intValue))
+    expect(counts).toEqual([10, 30, 20])
+    expect(counts.reduce((a, b) => a + b, 0)).toBe(result.tokensIn)
+    expect(result.tokensIn).toBe(60)
   })
 
   it('gives the same ids for the same pass, and other ids for another', () => {
