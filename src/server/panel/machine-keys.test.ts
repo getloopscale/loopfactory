@@ -99,7 +99,6 @@ describe('recognising a key', () => {
 })
 
 describe('what each scope reaches', () => {
-  const CHAT = '0b6f3a52-6a1e-4c1d-9a4e-2f1c8d7e5b90'
   const cases: [string, string, Record<(typeof MACHINE_KEY_SCOPES)[number], boolean>][] = [
     ['GET', '/api/panel/tasks', { self_deploy_gate: true, release_check: true, operator: true }],
     ['GET', '/api/panel/tasks/7', { self_deploy_gate: true, release_check: true, operator: true }],
@@ -171,51 +170,32 @@ describe('what each scope reaches', () => {
       '/api/panel/tasks/7/cancel',
       { self_deploy_gate: false, release_check: false, operator: true },
     ],
-    ['POST', '/api/agents/chat', { self_deploy_gate: false, release_check: true, operator: false }],
+    [
+      'POST',
+      '/api/agents/chat',
+      { self_deploy_gate: false, release_check: false, operator: false },
+    ],
+    // The chat runs its tools as the owner, with no scope check of its own: no key reaches it, its approvals or
+    // the conversation it writes (#1815).
     [
       'POST',
       '/api/agents/chat-codex',
-      { self_deploy_gate: false, release_check: true, operator: false },
+      { self_deploy_gate: false, release_check: false, operator: false },
     ],
     [
       'POST',
-      '/api/agents/chat/approve/abc123',
-      { self_deploy_gate: false, release_check: true, operator: false },
-    ],
-    [
-      'GET',
       '/api/agents/chat/approve/abc123',
       { self_deploy_gate: false, release_check: false, operator: false },
     ],
     [
       'POST',
-      '/api/agents/guide-board/approve/abc123',
+      '/api/agents/chat-codex/approve/abc123',
       { self_deploy_gate: false, release_check: false, operator: false },
     ],
-    [
-      'POST',
-      '/api/agents/guide-board',
-      { self_deploy_gate: false, release_check: false, operator: false },
-    ],
-    ['POST', '/api/panel/chats', { self_deploy_gate: false, release_check: true, operator: true }],
+    ['POST', '/api/panel/chats', { self_deploy_gate: false, release_check: false, operator: true }],
     [
       'PUT',
-      `/api/panel/chats/${CHAT}`,
-      { self_deploy_gate: false, release_check: true, operator: true },
-    ],
-    [
-      'PUT',
-      `/api/panel/chats/${CHAT}/messages`,
-      { self_deploy_gate: false, release_check: true, operator: true },
-    ],
-    [
-      'PUT',
-      '/api/panel/chats/not-a-chat/messages',
-      { self_deploy_gate: false, release_check: false, operator: true },
-    ],
-    [
-      'DELETE',
-      `/api/panel/chats/${CHAT}`,
+      '/api/panel/chats/0b6f3a52-6a1e-4c1d-9a4e-2f1c8d7e5b90/messages',
       { self_deploy_gate: false, release_check: false, operator: true },
     ],
     [

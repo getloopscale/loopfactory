@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import { journeyPrompt, reproducePrompt, verificationPrompt } from '../agents/prompts/release-check'
+import {
+  explorationPrompt,
+  journeyPrompt,
+  reproducePrompt,
+  verificationPrompt,
+} from '../agents/prompts/release-check'
 
 import { DELIBERATE_FAILURES, JOURNEYS, PROOF_PREFIXES } from './journeys'
 
@@ -226,4 +231,20 @@ it.each([
   expect(instructions).toContain(fallback)
   expect(instructions).toContain('your own observations')
   expect(prompt).not.toContain('unrelated stored field')
+})
+
+it('keeps every pass off the panel chat, which no machine key reaches, and never reports its refusal (#1815)', () => {
+  const staging = { url: 'https://staging.example', repositories: ['o/test'] }
+  const finding = { title: 't', steps: 's', expected: 'e', actual: 'a' }
+  const prompts = [
+    ...JOURNEYS.map((journey) => journeyPrompt(staging, journey)),
+    explorationPrompt(staging, JOURNEYS),
+    reproducePrompt(staging, finding),
+    verificationPrompt(staging, finding),
+  ]
+  for (const prompt of prompts) {
+    expect(prompt).toMatch(/Do not use the panel's chat/)
+    expect(prompt).toMatch(/refusal there is not a finding/)
+    expect(prompt).toMatch(/open an issue.*New job/)
+  }
 })
