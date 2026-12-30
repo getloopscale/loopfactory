@@ -112,4 +112,19 @@ describe('tagTrace', () => {
       tagTrace('abc', ['reverted'], { FACTORY_TRACE_BASE_URL: BASE }, send as never),
     ).rejects.toThrow('404')
   })
+  it('a 429 with Retry-After is a rate limit, not a failure', async () => {
+    const send = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 429,
+      headers: new Headers({ 'retry-after': '30' }),
+    })
+    const error = await tagTrace(
+      'abc',
+      ['reverted'],
+      { FACTORY_TRACE_BASE_URL: BASE },
+      send as never,
+    ).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(TraceRateLimited)
+    expect((error as TraceRateLimited).retryAfterMs).toBe(30_000)
+  })
 })
