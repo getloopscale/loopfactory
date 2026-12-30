@@ -22,6 +22,14 @@ describe('personas', () => {
     expect(personaPreamble(role)).toContain(p.name)
   })
 
+  it('has the builder name what the issue asked that it left out, and why (#1850)', () => {
+    const plan = { files: [], order: [], risks: [], proof: [], outOfScope: [] }
+    const clause = 'what the issue asked that was left out and why'
+    expect(PERSONAS.builder.voice).toContain(clause)
+    expect(buildPrompt(issue)).toContain(clause)
+    expect(givenPlanPrompt(issue, plan, 'codex')).toContain(clause)
+  })
+
   it('has distinct names', () => {
     const names = PERSONA_ROLES.map((r) => PERSONAS[r].name)
     expect(new Set(names).size).toBe(names.length)
