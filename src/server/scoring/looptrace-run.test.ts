@@ -61,6 +61,7 @@ function looptrace(answer: (call: Call, n: number) => Promise<RunAnswer> | RunAn
   const jobs: string[] = []
   let job: RunJob = { id: 'job-1', status: 'running' }
   const judges: LoopTraceJudges = {
+    destination: 'looptrace.test:4320',
     evaluations: async () => {
       throw new Error('not used')
     },
@@ -68,6 +69,12 @@ function looptrace(answer: (call: Call, n: number) => Promise<RunAnswer> | RunAn
       throw new Error('not used')
     },
     nativeEvaluator: async () => {
+      throw new Error('not used')
+    },
+    listEvaluators: async () => {
+      throw new Error('not used')
+    },
+    stopAutoRun: async () => {
       throw new Error('not used')
     },
     calibrate: async () => {

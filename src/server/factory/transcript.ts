@@ -92,8 +92,9 @@ function codexItem(item: Json): AgentEvent[] {
     const used: AgentEvent = { kind: 'tool_use', tool: 'shell', content: text(item.command) }
     const output = text(item.aggregated_output)
     const code = typeof item.exit_code === 'number' ? item.exit_code : 0
-    if (code !== 0) return [used, { kind: 'error', content: output || `exited ${code}` }]
-    return [used, { kind: 'tool_result', content: output }]
+    if (code !== 0)
+      return [used, { kind: 'error', tool: 'shell', content: output || `exited ${code}` }]
+    return [used, { kind: 'tool_result', tool: 'shell', content: output }]
   }
   if (item.type === 'file_change' && Array.isArray(item.changes)) {
     const changes = item.changes

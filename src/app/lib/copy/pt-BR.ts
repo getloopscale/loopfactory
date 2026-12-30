@@ -31,6 +31,7 @@ const TRIED: DoctorTriedSentences = {
   merge_queue: (v) => `ler os rulesets de ${v.branches} em ${v.repo}`,
   proofs: (v) => `ler as provas dos checks de ${v.repo}`,
   file: (v) => `ler ${v.path} em ${v.ref} de ${v.repo}`,
+  looptrace: (v) => `ler a versão e a prontidão do LoopTrace atrás do Console em ${v.urls}`,
 }
 
 /** What was tried, in Portuguese when the code is one this panel knows, and as the server said it otherwise. */
@@ -931,6 +932,7 @@ export const ptBR: Copy = {
     preRelease: (tag: string) => `Pré-lançamento ${tag}`,
     release: (tag: string) => `Lançamento ${tag}`,
     pullRequest: 'Pull request',
+    traceSession: 'Sessão no LoopTrace',
     questions: 'Perguntas',
     replyHint: 'Responda em um comentário na issue, como alguém com permissão de escrita.',
     answered: (by: string, answer: string) => `${by} respondeu: ${answer}`,
@@ -1379,6 +1381,27 @@ export const ptBR: Copy = {
       },
       ok_openrouter_unused: {
         cause: () => `Nenhum assistente do painel usa a OpenRouter.`,
+        repair: () => '',
+      },
+      looptrace_other_version: {
+        cause: (v) =>
+          `O LoopTrace atrás do Console é ${v.version} (${v.gitSha}), e o contrato da fábrica é conferido com a cópia gravada de ${v.recordedVersion} (${v.recordedSha}).${v.ready === 'no' ? ' Ele não está pronto.' : ''}`,
+        repair: () =>
+          'Grave de novo o documento OpenAPI do LoopTrace da versão que o Console serve, e confira as rotas da fábrica com ele.',
+      },
+      looptrace_not_ready: {
+        cause: (v) =>
+          `O LoopTrace atrás do Console é ${v.version} (${v.gitSha}), a versão gravada, e respondeu que não está pronto.`,
+        repair: () =>
+          'Verifique o LoopTrace atrás do Console; traces e juízes esperam até ele ficar pronto.',
+      },
+      ok_looptrace: {
+        cause: (v) =>
+          `O LoopTrace atrás do Console é ${v.version} (${v.gitSha}), está pronto e na versão gravada ${v.recordedVersion} (${v.recordedSha}).`,
+        repair: () => '',
+      },
+      ok_looptrace_off: {
+        cause: () => 'A fábrica não envia ao LoopTrace.',
         repair: () => '',
       },
       security_model_missing: {

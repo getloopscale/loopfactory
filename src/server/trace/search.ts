@@ -13,7 +13,7 @@ import {
   TRACE_ROUTES,
   type TraceEnv,
 } from './contract'
-import { traceIdOf } from './spans'
+import { passSpanName, sessionOf, traceIdOf } from './spans'
 
 export const PAGE_SIZE = 20
 
@@ -91,6 +91,18 @@ const taskOf = (session: string | null | undefined): number | undefined => {
   return match ? Number(match[1]) : undefined
 }
 
+/**
+ * LoopTrace's `span_query` for the repository and role filters: `attr:factory.repository=<repo>` matches the
+ * attribute every pass span carries, `name:"<role> pass"` the pass span's name. Empty with neither filter.
+ */
+export const spanQuery = (query: Pick<HistoryQuery, 'repository' | 'role'>): string =>
+  [
+    query.repository ? `attr:factory.repository=${query.repository}` : '',
+    query.role ? `name:"${passSpanName(query.role)}"` : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+
 async function readPage(
   base: string,
   query: HistoryQuery,
@@ -104,6 +116,8 @@ async function readPage(
     limit: String(PAGE_SIZE),
     offset: String(offset),
   })
+  const filter = spanQuery(query)
+  if (filter) params.set('span_query', filter)
   if (query.from) params.set('from', query.from)
   if (query.to) params.set('to', query.to)
   let response: Response
@@ -123,12 +137,25 @@ async function readPage(
   return parsed.data.traces
 }
 
+/** The console's address, `FACTORY_TRACE_UI_URL` without its trailing slashes, or null when it is not set. */
+const consoleUi = (env: TraceEnv): string | null => {
+  const ui = env.FACTORY_TRACE_UI_URL?.trim()
+  return ui ? ui.replace(/\/+$/, '') : null
+}
+
 /** The console page of a trace, under `FACTORY_TRACE_UI_URL` (the console's address). */
 const traceLink = (id: string, env: TraceEnv): string | null => {
-  const ui = env.FACTORY_TRACE_UI_URL?.trim()
-  return ui
-    ? `${ui.replace(/\/+$/, '')}/observability/traces?trace=${encodeURIComponent(id)}`
-    : null
+  const ui = consoleUi(env)
+  return ui ? `${ui}/observability/traces?trace=${encodeURIComponent(id)}` : null
+}
+
+/**
+ * The console page of a task's session (`task:<id>`, the `session.id` of every span of its passes), under
+ * `FACTORY_TRACE_UI_URL`; null when it is not set (#1898).
+ */
+export const sessionLink = (taskId: number, env: TraceEnv = process.env): string | null => {
+  const ui = consoleUi(env)
+  return ui ? `${ui}/observability/sessions?session=${encodeURIComponent(sessionOf(taskId))}` : null
 }
 
 /** An ISO time from a string of nanoseconds since the epoch. */
@@ -137,8 +164,9 @@ const isoOfNanos = (nanos: string): string =>
 
 /**
  * Searches Looptrace for the passes whose content matches, in its order, as the tasks they belong to. A trace
- * whose session names no known task is dropped. One page is one Looptrace page; the repository and role filters
- * apply after it answers, so a page can be short while `hasMore` says Looptrace has more.
+ * whose session names no known task is dropped. One page is one Looptrace page. The repository and role filters
+ * go to Looptrace as `span_query`, so it pages over matching traces only; they apply again after it answers, so a
+ * Looptrace that ignores them gives a short page rather than passes of another repository or role.
  */
 export async function searchHistory(
   query: HistoryQuery,

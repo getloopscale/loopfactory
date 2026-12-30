@@ -74,6 +74,8 @@ const evaluatorOf = (scorer: ScorerKey, judgeModel = 'judge-model') =>
     fingerprint: instructionsFingerprint(scorer, judgeModel),
   })
 const EFFICIENCY = evaluatorOf('efficiency')
+/** The LoopTrace the tests run on: the host of the stub's base, as `traceDestination` gives it (#1884). */
+const here = () => new URL(process.env.FACTORY_TRACE_BASE_URL!).host
 
 /** A calibration record as LoopTrace answers it, with every field of `CalibrationRecord`. */
 function record(over: Partial<CalibrationAnswer & Record<string, unknown>> = {}) {
@@ -129,6 +131,8 @@ let seen: Seen[]
 /** What the stub answers a calibration with, or a status code for a refusal. */
 let calibration: (name: string) => ReturnType<typeof record> | number
 let evaluator: (name: string) => ReturnType<typeof evaluatorRecord>
+/** The evaluators the stub holds by name, as LoopTrace does (#1885): POST upserts, GET lists, PUT changes one. */
+let held: Map<string, ReturnType<typeof evaluatorRecord>>
 /** What the stub answers a run with (#1754): a status code and its headers for a refusal. */
 let runAnswer: (
   traceIds: string[],
@@ -165,6 +169,7 @@ beforeEach(async () => {
   queued.length = 0
   enqueueInTransaction.mockClear()
   seen = []
+  held = new Map()
   calibration = () => record()
   runAnswer = (traceIds) => ({
     evaluator: 'e',
@@ -193,7 +198,27 @@ beforeEach(async () => {
       seen.push({ method: req.method!, path, auth: req.headers.authorization, body })
       res.setHeader('content-type', 'application/json')
       if (req.method === 'POST' && path === '/v1/lens/evaluators') {
-        res.end(JSON.stringify(evaluator((body as { name: string }).name)))
+        const made = evaluator((body as { name: string }).name)
+        held.set(made.name, made)
+        res.end(JSON.stringify(made))
+        return
+      }
+      if (req.method === 'GET' && path === '/v1/lens/evaluators') {
+        res.end(JSON.stringify({ evaluators: [...held.values()] }))
+        return
+      }
+      const updated = /^\/v1\/lens\/evaluators\/([^/]+)$/.exec(path)
+      if (req.method === 'PUT' && updated) {
+        const id = decodeURIComponent(updated[1]!)
+        const found = [...held.values()].find((e) => e.id === id)
+        if (!found) {
+          res.statusCode = 404
+          res.end('{"code":"NOT_FOUND","message":"no evaluator"}')
+          return
+        }
+        const changed = { ...found, ...(body as Record<string, unknown>) }
+        held.set(changed.name, changed)
+        res.end(JSON.stringify(changed))
         return
       }
       if (req.method === 'POST' && path === '/v1/lens/traces') {
@@ -929,6 +954,7 @@ describe('only a judge LoopTrace calibrates against its own truth files in auto 
         fromAt: new Date(NOW.getTime() - 30 * 24 * HOUR),
         toAt: NOW,
         evaluatorId: 'ev-efficiency',
+        destination: here(),
         looptraceId: 'cal-0',
         n: 40,
         abstained: 1,
@@ -1145,7 +1171,7 @@ describe('LoopTrace runs each Decisions judge by itself too, side by side, and f
           : 'judge-model'
       return { judgeModel, fingerprint: instructionsFingerprint(scorer, judgeModel) }
     }
-    const exported = (await loopTraceStandings(getDb(), current)).get('efficiency')!
+    const exported = (await loopTraceStandings(getDb(), current, here())).get('efficiency')!
     expect([exported.deciding.evaluatorName, exported.deciding.looptraceId]).toEqual([
       EXPORTED,
       'cal-1',
@@ -1154,7 +1180,7 @@ describe('LoopTrace runs each Decisions judge by itself too, side by side, and f
       EXPORTED,
       'unreached',
     ])
-    const native = (await nativeStandings(getDb(), current)).get('efficiency')!
+    const native = (await nativeStandings(getDb(), current, here())).get('efficiency')!
     expect([native.deciding.evaluatorName, native.deciding.looptraceId]).toEqual([
       NATIVE,
       'cal-native-2',
@@ -1192,6 +1218,133 @@ describe('LoopTrace runs each Decisions judge by itself too, side by side, and f
     ).toBe(true)
     const [proposal] = await proposals()
     expect(proposal).toMatchObject({ mode: 'auto', issueNumber: 71 })
+  })
+})
+
+describe('a move to another LoopTrace asks there on its first pass (#1884)', () => {
+  const judge = {
+    judgeModel: DECISIONS_JUDGE_MODEL,
+    fingerprint: instructionsFingerprint('efficiency', DECISIONS_JUDGE_MODEL),
+  }
+  const EXPORTED = judgeEvaluatorName('efficiency', judge)
+  const NATIVE = nativeEvaluatorName('efficiency', judge)
+  /** The LoopTrace the factory was on before the move. */
+  const OLD = 'old-looptrace.example:4320'
+  const onDecisions = (fake: Fake) =>
+    fake.deps({
+      modelOf: (scorer) =>
+        scorer === 'efficiency' || scorer === 'task_compliance'
+          ? DECISIONS_JUDGE_MODEL
+          : 'judge-model',
+      rate: (scorer) => (scorer === 'efficiency' ? 30 : 0),
+    })
+  /** An answered request for the evaluator `name` of `destination`, an hour ago minus a minute. */
+  const askedOf = (
+    destination: string,
+    name: string,
+    over: Partial<typeof scorerLooptraceCalibration.$inferInsert> = {},
+  ) =>
+    getDb()
+      .insert(scorerLooptraceCalibration)
+      .values({
+        scorer: 'efficiency',
+        ...judge,
+        evaluatorName: name,
+        evaluatorId: `ev-${name}`,
+        destination,
+        fromAt: new Date(NOW.getTime() - 30 * 24 * HOUR),
+        toAt: NOW,
+        createdAt: new Date(NOW.getTime() - HOUR + 60_000),
+        outcome: 'answered',
+        reason: '',
+        looptraceId: 'cal-old',
+        n: 40,
+        abstained: 1,
+        agreement: 0.9,
+        kappa: 0.8,
+        falsePassRate: 0.11,
+        abstentionRate: 1 / 41,
+        truncated: false,
+        ...over,
+      })
+  const upserted = (name: string) =>
+    seen.filter(
+      (s) =>
+        s.method === 'POST' &&
+        s.path === '/v1/lens/evaluators' &&
+        (s.body as { name: string }).name === name,
+    )
+  const calibrationsAsked = (name: string) =>
+    seen.filter(
+      (s) => s.method === 'POST' && s.path === `/v1/lens/evaluators/ev-${name}/calibrations`,
+    )
+
+  it('a request to another LoopTrace an hour ago minus a minute holds nothing back', async () => {
+    await askedOf(OLD, EXPORTED)
+    await askedOf(OLD, NATIVE)
+    await scorePasses(onDecisions(new Fake()), 'trial')
+    for (const name of [EXPORTED, NATIVE]) {
+      expect(upserted(name)).toHaveLength(1)
+      expect(calibrationsAsked(name)).toHaveLength(1)
+    }
+    const recorded = (await rows()).filter(
+      (r) => r.scorer === 'efficiency' && r.destination === here(),
+    )
+    expect(recorded.map((r) => [r.evaluatorName, r.outcome, r.createdAt.getTime()])).toEqual([
+      [EXPORTED, 'answered', NOW.getTime()],
+      [NATIVE, 'answered', NOW.getTime()],
+    ])
+  })
+
+  it('a request to the same LoopTrace an hour ago minus a minute still holds the next one back', async () => {
+    await askedOf(here(), EXPORTED)
+    await askedOf(here(), NATIVE)
+    await scorePasses(onDecisions(new Fake()), 'trial')
+    for (const name of [EXPORTED, NATIVE]) {
+      expect(upserted(name)).toEqual([])
+      expect(calibrationsAsked(name)).toEqual([])
+    }
+    expect((await rows()).filter((r) => r.scorer === 'efficiency')).toHaveLength(2)
+  })
+
+  it('an answer from the old LoopTrace never decides whether a scorer is trusted', async () => {
+    await calibrated()
+    await failures()
+    // The old LoopTrace found the judge above the false pass limit; the new one does not answer yet.
+    await getDb()
+      .insert(scorerLooptraceCalibration)
+      .values({
+        scorer: 'efficiency',
+        judgeModel: 'judge-model',
+        fingerprint: instructionsFingerprint('efficiency', 'judge-model'),
+        evaluatorName: EFFICIENCY,
+        evaluatorId: `ev-${EFFICIENCY}`,
+        destination: OLD,
+        fromAt: new Date(NOW.getTime() - 30 * 24 * HOUR),
+        toAt: NOW,
+        createdAt: new Date(NOW.getTime() - 10 * 60_000),
+        outcome: 'answered',
+        reason: '',
+        n: 40,
+        abstained: 1,
+        agreement: 0.9,
+        kappa: 0.8,
+        falsePassRate: 0.5,
+        abstentionRate: 1 / 41,
+        truncated: false,
+      })
+    const current = (scorer: ScorerKey) => ({
+      judgeModel: 'judge-model',
+      fingerprint: instructionsFingerprint(scorer, 'judge-model'),
+    })
+    expect((await loopTraceStandings(getDb(), current, OLD)).get('efficiency')).toBeDefined()
+    expect((await loopTraceStandings(getDb(), current, here())).get('efficiency')).toBeUndefined()
+    calibration = () => 503
+    const fake = new Fake()
+    await scorePasses(fake.deps(), 'auto')
+    // The new LoopTrace was asked at once, did not answer, and the factory's own calibration decides.
+    expect(calibrationsAsked(EFFICIENCY)).toHaveLength(1)
+    expect(fake.opened).toHaveLength(1)
   })
 })
 
@@ -1354,6 +1507,7 @@ describe("a native judge LoopTrace calibrated judges its scorer's passes instead
         ...judge,
         evaluatorName: NATIVE,
         evaluatorId: `ev-${NATIVE}`,
+        destination: here(),
         fromAt: new Date(NOW.getTime() - 30 * 24 * HOUR),
         toAt: NOW,
         createdAt: new Date(NOW.getTime() - 10 * 60_000),
@@ -1518,6 +1672,7 @@ describe('a scorer LoopTrace judges leaves the factory judge and, after 14 days,
           ...judge,
           evaluatorName: NATIVE,
           evaluatorId: `ev-${NATIVE}`,
+          destination: here(),
           fromAt: new Date(NOW.getTime() - 30 * 24 * HOUR),
           toAt: NOW,
           createdAt: new Date(NOW.getTime() - i * 24 * HOUR - 10 * 60_000),
@@ -1650,6 +1805,97 @@ describe('a scorer LoopTrace judges leaves the factory judge and, after 14 days,
         .filter((v) => v.scorer === 'task_compliance')
         .every((v) => v.judgeModel === 'judge-model'),
     ).toBe(true)
+  })
+})
+
+describe('the native evaluator of a past judge stops running on its own (#1885)', () => {
+  const decisions = (scorer: ScorerKey) => ({
+    judgeModel: DECISIONS_JUDGE_MODEL,
+    fingerprint: instructionsFingerprint(scorer, DECISIONS_JUDGE_MODEL),
+  })
+  const CURRENT = nativeEvaluatorName('efficiency', decisions('efficiency'))
+  const PAST = nativeEvaluatorName('efficiency', { ...decisions('efficiency'), fingerprint: 'old' })
+  const onDecisions = (fake: Fake, efficiency = DECISIONS_JUDGE_MODEL) =>
+    fake.deps({
+      modelOf: (scorer) =>
+        scorer === 'efficiency'
+          ? efficiency
+          : scorer === 'task_compliance'
+            ? DECISIONS_JUDGE_MODEL
+            : 'judge-model',
+    })
+  const pastNative = (name: string) =>
+    evaluatorRecord(name, { kind: 'decisions', enabled: true, autoEnabled: true, sampling: 0.1 })
+  const stops = () => seen.filter((s) => s.method === 'PUT')
+  /** What `GET /v1/lens/evaluators` on the console lists after the pass. */
+  async function listed() {
+    const response = await fetch(`${process.env.FACTORY_TRACE_BASE_URL}/evaluators`, {
+      headers: { authorization: `Bearer ${process.env.FACTORY_TRACE_TOKEN}` },
+    })
+    return ((await response.json()) as { evaluators: ReturnType<typeof evaluatorRecord>[] })
+      .evaluators
+  }
+  const running = async (scorer: ScorerKey) =>
+    (await listed())
+      .filter((e) => e.name.startsWith(`${scorer}_native_`) && e.autoEnabled)
+      .map((e) => e.name)
+
+  it("stops a past judge's native evaluator found by the list, keeps it, and leaves the current one running", async () => {
+    held.set(PAST, pastNative(PAST))
+    const fake = new Fake()
+    await scorePasses(onDecisions(fake), 'trial')
+
+    const list = seen.findIndex((s) => s.method === 'GET' && s.path === '/v1/lens/evaluators')
+    expect(list).toBeGreaterThanOrEqual(0)
+    expect(stops()).toEqual([
+      {
+        method: 'PUT',
+        path: `/v1/lens/evaluators/ev-${PAST}`,
+        auth: 'Bearer loopscale_live_test',
+        body: { autoEnabled: false },
+      },
+    ])
+    expect(seen.indexOf(stops()[0]!)).toBeGreaterThan(list)
+
+    const after = await listed()
+    expect(after.find((e) => e.name === PAST)).toMatchObject({ enabled: true, autoEnabled: false })
+    expect(await running('efficiency')).toEqual([CURRENT])
+    expect(await running('task_compliance')).toEqual([
+      nativeEvaluatorName('task_compliance', decisions('task_compliance')),
+    ])
+  })
+
+  it('stops the native evaluator of a judge that left Decisions, on the next pass after the change', async () => {
+    const fake = new Fake()
+    await scorePasses(onDecisions(fake), 'trial')
+    expect(stops()).toEqual([])
+    expect(await running('efficiency')).toEqual([CURRENT])
+
+    fake.at = new Date(NOW.getTime() + 10 * 60_000)
+    await scorePasses(onDecisions(fake, 'judge-model'), 'trial')
+    expect(stops().map((s) => s.path)).toEqual([`/v1/lens/evaluators/ev-${CURRENT}`])
+    expect(await running('efficiency')).toEqual([])
+    expect((await listed()).some((e) => e.name === CURRENT)).toBe(true)
+
+    // Once stopped, a later pass sends nothing more.
+    fake.at = new Date(NOW.getTime() + 20 * 60_000)
+    await scorePasses(onDecisions(fake, 'judge-model'), 'trial')
+    expect(stops()).toHaveLength(1)
+  })
+
+  it('goes on with the pass when LoopTrace does not answer the list', async () => {
+    held.set(PAST, pastNative(PAST))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const fake = new Fake()
+    const base = process.env.FACTORY_TRACE_BASE_URL!
+    const looptrace = loopTraceJudges(process.env, (async (url: string, init: RequestInit) =>
+      String(url) === `${base}/evaluators` && (init.method ?? 'GET') === 'GET'
+        ? new Response('{"code":"UNAVAILABLE"}', { status: 503 })
+        : fetch(url, init)) as typeof fetch)
+    await expect(scorePasses({ ...onDecisions(fake), looptrace }, 'trial')).resolves.toBeDefined()
+    expect(stops()).toEqual([])
+    expect(await running('efficiency')).toEqual(expect.arrayContaining([PAST, CURRENT]))
+    vi.restoreAllMocks()
   })
 })
 
