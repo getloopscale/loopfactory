@@ -116,4 +116,16 @@ describe('passToOtlp', () => {
     expect(attr(tool!, 'gen_ai.operation.name')).toEqual({ stringValue: 'execute_tool' })
     expect(attr(error!, 'gen_ai.operation.name')).toEqual({ stringValue: 'chat' })
   })
+
+  it('names the prompt and its integer revision on the root span', () => {
+    const [root, child] = spans(passToOtlp({ ...run, promptRevision: 31 }, task, events))
+    expect(attr(root!, 'prompt.id')).toEqual({ stringValue: 'builder' })
+    expect(attr(root!, 'prompt.revision')).toEqual({ intValue: '31' })
+    expect(attr(child!, 'prompt.id')).toBeUndefined()
+    const [factoryDefault] = spans(passToOtlp({ ...run, promptRevision: 0 }, task, events))
+    expect(attr(factoryDefault!, 'prompt.revision')).toEqual({ intValue: '0' })
+    const [unread] = spans(passToOtlp({ ...run, promptRevision: null }, task, events))
+    expect(attr(unread!, 'prompt.id')).toEqual({ stringValue: 'builder' })
+    expect(attr(unread!, 'prompt.revision')).toBeUndefined()
+  })
 })
