@@ -73,6 +73,9 @@ function looptrace(answer: (call: Call, n: number) => Promise<RunAnswer> | RunAn
     calibrate: async () => {
       throw new Error('not used')
     },
+    scores: async () => {
+      throw new Error('not used')
+    },
     run: async (evaluatorId, traceIds) => {
       const call = { evaluatorId, traceIds: [...traceIds] }
       calls.push(call)

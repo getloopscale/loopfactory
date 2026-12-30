@@ -4,6 +4,7 @@ import type {
   CalibrationRunView,
   ImprovementProposalView,
   LoopTraceCalibrationView,
+  LoopTraceScoresView,
   ScorerCalibrationView,
   ScorerDay,
   ScorerRateView,
@@ -50,7 +51,14 @@ import {
   nativeStandings,
   type LoopTraceStanding,
 } from '../scoring/looptrace-store'
-import { judgeEvaluatorName, nativeEvaluatorName } from '../trace/evaluators'
+import type { TraceEnv } from '../trace/contract'
+import {
+  judgeEvaluatorName,
+  loopTraceJudges,
+  nativeEvaluatorName,
+  type ScoreRange,
+  type ScoresAnswer,
+} from '../trace/evaluators'
 import { instructionsFingerprint } from '../scoring/judge'
 import {
   PASSING_SCORE,
@@ -260,6 +268,70 @@ export function calibrationsOf(input: {
   })
 }
 
+/** The range of LoopTrace's score series the page shows (#1893). */
+export const LOOPTRACE_SCORES_RANGE = '7d' satisfies ScoreRange
+
+/** Reads LoopTrace's score series over a range; undefined when the factory sends nothing to LoopTrace. */
+export type ScoresReader = ((range: ScoreRange) => Promise<ScoresAnswer>) | undefined
+
+const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/**
+ * The reader of LoopTrace's score series the page uses: none when tracing is off, and one that fails with why when
+ * the trace base is set wrong, so the page still renders and says so.
+ */
+export function loopTraceScoresReader(
+  env: TraceEnv = process.env,
+  send: typeof fetch = fetch,
+): ScoresReader {
+  try {
+    return loopTraceJudges(env, send)?.scores
+  } catch (error) {
+    const reason = reasonOf(error)
+    return async () => {
+      throw new Error(reason)
+    }
+  }
+}
+
+/**
+ * Each scorer's score series in LoopTrace over the last 7 days (#1893): one read for every evaluator, and for each
+ * scorer the points of its current judge's evaluator, oldest first. A read that fails marks every series `unknown`
+ * with why, and never fails the page.
+ */
+export async function loopTraceScoresOf(input: {
+  read: ScoresReader
+  current: (scorer: ScorerKey) => { judgeModel: string; fingerprint: string }
+  scorers?: readonly Scorer[]
+}): Promise<LoopTraceScoresView[]> {
+  const scorers = input.scorers ?? SCORERS
+  let answer: ScoresAnswer | undefined
+  let reason: string | null = null
+  if (input.read) {
+    try {
+      answer = await input.read(LOOPTRACE_SCORES_RANGE)
+    } catch (error) {
+      reason = reasonOf(error)
+    }
+  }
+  return scorers.map((scorer): LoopTraceScoresView => {
+    const evaluator = judgeEvaluatorName(scorer.key, input.current(scorer.key))
+    if (!input.read)
+      return { scorer: scorer.key, evaluator, state: 'off', reason: null, points: [] }
+    if (!answer) return { scorer: scorer.key, evaluator, state: 'unknown', reason, points: [] }
+    const points = answer.scores
+      .filter((point) => point.name === evaluator)
+      .sort((a, b) => a.periodStart.localeCompare(b.periodStart))
+      .map((point) => ({
+        periodStart: point.periodStart,
+        samples: point.sampleCount,
+        avgScore: point.avgScore ?? null,
+        labels: { ...point.labels },
+      }))
+    return { scorer: scorer.key, evaluator, state: 'answered', reason: null, points }
+  })
+}
+
 const resultOf = (row: {
   outcome: 'judged' | 'error'
   judged: boolean
@@ -273,7 +345,13 @@ const resultOf = (row: {
  */
 export async function selfImprovementBoard(
   db: Database,
-  set: { settings: Settings; defaultModel: string; repository: string },
+  set: {
+    settings: Settings
+    defaultModel: string
+    repository: string
+    /** LoopTrace's score series (#1893); left out, the page says the factory sends nothing to LoopTrace. */
+    scores?: ScoresReader
+  },
   now: Date = new Date(),
   limit = 200,
 ): Promise<SelfImprovementBoard> {
@@ -347,6 +425,7 @@ export async function selfImprovementBoard(
     rate: rateOf(set.settings),
     now,
   })
+  const looptraceScores = await loopTraceScoresOf({ read: set.scores, current })
   return {
     mode: set.settings.mode,
     defaultModel: set.defaultModel,
@@ -406,6 +485,7 @@ export async function selfImprovementBoard(
       createdAt: b.createdAt.toISOString(),
       doneAt: b.doneAt?.toISOString() ?? null,
     })),
+    looptraceScores,
     calibration: {
       falsePassMax: set.settings.falsePassMax,
       looptrace: {

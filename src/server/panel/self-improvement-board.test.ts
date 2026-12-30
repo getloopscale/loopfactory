@@ -15,7 +15,15 @@ import type { LatestCalibration } from '../scoring/calibration-store'
 import type { LoopTraceRow } from '../scoring/looptrace-store'
 import { judgeEvaluatorName, nativeEvaluatorName } from '../trace/evaluators'
 
-import { TREND_DAYS, calibrationsOf, funnelOf, ratesOf, rulesOf } from './self-improvement-board'
+import {
+  TREND_DAYS,
+  calibrationsOf,
+  funnelOf,
+  loopTraceScoresOf,
+  loopTraceScoresReader,
+  ratesOf,
+  rulesOf,
+} from './self-improvement-board'
 
 const NOW = new Date('2026-11-30T12:00:00Z')
 
@@ -364,5 +372,110 @@ describe('calibrationsOf (#1235)', () => {
     expect(of({ answered: 20 })[0]).toMatchObject({ judgedBy: 'looptrace', loopTraceDays: 14 })
     expect(of({ rate: 0 })[0]).toMatchObject({ judgedBy: 'factory', loopTraceDays: 0 })
     expect(of({ falsePassRate: 0.5 })[0]).toMatchObject({ judgedBy: 'factory' })
+  })
+})
+
+describe('loopTraceScoresOf (#1893)', () => {
+  const judge = (scorer: string) => ({ judgeModel: `judge/${scorer}`, fingerprint: `fp-${scorer}` })
+  const env = { FACTORY_TRACE_BASE_URL: 'http://127.0.0.1:1/v1/lens' }
+  const efficiency = judgeEvaluatorName('efficiency', judge('efficiency'))
+  const point = (name: string, periodStart: string, sampleCount: number, avgScore?: number) => ({
+    periodStart,
+    name,
+    sampleCount,
+    ...(avgScore === undefined ? {} : { avgScore }),
+    labels: { efficient: sampleCount },
+  })
+
+  it("returns LoopTrace's series for the scorer, only its current judge's evaluator, oldest first", async () => {
+    const urls: URL[] = []
+    // The fake LoopTrace: answers the series of every evaluator, the old judge's and the native one's among them.
+    const send = (async (url: string) => {
+      urls.push(new URL(url))
+      return new Response(
+        JSON.stringify({
+          range: '7d',
+          scores: [
+            point(efficiency, '2026-11-30T00:00:00.000Z', 3),
+            point(efficiency, '2026-11-29T00:00:00.000Z', 5, 0.8),
+            point('efficiency_00000000', '2026-11-29T00:00:00.000Z', 9, 0.1),
+            point(
+              nativeEvaluatorName('efficiency', judge('efficiency')),
+              '2026-11-29T00:00:00.000Z',
+              2,
+              1,
+            ),
+          ],
+        }),
+      )
+    }) as typeof fetch
+    const views = await loopTraceScoresOf({
+      read: loopTraceScoresReader(env, send),
+      current: judge,
+      scorers: FIRST,
+    })
+    expect(urls).toHaveLength(1)
+    expect(urls[0]!.pathname).toBe('/v1/lens/metrics/scores')
+    expect(urls[0]!.searchParams.get('range')).toBe('7d')
+    expect(views.map((v) => v.scorer)).toEqual(FIRST_KEYS)
+    expect(views[0]).toEqual({
+      scorer: 'efficiency',
+      evaluator: efficiency,
+      state: 'answered',
+      reason: null,
+      points: [
+        {
+          periodStart: '2026-11-29T00:00:00.000Z',
+          samples: 5,
+          avgScore: 0.8,
+          labels: { efficient: 5 },
+        },
+        {
+          periodStart: '2026-11-30T00:00:00.000Z',
+          samples: 3,
+          avgScore: null,
+          labels: { efficient: 3 },
+        },
+      ],
+    })
+    expect(views[1]).toMatchObject({ scorer: 'task_compliance', state: 'answered', points: [] })
+  })
+
+  it('marks every series unknown, with why, when LoopTrace is not reached', async () => {
+    const down = (async () => {
+      throw new Error('connect ECONNREFUSED')
+    }) as unknown as typeof fetch
+    const views = await loopTraceScoresOf({
+      read: loopTraceScoresReader(env, down),
+      current: judge,
+      scorers: FIRST,
+    })
+    expect(views.map((v) => v.state)).toEqual(['unknown', 'unknown', 'unknown'])
+    expect(views[0]).toMatchObject({ evaluator: efficiency, points: [] })
+    expect(views[0]!.reason).toMatch(/ECONNREFUSED/)
+
+    const refused = (async () => new Response('{}', { status: 503 })) as unknown as typeof fetch
+    const [first] = await loopTraceScoresOf({
+      read: loopTraceScoresReader(env, refused),
+      current: judge,
+      scorers: FIRST,
+    })
+    expect(first).toMatchObject({ state: 'unknown', reason: expect.stringMatching(/503/) })
+  })
+
+  it('marks every series unknown when the trace base is set wrong, and off without one', async () => {
+    const wrong = await loopTraceScoresOf({
+      read: loopTraceScoresReader({ FACTORY_TRACE_BASE_URL: 'http://example.com/v1/lens' }),
+      current: judge,
+      scorers: FIRST,
+    })
+    expect(wrong[0]).toMatchObject({ state: 'unknown', reason: expect.stringMatching(/https/) })
+    const off = await loopTraceScoresOf({
+      read: loopTraceScoresReader({}),
+      current: judge,
+      scorers: FIRST,
+    })
+    expect(off.map((v) => v.state)).toEqual(['off', 'off', 'off'])
+    expect(off[0]).toMatchObject({ reason: null, points: [] })
   })
 })

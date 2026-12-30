@@ -1816,6 +1816,33 @@ export type LoopTraceCalibrationView = {
   unreached: { at: string; reason: string } | null
 }
 
+/** One period of a judge's score series in LoopTrace (#1893). */
+export type LoopTraceScorePoint = {
+  periodStart: string
+  /** The verdicts LoopTrace counted in the period. */
+  samples: number
+  /** Their mean score, null when LoopTrace gave none. */
+  avgScore: number | null
+  /** How many verdicts had each label. */
+  labels: Record<string, number>
+}
+
+/**
+ * The score series LoopTrace holds for a scorer's current judge over the last 7 days (#1893), shown beside the
+ * factory's own rates: `answered` with its points, `unknown` when LoopTrace was not reached (with why), or `off` when
+ * the factory sends nothing to LoopTrace.
+ */
+export type LoopTraceScoresView = {
+  scorer: string
+  /** The evaluator that holds the current judge's verdicts. */
+  evaluator: string
+  state: 'answered' | 'unknown' | 'off'
+  /** Why the series is unknown; null otherwise. */
+  reason: string | null
+  /** Oldest first. */
+  points: LoopTraceScorePoint[]
+}
+
 /**
  * Why a pass is worth a person's label (#1235): its work was sent back, it ended with an error, its task took many
  * review rounds, or it ran out of time. The server emits only these, and the panel names each in every language.
@@ -1884,6 +1911,8 @@ export type SelfImprovementBoard = {
   proposals: ImprovementProposalView[]
   /** What the owner asked to judge again, newest first. */
   backfills: ScorerBackfillView[]
+  /** Each scorer's 7-day score series in LoopTrace (#1893), in the scorers' order. */
+  looptraceScores: LoopTraceScoresView[]
   /** Each scorer's calibration against a person's labels (#1235), and the threshold it is held to. */
   calibration: {
     falsePassMax: number

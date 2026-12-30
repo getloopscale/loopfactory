@@ -5,6 +5,7 @@ import { Link } from 'react-router'
 import { MetaLine } from 'loopzero-ui/meta-line'
 
 import type {
+  LoopTraceScoresView,
   ScorerDay,
   ScorerLabelCount,
   ScorerRateView,
@@ -148,6 +149,42 @@ function RoleLine({ rate, due, passing }: { rate: ScorerRateView; due: number; p
   )
 }
 
+/** A mean score LoopTrace gave, as a whole percentage, or a dash without one. */
+const scoreOf = (score: number | null) => (score === null ? '–' : `${Math.round(score * 100)}%`)
+
+/**
+ * The score series LoopTrace holds for the scorer's current judge over the last 7 days (#1893), beside the factory's
+ * own rates: a point a day, or why there is none.
+ */
+export function LoopTraceScores({ view }: { view: LoopTraceScoresView }) {
+  const { t } = useCopy()
+  const k = t.selfImprovement.looptraceScores
+  return (
+    <div className="space-y-1 text-xs" title={k.about(view.evaluator)}>
+      <div className="font-medium text-foreground">{k.title}</div>
+      {view.state === 'off' ? <p className="text-muted-foreground">{k.off}</p> : null}
+      {view.state === 'unknown' ? (
+        <p className="flex items-center gap-2 text-muted-foreground">
+          <Dot tone="warning" />
+          {k.unknown(view.reason ?? '')}
+        </p>
+      ) : null}
+      {view.state === 'answered' && view.points.length === 0 ? (
+        <p className="text-muted-foreground">{k.none}</p>
+      ) : null}
+      {view.state === 'answered' && view.points.length > 0 ? (
+        <ul aria-label={k.title} className="font-mono tabular-nums text-muted-foreground">
+          {view.points.map((point) => (
+            <li key={point.periodStart}>
+              {k.point(point.periodStart.slice(0, 10), scoreOf(point.avgScore), point.samples)}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  )
+}
+
 /** A scorer as a card the owner picks: what it asks, and each agent it judges. */
 export function ScorerCard({
   title,
@@ -159,10 +196,13 @@ export function ScorerCard({
   onPick,
   due,
   passing,
+  looptrace,
 }: {
   title: string
   about: string
   rates: readonly ScorerRateView[]
+  /** The scorer's score series in LoopTrace (#1893); none on the card of every scorer. */
+  looptrace?: LoopTraceScoresView
   /** Whether each agent gets a line of its own under the heading. */
   byRole?: boolean
   /** Whether the owner turned the scorer off. */
@@ -215,6 +255,11 @@ export function ScorerCard({
           {rates.map((rate) => (
             <RoleLine key={`${rate.scorer}:${rate.role}`} rate={rate} due={due} passing={passing} />
           ))}
+        </div>
+      ) : null}
+      {looptrace ? (
+        <div className="border-t border-border px-4 py-3">
+          <LoopTraceScores view={looptrace} />
         </div>
       ) : null}
     </div>

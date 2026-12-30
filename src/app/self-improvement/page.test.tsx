@@ -149,6 +149,7 @@ const board = (over: Partial<SelfImprovementBoard> = {}): SelfImprovementBoard =
   verdicts: [],
   proposals: [],
   backfills: [],
+  looptraceScores: [],
   calibration: { falsePassMax: 0.2, looptrace: LIMITS, scorers: [] },
   ...over,
 })
@@ -332,6 +333,78 @@ describe('the self-improvement page', () => {
     expect(rows).toHaveLength(2)
     expect(rows[1]?.textContent).toContain(c.labels.significant_avoidable_rework)
     expect(rows[1]?.textContent).toContain(c.results.failed)
+  })
+
+  it("shows LoopTrace's 7-day series on each scorer's card, beside its own rates (#1893)", async () => {
+    const k = c.looptraceScores
+    answer(
+      board({
+        looptraceScores: [
+          {
+            scorer: 'efficiency',
+            evaluator: 'efficiency_0a1b2c3d',
+            state: 'answered',
+            reason: null,
+            points: [
+              {
+                periodStart: '2026-11-29T00:00:00.000Z',
+                samples: 5,
+                avgScore: 0.8,
+                labels: { efficient: 4, significant_waste: 1 },
+              },
+              { periodStart: '2026-11-30T00:00:00.000Z', samples: 1, avgScore: null, labels: {} },
+            ],
+          },
+          {
+            scorer: 'verbosity',
+            evaluator: 'verbosity_0a1b2c3d',
+            state: 'answered',
+            reason: null,
+            points: [],
+          },
+        ],
+      }),
+    )
+    render(<Page />)
+    await screen.findAllByText(k.title)
+    const efficiency = card(c.scorers.efficiency ?? '').all
+    expect(efficiency.getByText(k.title)).toBeDefined()
+    expect(efficiency.getByText(k.point('2026-11-29', '80%', 5))).toBeDefined()
+    expect(efficiency.getByText(k.point('2026-11-30', '–', 1))).toBeDefined()
+    expect(card(c.scorers.verbosity ?? '').all.getByText(k.none)).toBeDefined()
+    expect(card(c.all).all.queryByText(k.title)).toBeNull()
+  })
+
+  it('still renders, and says LoopTrace was not reached, when its series is unknown (#1893)', async () => {
+    const k = c.looptraceScores
+    answer(
+      board({
+        looptraceScores: [
+          {
+            scorer: 'efficiency',
+            evaluator: 'efficiency_0a1b2c3d',
+            state: 'unknown',
+            reason: 'the scores over 7d: LoopTrace answered 503',
+            points: [],
+          },
+          {
+            scorer: 'verbosity',
+            evaluator: 'verbosity_0a1b2c3d',
+            state: 'off',
+            reason: null,
+            points: [],
+          },
+        ],
+      }),
+    )
+    render(<Page />)
+    await screen.findAllByText(k.title)
+    const efficiency = card(c.scorers.efficiency ?? '').all
+    expect(
+      efficiency.getByText(k.unknown('the scores over 7d: LoopTrace answered 503')),
+    ).toBeDefined()
+    expect(efficiency.getAllByText(c.judgedCount(8)).length).toBeGreaterThan(0)
+    expect(card(c.scorers.verbosity ?? '').all.getByText(k.off)).toBeDefined()
   })
 
   it('says nothing was judged yet when there is no verdict at all', async () => {
