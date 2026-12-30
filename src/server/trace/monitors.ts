@@ -49,20 +49,23 @@ const monitorListSchema = z.object({ monitors: z.array(monitorSchema) })
 
 /**
  * What `GET /monitors/{id}/breach-window?window=<seconds>` answers (#1887): counts over the last `window` seconds,
- * never traces (`monitorBreachWindow` in LoopTrace). The document gives it no schema (loop-trace#120).
+ * never traces (`monitorBreachWindow` in LoopTrace), and nothing else, so the schema is strict. The document gives it
+ * no schema (loop-trace#120).
  */
-const breachWindowSchema = z.object({
-  breachCount: z.number().int().nonnegative(),
-  evaluatedCount: z.number().int().nonnegative(),
-  hasData: z.boolean(),
-  guardExists: z.boolean(),
-  monitorExists: z.boolean(),
-  windowSeconds: z.number().int().positive(),
-})
+const breachWindowSchema = z
+  .object({
+    breachCount: z.number().int().nonnegative(),
+    evaluatedCount: z.number().int().nonnegative(),
+    hasData: z.boolean(),
+    guardExists: z.boolean(),
+    monitorExists: z.boolean(),
+    windowSeconds: z.number().int().positive(),
+  })
+  .strict()
 export type BreachWindow = z.infer<typeof breachWindowSchema>
 
-/** What `GET /monitors/{id}/breaches` answers: the breaching traces (#1887). The document gives it no schema. */
-const breachesSchema = z.object({ traceIds: z.array(z.string()) })
+/** What `GET /monitors/{id}/breaches` answers: the breaching traces (#1887), and nothing else. No schema in the document. */
+const breachesSchema = z.object({ traceIds: z.array(z.string()) }).strict()
 
 const deliverySchema = z.object({
   id: z.string(),

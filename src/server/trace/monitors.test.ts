@@ -133,6 +133,9 @@ describe('looptraceMonitors', () => {
     const traces = looptraceMonitors(STUB_BASE, KEY, (async () =>
       Response.json({ traceIds: ['a'] })) as unknown as typeof fetch)
     await expect(traces.breachWindow(id, 60)).rejects.toBeInstanceOf(LoopTraceRefused)
+    const mixed = looptraceMonitors(STUB_BASE, KEY, (async () =>
+      Response.json({ traceIds: ['a'], breachCount: 1 })) as unknown as typeof fetch)
+    await expect(mixed.breaches(id)).rejects.toBeInstanceOf(LoopTraceRefused)
   })
 
   it("reads a monitor's deliveries", async () => {
