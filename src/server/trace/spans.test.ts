@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
 
-import { passToOtlp, sessionOf, spanIdOf, traceIdOf, type PassEvent, type PassRun } from './spans'
+import {
+  agentVersionOf,
+  passToOtlp,
+  sessionOf,
+  spanIdOf,
+  traceIdOf,
+  type PassEvent,
+  type PassRun,
+} from './spans'
 
 const run: PassRun = {
   id: 7,
@@ -154,5 +162,52 @@ describe('passToOtlp', () => {
     expect(attr(message!, 'gen_ai.operation.name')).toEqual({ stringValue: 'chat' })
     expect(attr(tool!, 'gen_ai.operation.name')).toEqual({ stringValue: 'execute_tool' })
     expect(attr(error!, 'gen_ai.operation.name')).toEqual({ stringValue: 'chat' })
+  })
+
+  it('names the agent and the configuration version it ran under', () => {
+    const version = agentVersionOf({ overlayRevision: 31 })
+    const [root, ...children] = spans(passToOtlp({ ...run, agentVersion: version }, task, events))
+    expect(attr(root!, 'agent.name')).toEqual({ stringValue: 'builder' })
+    expect(attr(root!, 'agent.version')).toEqual({ stringValue: 'overlay-31' })
+    expect(children.every((c) => attr(c, 'agent.name') === undefined)).toBe(true)
+    expect(children.every((c) => attr(c, 'agent.version') === undefined)).toBe(true)
+    for (const role of ['planner', 'reviewer', 'merger', 'security', 'lens', 'code']) {
+      const [other] = spans(passToOtlp({ ...run, role, agentVersion: version }, task, events))
+      expect(attr(other!, 'agent.name')).toEqual({ stringValue: role })
+      expect(other!.name).toBe(`${role} pass`)
+    }
+  })
+
+  it('sends no version for a pass recorded before versions were', () => {
+    const [root] = spans(passToOtlp({ ...run, agentVersion: null }, task, events))
+    expect(attr(root!, 'agent.name')).toEqual({ stringValue: 'builder' })
+    expect(attr(root!, 'agent.version')).toBeUndefined()
+  })
+
+  it('re-exports a pass with the same ids and the same agent attributes', () => {
+    const versioned = { ...run, agentVersion: agentVersionOf({ overlayRevision: 31 }) }
+    const first = spans(passToOtlp(versioned, task, events))
+    const again = spans(passToOtlp(versioned, task, [...events].reverse()))
+    expect(again.map((s) => s.spanId)).toEqual(first.map((s) => s.spanId))
+    for (const key of ['agent.name', 'agent.version'])
+      expect(attr(again[0]!, key)).toEqual(attr(first[0]!, key))
+  })
+
+  it('versions the overlay revision and, for the factory, the configuration commit', () => {
+    const commit = 'a'.repeat(12) + 'b'.repeat(28)
+    expect(agentVersionOf({ overlayRevision: 31 })).toBe('overlay-31')
+    expect(agentVersionOf({ overlayRevision: null })).toBe('overlay-none')
+    expect(agentVersionOf({ overlayRevision: 31, configurationCommit: commit })).toBe(
+      'overlay-31+config-aaaaaaaaaaaa',
+    )
+    expect(agentVersionOf({ overlayRevision: null, configurationCommit: null })).toBe(
+      'overlay-none+config-unknown',
+    )
+    expect(agentVersionOf({ overlayRevision: 32 })).not.toBe(
+      agentVersionOf({ overlayRevision: 31 }),
+    )
+    expect(agentVersionOf({ overlayRevision: 31, configurationCommit: 'c'.repeat(40) })).not.toBe(
+      agentVersionOf({ overlayRevision: 31, configurationCommit: commit }),
+    )
   })
 })

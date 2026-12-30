@@ -1,12 +1,14 @@
 import { and, asc, eq, gte, lte, lt, desc } from 'drizzle-orm'
 
 import type { Database } from '../db'
-import { agentEvent, agentRun, task } from '../db/schema'
+import { agentEvent, agentRun, configurationRevision, repository, task } from '../db/schema'
+import { isFactoryRepository } from '../evals/cases'
+import { buildCommit } from '../factory/build-identity'
 import { jobBackend } from '../factory/job-backend'
 
 import { traceDestination, type TraceEnv } from './contract'
 import { claimSent } from './sent-store'
-import type { PassEvent, PassRun, PassTask } from './spans'
+import { agentVersionOf, type PassEvent, type PassRun, type PassTask } from './spans'
 
 type NewRun = typeof agentRun.$inferInsert
 
@@ -40,8 +42,40 @@ export const queueTraceInTransaction: EnqueueTraceInTransaction = (client, runId
   })
 
 /**
- * Stores a finished pass and, when `FACTORY_TRACE_BASE_URL` is set, queues its export and records it as sent to that
- * destination (`trace_sent`). A queue that fails is logged and never the run's: the pass is on record.
+ * The configuration a task's pass runs under (#1886): the active overlay revision of its repository and, for the
+ * factory's own repository, the commit of the running build, which holds the agents' configuration. It is read when
+ * the pass is recorded and stored with it, so every export of the pass sends the same `agent.version`.
+ */
+export async function passConfigurationVersion(
+  db: Database,
+  taskId: number,
+  commit: () => string | null = buildCommit,
+): Promise<string | null> {
+  const [owner] = await db
+    .select({ repository: task.repository })
+    .from(task)
+    .where(eq(task.id, taskId))
+  if (!owner) return null
+  const [revision] = await db
+    .select({ id: configurationRevision.id })
+    .from(configurationRevision)
+    .innerJoin(repository, eq(repository.id, configurationRevision.repositoryId))
+    .where(
+      and(
+        eq(repository.fullName, owner.repository),
+        eq(configurationRevision.section, 'overlay'),
+        eq(configurationRevision.state, 'active'),
+      ),
+    )
+  return agentVersionOf({
+    overlayRevision: revision?.id ?? null,
+    ...(isFactoryRepository(owner.repository) ? { configurationCommit: commit() } : {}),
+  })
+}
+
+/**
+ * Stores a finished pass with the configuration it ran under (`passConfigurationVersion`, null when it cannot be read)
+ * and, when `FACTORY_TRACE_BASE_URL` is set, queues its export and records it as sent to that destination (`trace_sent`). A queue that fails is logged and never the run's: the pass is on record.
  */
 export async function recordPass(
   db: Database,
@@ -49,7 +83,18 @@ export async function recordPass(
   env: TraceEnv = process.env,
   enqueue: EnqueueTrace = queueTrace,
 ): Promise<number> {
-  const [row] = await db.insert(agentRun).values(values).returning({ id: agentRun.id })
+  let agentVersion = values.agentVersion ?? null
+  if (values.taskId != null && agentVersion === null) {
+    try {
+      agentVersion = await passConfigurationVersion(db, values.taskId)
+    } catch (error) {
+      console.warn(`agent_version_unread task=${values.taskId}: ${String(error)}`)
+    }
+  }
+  const [row] = await db
+    .insert(agentRun)
+    .values({ ...values, agentVersion })
+    .returning({ id: agentRun.id })
   const id = row!.id
   if (values.taskId == null) return id
   try {
