@@ -2627,6 +2627,17 @@ export const en = {
     waitingOf: (n: number, due: number) => `${n} of ${due} failures to a proposal`,
     distribution: (parts: string) => `Labels: ${parts}`,
     trend: (days: number) => `Pass rate by day, last ${days} days`,
+    looptraceScores: {
+      title: 'In LoopTrace, last 7 days',
+      about: (evaluator: string) =>
+        `The scores LoopTrace holds for the current judge (${evaluator})`,
+      point: (day: string, score: string, n: number) =>
+        `${day}: ${score} over ${n === 1 ? '1 verdict' : `${n} verdicts`}`,
+      none: 'LoopTrace holds no verdict of this judge yet',
+      unknown: (reason: string) =>
+        `LoopTrace was not reached, so its scores are unknown: ${reason}`,
+      off: 'Not sent to LoopTrace: no trace base is set',
+    },
     tabs: {
       label: 'What to show',
       verdicts: 'Verdicts',

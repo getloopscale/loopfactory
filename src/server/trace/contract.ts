@@ -102,6 +102,12 @@ export const TRACE_ROUTES = {
     path: '/datasets/{datasetId}/items',
     reads: { component: 'DatasetDetail', at: ['items'], fields: ['traceId', 'split', 'metadata'] },
   },
+  /** Deletes the item of a case the suite no longer has (#1896); needs `observability:delete` on the key. */
+  datasetItemDelete: {
+    method: 'DELETE',
+    path: '/datasets/{datasetId}/items/{traceId}',
+    reads: { component: 'DatasetDetail', at: [], fields: ['id', 'version', 'items'] },
+  },
   /** Called with `?datasetId=`, which loop-trace's handler reads and its document does not list. */
   experimentRuns: {
     method: 'GET',
@@ -263,6 +269,19 @@ export const TRACE_ROUTES = {
    * route reads the annotation's key from the query (`name`, `spanId`, `annotatorKind`), never from a body.
    */
   annotationDelete: { method: 'DELETE', path: '/traces/{traceId}/annotations' },
+  /**
+   * The score series LoopTrace holds for every evaluator over a range (#1893), shown on the Self-improvement page.
+   * Called with `?range=`; the document lists no parameter, so the factory picks its evaluator out of the answer.
+   */
+  scores: {
+    method: 'GET',
+    path: '/metrics/scores',
+    reads: {
+      component: 'ScoresResponse',
+      at: ['scores'],
+      fields: ['periodStart', 'name', 'sampleCount', 'avgScore', 'labels'],
+    },
+  },
   /** Creates the monitor of a configuration watch, with its webhook (#1669). */
   createMonitor: {
     method: 'POST',
