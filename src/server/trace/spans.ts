@@ -21,6 +21,8 @@ export type PassRun = {
   durationMs: number
   ok: boolean
   at: Date
+  /** The configuration the pass ran under (`agentVersionOf`), stored with it; null for a pass recorded before #1886. */
+  agentVersion?: string | null
 }
 
 /** `issueTitle` is the task's stored issue title; the pass's prompt and the issue body are not kept. */
@@ -68,6 +70,28 @@ export const OPERATION_ATTRIBUTE = 'gen_ai.operation.name'
 
 /** The name of a pass's root span: what LoopTrace filters a role's passes by (#1744). */
 export const passSpanName = (role: string) => `${role} pass`
+/**
+ * The attributes LoopTrace builds its Agents catalog from (#1886): the agent is the pass's role, its version the
+ * configuration the pass ran under.
+ */
+export const AGENT_NAME_ATTRIBUTE = 'agent.name'
+export const AGENT_VERSION_ATTRIBUTE = 'agent.version'
+
+/**
+ * The configuration a pass ran under, as one version: the repository's overlay revision (`none` without one) and,
+ * for the factory's own repository, the commit of the build that holds the agents' configuration (`unknown` when the
+ * build names none). The same configuration gives the same version; a new overlay revision or commit, a new one.
+ */
+export function agentVersionOf(configuration: {
+  overlayRevision: number | null
+  /** Given only for the factory's own repository; null when the build's commit is unknown. */
+  configurationCommit?: string | null
+}): string {
+  const overlay = `overlay-${configuration.overlayRevision ?? 'none'}`
+  if (configuration.configurationCommit === undefined) return overlay
+  return `${overlay}+config-${configuration.configurationCommit?.slice(0, 12) ?? 'unknown'}`
+}
+
 /** The cost the pass measured, in USD, which LoopTrace takes over its price table (loop-trace#75). */
 export const COST_ATTRIBUTE = 'gen_ai.usage.cost'
 
@@ -159,6 +183,8 @@ export function passToOtlp(run: PassRun, task: PassTask, events: PassEvent[]) {
       'gen_ai.usage.input_tokens': run.tokensIn,
       'gen_ai.usage.output_tokens': run.tokensOut,
       [COST_ATTRIBUTE]: double(run.costUsd),
+      [AGENT_NAME_ATTRIBUTE]: run.role,
+      [AGENT_VERSION_ATTRIBUTE]: run.agentVersion,
       'factory.role': run.role,
       'factory.attempt': run.attempt,
       'factory.harness': run.harness,
