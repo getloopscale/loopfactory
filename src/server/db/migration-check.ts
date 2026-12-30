@@ -31,6 +31,8 @@ export function pendingMigrations(journal: Journal, applied: number): string[] {
 export const FUTURE_DATED_APPLIED: readonly string[] = [
   '0112_calibration_drawn',
   '0113_calibration_pass_probability',
+  // Merged with #1785 after #1841: it must sort after 0113, which is itself in the future.
+  '0114_agent_run_own_cost',
 ]
 
 /**
