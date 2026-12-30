@@ -505,8 +505,12 @@ reads that file, not a convention.
   pass, the best judged label; a failure, the worst. An outcome not settled, or mixed (a finding on a release of
   several tasks), is no label. `verbosity` and `rework` get none, and `verbosity` is `calibrated: false`, so it never
   files. A person's label always wins: `saveLabel` replaces an outcome row, and the outcome never overwrites a
-  person's. A run copies every person's label and the newest outcome ones, `CALIBRATION_SET_MAX` in all; the
-  candidates keep only a person's labels.
+  person's. A run copies every person's label and outcome ones drawn by pass and fail (#1826, `drawCalibrationSet`):
+  every failure, newest first, up to half of `CALIBRATION_SET_MAX`, then the newest passes, `CALIBRATION_SET_MAX` in
+  all, and records how many of each it drew (`drawn_failing`, `drawn_passing`), so a scorer whose failures are rare is
+  still measured on enough of them. The set is not the production mix: the panel shows its share of failures
+  (`prevalence`) beside its agreement, and LoopTrace's calibration measures the production mix. The candidates keep
+  only a person's labels.
   With tracing on, LoopTrace calibrates each judge too (#1670). `recordVerdict` (`trace/verdict-store.ts`) queues an
   `export-trace` with `verdict` in the transaction that records a judged verdict, and the job sends one new span on
   the pass's trace with `eval.<evaluator>.label`, `abstain` for the label that could not tell (`trace/verdict.ts`),

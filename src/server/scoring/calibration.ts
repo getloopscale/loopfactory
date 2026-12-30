@@ -60,6 +60,11 @@ export type Agreement = {
   passFailRate: number | null
   /** `falsePasses / humanFailed`; null when the person failed nothing. */
   falsePassRate: number | null
+  /**
+   * `humanFailed / entries`: the share of failures in the set (#1826). A run draws the failures apart from the passes,
+   * so the set is not the production mix, and its exact and pass-fail rates are read beside it.
+   */
+  prevalence: number | null
 }
 
 const share = (part: number, whole: number) => (whole === 0 ? null : part / whole)
@@ -109,6 +114,7 @@ export function agreementOf(scorer: Scorer, entries: readonly CalibrationEntry[]
     exactRate: share(exact, entries.length),
     passFailRate: share(passFail, entries.length),
     falsePassRate: share(falsePasses, humanFailed),
+    prevalence: share(humanFailed, entries.length),
   }
 }
 
@@ -154,10 +160,41 @@ export const trusted = (status: CalibrationStatus) => status === 'calibrated'
 export const CALIBRATION_MIN_LABELS = 10
 
 /**
- * The most entries one run copies: every person's label, then the newest outcome labels. A judge reads each entry,
- * so the set an outcome grows every day is cut here rather than in the judge's bill.
+ * The most entries one run copies: every person's label, then the outcome labels drawn by `drawCalibrationSet`. A
+ * judge reads each entry, so the set an outcome grows every day is cut here rather than in the judge's bill.
  */
 export const CALIBRATION_SET_MAX = 60
+
+/** A label of the labelled set as a run draws it. */
+export type DrawnLabel = { runId: number; source: string }
+
+/**
+ * The entries of a run (#1826): every person's label, then the outcome labels drawn by pass and fail, so a scorer
+ * whose failures are rare still has enough of them to measure its false pass rate. Every failure, newest first, up to
+ * half of `CALIBRATION_SET_MAX`, then passes, newest first, up to `CALIBRATION_SET_MAX` in all; room the passes leave
+ * goes to more failures. Returned oldest pass first, with the failing and passing outcome labels it drew.
+ */
+export function drawCalibrationSet<T extends DrawnLabel>(
+  labels: readonly T[],
+  isFailing: (label: T) => boolean,
+  max = CALIBRATION_SET_MAX,
+): { set: T[]; drawnFailing: number; drawnPassing: number } {
+  const newest = (a: T, b: T) => b.runId - a.runId
+  const people = labels.filter((l) => l.source === 'person')
+  const outcomes = labels.filter((l) => l.source === 'outcome').sort(newest)
+  const failures = outcomes.filter(isFailing)
+  const passes = outcomes.filter((l) => !isFailing(l))
+  const room = Math.max(0, max - people.length)
+  const firstFailures = Math.min(failures.length, Math.floor(max / 2), room)
+  const drawnPassing = Math.min(passes.length, room - firstFailures)
+  const drawnFailing = Math.min(failures.length, room - drawnPassing)
+  const set = [
+    ...people,
+    ...failures.slice(0, drawnFailing),
+    ...passes.slice(0, drawnPassing),
+  ].sort((a, b) => a.runId - b.runId)
+  return { set, drawnFailing, drawnPassing }
+}
 
 /**
  * Whether a scorer needs a new run on its own, with no run for its judge as it is now (another model or other

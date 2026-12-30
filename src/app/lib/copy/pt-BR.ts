@@ -3370,6 +3370,11 @@ export const ptBR: Copy = {
       exact: 'Mesmo rótulo',
       passFail: 'Mesma aprovação',
       falsePass: 'Falsas aprovações',
+      prevalence: 'Reprovações no conjunto',
+      prevalenceAbout:
+        'Uma rodada leva todas as passagens que você rotulou e depois os rótulos de resultado sorteados com as reprovações à parte das aprovações, até metade do conjunto cada, para que um juiz com falhas raras ainda seja medido sobre reprovações suficientes. O conjunto não é a mistura da produção: leia a concordância dele ao lado da parcela de reprovações. A calibração no LoopTrace abaixo compara cada veredito com o resultado e mede a mistura da produção.',
+      drawn: (failing: number, passing: number) =>
+        `rótulos de resultado sorteados: ${failing} reprovações, ${passing} aprovações`,
       lastRun: 'Última rodada',
       judgedHead: 'Julgado',
       judgedBy: { factory: 'Na fábrica', looptrace: 'Pelo LoopTrace' },

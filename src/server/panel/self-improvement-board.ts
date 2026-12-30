@@ -169,6 +169,8 @@ const runView = (run: LatestCalibration): CalibrationRunView => ({
   doneAt: run.doneAt.toISOString(),
   judgeModel: run.judgeModel,
   ...run.agreement,
+  drawnFailing: run.drawnFailing,
+  drawnPassing: run.drawnPassing,
 })
 
 /** A judge's standing in LoopTrace (#1670) as the page shows it: the answer that decides, and a later miss. */
