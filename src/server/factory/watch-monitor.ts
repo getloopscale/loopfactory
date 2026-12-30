@@ -29,7 +29,7 @@ import {
   verifyMessage,
   type Breach,
 } from '../trace/monitor-webhook'
-import type { BreachWindow, LoopTraceMonitors } from '../trace/monitors'
+import type { LoopTraceMonitors } from '../trace/monitors'
 import { OUTCOME_EVALUATION, SCORED_LABELS } from '../trace/outcome'
 import { traceIdOf } from '../trace/spans'
 import {
@@ -400,13 +400,13 @@ export async function handleMonitorDelivery(
 
 export type SweepMonitorsDeps = ConfigWatchGithub & {
   db: Database
-  looptrace: Pick<LoopTraceMonitors, 'breachWindow' | 'deleteMonitor'>
+  looptrace: Pick<LoopTraceMonitors, 'breaches' | 'deleteMonitor'>
   now?: () => Date
   config?: ConfigurationWatchConfig
 }
 
 export type SweepMonitorsResult = {
-  /** Watches whose revert a breach read from `breach-window` opened, since no webhook had. */
+  /** Watches whose revert a breach read from the monitor's `breaches` opened, since no webhook had. */
   reverted: { watchId: number; monitorId: string }[]
   /** Monitors of ended watches deleted in LoopTrace. */
   deleted: { watchId: number; monitorId: string }[]
@@ -420,14 +420,17 @@ export function sweepMonitorsLog(result: SweepMonitorsResult): string | null {
   return JSON.stringify({ event: 'configuration_watch_monitor_sweep', ...result })
 }
 
-/** A window LoopTrace holds, as the breach its webhook would have carried at `now`. */
-function windowBreach(
+/**
+ * The breaching traces LoopTrace lists for a monitor, as the breach its webhook would have carried at `now`.
+ * `breaches` answers only trace ids, so the window is the one the monitor was created with, and its value the share
+ * of it the listed traces fill.
+ */
+function listedBreach(
   monitorId: string,
-  window: BreachWindow,
+  traceIds: string[],
   row: { windowSize: number; rateThreshold: number },
   now: Date,
 ): Breach {
-  const windowSize = window.windowSize ?? row.windowSize
   return {
     type: 'monitor.breached',
     timestamp: now.toISOString(),
@@ -435,20 +438,18 @@ function windowBreach(
       monitorId,
       evaluatorName: OUTCOME_EVALUATION,
       mode: 'window',
-      value:
-        window.value ??
-        (window.evaluatedCount > 0 ? window.breachCount / window.evaluatedCount : null),
+      value: Math.min(1, traceIds.length / row.windowSize),
       rateThreshold: row.rateThreshold,
-      windowSize,
-      evaluatedCount: window.evaluatedCount,
-      breachCount: window.breachCount,
-      traceIds: window.traceIds,
+      windowSize: row.windowSize,
+      evaluatedCount: row.windowSize,
+      breachCount: traceIds.length,
+      traceIds,
     },
   }
 }
 
-/** Reads the window of each watching watch's monitor, and opens the revert a breach there calls for. */
-async function pollBreachWindows(
+/** Reads the breaching traces of each watching watch's monitor, and opens the revert a breach there calls for. */
+async function pollBreaches(
   deps: SweepMonitorsDeps,
   now: Date,
   result: SweepMonitorsResult,
@@ -482,8 +483,8 @@ async function pollBreachWindows(
   for (const w of open) {
     const monitorId = w.monitorId!
     try {
-      const window = await deps.looptrace.breachWindow(monitorId)
-      const after = await breachingAfter(deps.db, window.traceIds, w.integratedAt, now)
+      const traceIds = await deps.looptrace.breaches(monitorId)
+      const after = await breachingAfter(deps.db, traceIds, w.integratedAt, now)
       const decision = decideMonitorBreach(
         {
           watch: { status: w.status, integratedAt: w.integratedAt },
@@ -495,9 +496,9 @@ async function pollBreachWindows(
         deps.config ?? CONFIGURATION_WATCH,
       )
       if (decision.kind === 'ignore') continue
-      const signal = breachSignal(windowBreach(monitorId, window, w, now), w, after)
+      const signal = breachSignal(listedBreach(monitorId, traceIds, w, now), w, after)
       signal.lines.push(
-        `- Read from the monitor's breach window by the factory's own pass: LoopTrace's webhook for it never arrived.`,
+        `- Read from the monitor's breaching traces by the factory's own pass: LoopTrace's webhook for it never arrived.`,
       )
       const opened = await revertWatch(
         deps,
@@ -568,15 +569,15 @@ async function deleteEndedMonitors(
 }
 
 /**
- * The `measure` cron's pass over the watches' monitors (#1887). A breach LoopTrace holds in a watching watch's
- * window that no webhook delivered opens the same revert, decided as a delivered one is (`decideMonitorBreach`), and
+ * The `measure` cron's pass over the watches' monitors (#1887). A breach LoopTrace lists for a watching watch's
+ * monitor (`GET /monitors/{id}/breaches`) that no webhook delivered opens the same revert, decided as a delivered one is (`decideMonitorBreach`), and
  * `revertWatch` takes the watch, so an integration still gets one revert. Then the monitor of every watch that
  * ended, this pass's reverts included, is deleted, so none keeps firing at a watch that is over.
  */
 export async function sweepWatchMonitors(deps: SweepMonitorsDeps): Promise<SweepMonitorsResult> {
   const now = (deps.now ?? (() => new Date()))()
   const result: SweepMonitorsResult = { reverted: [], deleted: [], errors: [] }
-  await pollBreachWindows(deps, now, result)
+  await pollBreaches(deps, now, result)
   await deleteEndedMonitors(deps, result)
   return result
 }

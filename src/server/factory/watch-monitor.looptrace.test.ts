@@ -371,11 +371,18 @@ it(
       ]),
     )
 
-    // The breach window answers what the factory reads, and the measure pass deletes the ended watch's monitor
-    // (#1887): LoopTrace no longer lists it, and the key needs observability:delete for that.
+    // The breaching traces and the breach window answer what the factory reads, the window only with `?window=`,
+    // and the measure pass deletes the ended watch's monitor (#1887): LoopTrace no longer lists it, and the key
+    // needs observability:delete for that.
     const client = looptraceMonitors(looptrace.base, { authorization: `Bearer ${key}` })
-    const window = await client.breachWindow(monitorId)
-    expect(window.traceIds.length).toBeGreaterThan(0)
+    expect((await client.breaches(monitorId)).length).toBeGreaterThan(0)
+    const window = await client.breachWindow(monitorId, 3600)
+    expect(window).toMatchObject({ monitorExists: true, windowSeconds: 3600 })
+    expect(window.evaluatedCount).toBeGreaterThanOrEqual(window.breachCount)
+    const bare = await fetch(`${looptrace.base}/monitors/${monitorId}/breach-window`, {
+      headers: { authorization: `Bearer ${key}` },
+    })
+    expect(bare.status).toBe(400)
     const swept = await sweepWatchMonitors({
       db: getDb(),
       looptrace: client,

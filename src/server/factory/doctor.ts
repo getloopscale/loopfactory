@@ -964,7 +964,7 @@ const monitorText = (m: WatchMonitorFacts['monitors'][number]) =>
 /**
  * The LoopTrace monitor of each open configuration watch and its last deliveries (#1887). A monitor whose last
  * deliveries hold a failed one warns: its breach may never have reached the factory, which then rests on the
- * measure pass reading the breach window.
+ * measure pass reading the monitor's breaching traces.
  */
 export function watchMonitorItem(repo: string, facts: Read<WatchMonitorFacts>): DoctorItem {
   const id = 'watch_monitor'

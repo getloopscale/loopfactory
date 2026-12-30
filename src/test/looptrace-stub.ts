@@ -78,14 +78,15 @@ export type StubDelivery = {
 
 /**
  * The stub: `fetch` for the client, the calls it got, and the evaluators and monitors it holds. A test sets a
- * monitor's breach window (`windows`, the fields of a breach's `data`) and its deliveries, and `refuse` answers a
- * method and path pattern with a status instead.
+ * monitor's breaching traces (`breaches`) and its deliveries, and `refuse` answers a method and path pattern with a
+ * status instead. `breaches` answers `{traceIds}` and `breach-window` the counts LoopTrace's handler answers, with
+ * the 400 `INVALID_WINDOW` it gives a `window` that is not a positive integer of seconds (loop-trace#120).
  */
 export function stubLoopTrace(options: { evaluators?: { id: string; name: string }[] } = {}) {
   const calls: StubCall[] = []
   const evaluators = [...(options.evaluators ?? [])]
   const monitors: { id: string; request: Record<string, unknown> }[] = []
-  const windows = new Map<string, Record<string, unknown>>()
+  const breaches = new Map<string, string[]>()
   const deliveries = new Map<string, StubDelivery[]>()
   const refuse: { method: string; path: RegExp; status: number }[] = []
   let made = 0
@@ -140,7 +141,7 @@ export function stubLoopTrace(options: { evaluators?: { id: string; name: string
     if (method === 'GET' && path === '/monitors') {
       return Response.json({ monitors: monitors.map(monitorRecord) })
     }
-    const one = /^\/monitors\/([^/]+)(\/breach-window|\/deliveries)?$/.exec(path)
+    const one = /^\/monitors\/([^/]+)(\/breach-window|\/breaches|\/deliveries)?$/.exec(path)
     if (one) {
       const id = decodeURIComponent(one[1])
       const at = monitors.findIndex((m) => m.id === id)
@@ -149,16 +150,26 @@ export function stubLoopTrace(options: { evaluators?: { id: string; name: string
         monitors.splice(at, 1)
         return Response.json({ deleted: true })
       }
+      if (method === 'GET' && one[2] === '/breaches') {
+        return Response.json({ traceIds: breaches.get(id) ?? [] })
+      }
       if (method === 'GET' && one[2] === '/breach-window') {
-        return Response.json(
-          windows.get(id) ?? {
-            value: 0,
-            windowSize: 0,
-            evaluatedCount: 0,
-            breachCount: 0,
-            traceIds: [],
-          },
-        )
+        const window = url.searchParams.get('window') ?? ''
+        if (!/^[1-9]\d*$/.test(window)) {
+          return Response.json(
+            { code: 'INVALID_WINDOW', message: 'window must be a positive integer of seconds' },
+            { status: 400 },
+          )
+        }
+        const count = (breaches.get(id) ?? []).length
+        return Response.json({
+          breachCount: count,
+          evaluatedCount: count,
+          hasData: count > 0,
+          guardExists: true,
+          monitorExists: true,
+          windowSeconds: Number(window),
+        })
       }
       if (method === 'GET' && one[2] === '/deliveries') {
         return Response.json(
@@ -210,5 +221,5 @@ export function stubLoopTrace(options: { evaluators?: { id: string; name: string
     }
     return new Response('not found', { status: 404 })
   }) as typeof globalThis.fetch
-  return { fetch, calls, evaluators, monitors, windows, deliveries, refuse }
+  return { fetch, calls, evaluators, monitors, breaches, deliveries, refuse }
 }

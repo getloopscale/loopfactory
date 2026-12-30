@@ -35,8 +35,10 @@ export type LoopTraceMonitors = {
   listMonitors(): Promise<string[]>
   /** Deletes a monitor. One LoopTrace no longer has (404) counts as deleted. */
   deleteMonitor(id: string): Promise<void>
-  /** The window the monitor holds now, as the `data` of a breach names it. */
-  breachWindow(id: string): Promise<BreachWindow>
+  /** The counts of the monitor's last `seconds` seconds, a positive integer as LoopTrace requires. */
+  breachWindow(id: string, seconds: number): Promise<BreachWindow>
+  /** The traces that breach the monitor, the same ids a breach's webhook names. */
+  breaches(id: string): Promise<string[]>
   /** The monitor's webhook deliveries, as LoopTrace lists them. */
   deliveries(id: string): Promise<MonitorDeliveryRecord[]>
 }
@@ -46,42 +48,21 @@ const monitorSchema = z.object({ id: z.string() })
 const monitorListSchema = z.object({ monitors: z.array(monitorSchema) })
 
 /**
- * The window of a monitor (#1887). LoopTrace's document gives `breach-window` no schema, so the factory reads the
- * fields a breach's webhook carries in its `data` (`monitor-webhook.ts`), at the top or under `window` or `data`,
- * and decides over the traces named, never over a flag.
+ * What `GET /monitors/{id}/breach-window?window=<seconds>` answers (#1887): counts over the last `window` seconds,
+ * never traces (`monitorBreachWindow` in LoopTrace). The document gives it no schema (loop-trace#120).
  */
-const windowFields = z.object({
-  value: z.number().nullable().optional(),
-  windowSize: z.number().int().positive().optional(),
-  evaluatedCount: z.number().int().nonnegative().optional(),
-  breachCount: z.number().int().nonnegative().optional(),
-  traceIds: z.array(z.string()).optional(),
+const breachWindowSchema = z.object({
+  breachCount: z.number().int().nonnegative(),
+  evaluatedCount: z.number().int().nonnegative(),
+  hasData: z.boolean(),
+  guardExists: z.boolean(),
+  monitorExists: z.boolean(),
+  windowSeconds: z.number().int().positive(),
 })
-const breachWindowSchema = z
-  .looseObject({ window: windowFields.optional(), data: windowFields.optional() })
-  .transform((body, ctx) => {
-    const fields = windowFields.safeParse(body.window ?? body.data ?? body)
-    if (!fields.success) {
-      ctx.addIssue({ code: 'custom', message: 'not a window' })
-      return z.NEVER
-    }
-    const f = fields.data
-    return {
-      value: f.value ?? null,
-      windowSize: f.windowSize ?? null,
-      evaluatedCount: f.evaluatedCount ?? f.traceIds?.length ?? 0,
-      breachCount: f.breachCount ?? f.traceIds?.length ?? 0,
-      traceIds: f.traceIds ?? [],
-    }
-  })
-export type BreachWindow = {
-  value: number | null
-  windowSize: number | null
-  evaluatedCount: number
-  breachCount: number
-  /** The breaching traces of the window. */
-  traceIds: string[]
-}
+export type BreachWindow = z.infer<typeof breachWindowSchema>
+
+/** What `GET /monitors/{id}/breaches` answers: the breaching traces (#1887). The document gives it no schema. */
+const breachesSchema = z.object({ traceIds: z.array(z.string()) })
 
 const deliverySchema = z.object({
   id: z.string(),
@@ -107,10 +88,12 @@ export function looptraceMonitors(
     body?: unknown,
     params: Record<string, string> = {},
     gone?: T,
+    query?: Record<string, string>,
   ): Promise<T> {
     let response: Response
+    const search = query ? `?${new URLSearchParams(query)}` : ''
     try {
-      response = await send(traceUrl(base, route, params), {
+      response = await send(`${traceUrl(base, route, params)}${search}`, {
         method: route.method,
         headers: {
           ...headers,
@@ -154,8 +137,16 @@ export function looptraceMonitors(
     async deleteMonitor(id) {
       await call(TRACE_ROUTES.deleteMonitor, z.unknown(), undefined, { id }, null)
     },
-    async breachWindow(id) {
-      return call(TRACE_ROUTES.breachWindow, breachWindowSchema, undefined, { id })
+    async breachWindow(id, seconds) {
+      if (!Number.isInteger(seconds) || seconds < 1) {
+        throw new RangeError(`a breach window is a positive integer of seconds, not ${seconds}`)
+      }
+      return call(TRACE_ROUTES.breachWindow, breachWindowSchema, undefined, { id }, undefined, {
+        window: String(seconds),
+      })
+    },
+    async breaches(id) {
+      return (await call(TRACE_ROUTES.breaches, breachesSchema, undefined, { id })).traceIds
     },
     async deliveries(id) {
       return (await call(TRACE_ROUTES.monitorDeliveries, deliveriesSchema, undefined, { id }))

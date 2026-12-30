@@ -1463,7 +1463,7 @@ export const ptBR: Copy = {
         cause: (v) =>
           `Um monitor do LoopTrace de uma observação de configuração aberta não conseguiu entregar sua quebra à fábrica (${v.monitor}). Suas últimas entregas: ${v.deliveries}.`,
         repair: () =>
-          'Confira se o LoopTrace alcança o webhook indicado por FACTORY_LOOPTRACE_WEBHOOK_URL e se FACTORY_LOOPTRACE_WEBHOOK_KEY é a chave com que o monitor foi criado. A medição de cada hora ainda lê a janela de quebra de cada monitor, então uma quebra registrada nela abre o revert.',
+          'Confira se o LoopTrace alcança o webhook indicado por FACTORY_LOOPTRACE_WEBHOOK_URL e se FACTORY_LOOPTRACE_WEBHOOK_KEY é a chave com que o monitor foi criado. A medição de cada hora ainda lê os traces em quebra de cada monitor, então uma quebra registrada ali abre o revert.',
       },
       ok_watch_monitor: {
         cause: (v) =>

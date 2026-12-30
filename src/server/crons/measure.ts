@@ -26,7 +26,7 @@ import { looptraceMonitors } from '../trace/monitors'
  * indicator's last week is compared with the four weeks before that date. Then the integrations of held agent
  * configuration the factory made by itself are watched, and one whose indicators left their band gets a revert
  * that a person merges or closes (#1657). Each watch also gets a LoopTrace monitor over the outcome of the passes
- * (#1669): each pass also reads its breach window, in case a webhook never came, and deletes the
+ * (#1669): each pass also reads its monitor's breaching traces, in case a webhook never came, and deletes the
  * monitor of a watch that ended (#1887). An applied overlay adjustment whose window ended is kept or undone (#1730). Nothing here involves a
  * model, and nothing merges.
  */

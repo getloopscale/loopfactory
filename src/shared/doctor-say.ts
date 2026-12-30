@@ -500,7 +500,7 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
     cause: (v) =>
       `A LoopTrace monitor of an open configuration watch failed to deliver its breach to the factory (${v.monitor}). Its last deliveries: ${v.deliveries}.`,
     repair: () =>
-      "Check that LoopTrace reaches the webhook FACTORY_LOOPTRACE_WEBHOOK_URL names and that FACTORY_LOOPTRACE_WEBHOOK_KEY is the one the monitor was created with. The measure pass still reads each monitor's breach window every hour, so a breach it holds opens the revert.",
+      "Check that LoopTrace reaches the webhook FACTORY_LOOPTRACE_WEBHOOK_URL names and that FACTORY_LOOPTRACE_WEBHOOK_KEY is the one the monitor was created with. The measure pass still reads each monitor's breaching traces every hour, so a breach it holds opens the revert.",
   },
   ok_watch_monitor: {
     cause: (v) => `The last deliveries of the open watches' LoopTrace monitors: ${v.deliveries}.`,

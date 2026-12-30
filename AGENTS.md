@@ -673,7 +673,7 @@ reads that file, not a convention.
   `config-regression` and comments with the indicator, the band and the deliveries counted (`factory/config-watch.ts`,
   whose GitHub calls hold no merge).
   Each watch also has a LoopTrace monitor whose signed webhook opens the same revert (`factory/watch-monitor.ts`).
-  Since a webhook can be lost, every `measure` pass reads each watching watch's `breach-window` and decides it as a
+  Since a webhook can be lost, every `measure` pass reads each watching watch's `breaches` (`{traceIds}`) and decides it as a
   delivery (`sweepWatchMonitors`), and deletes the monitor of a watch that ended, clearing its `monitor_id`; a delete
   needs `observability:delete` on the console key (#1887). The doctor's `watch_monitor` item shows the monitors' last
   deliveries and warns of a failed one.

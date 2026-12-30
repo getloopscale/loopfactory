@@ -87,35 +87,52 @@ describe('looptraceMonitors', () => {
     expect(String(failure)).toContain('403')
   })
 
-  it("reads a monitor's breach window, at the top of the answer or under window", async () => {
+  it("reads a monitor's breaching traces", async () => {
     const stub = stubLoopTrace({ evaluators: [{ id: 'ev_9', name: 'outcome' }] })
     const client = looptraceMonitors(STUB_BASE, KEY, stub.fetch)
     const id = await client.createMonitor(request('ev_9'))
-    stub.windows.set(id, {
-      value: 0.6,
-      windowSize: 20,
-      evaluatedCount: 20,
-      breachCount: 12,
-      traceIds: ['a', 'b'],
-    })
 
-    expect(await client.breachWindow(id)).toEqual({
-      value: 0.6,
-      windowSize: 20,
-      evaluatedCount: 20,
-      breachCount: 12,
-      traceIds: ['a', 'b'],
+    expect(await client.breaches(id)).toEqual([])
+    stub.breaches.set(id, ['a', 'b'])
+    expect(await client.breaches(id)).toEqual(['a', 'b'])
+    expect(stub.calls.at(-1)?.path).toBe(`/monitors/${id}/breaches`)
+  })
+
+  it("reads a monitor's breach window over a number of seconds, as LoopTrace answers it", async () => {
+    const stub = stubLoopTrace({ evaluators: [{ id: 'ev_9', name: 'outcome' }] })
+    const urls: URL[] = []
+    const client = looptraceMonitors(STUB_BASE, KEY, ((input, init) => {
+      urls.push(new URL(String(input)))
+      return stub.fetch(input, init)
+    }) as typeof fetch)
+    const id = await client.createMonitor(request('ev_9'))
+    stub.breaches.set(id, ['a', 'b'])
+
+    expect(await client.breachWindow(id, 3600)).toEqual({
+      breachCount: 2,
+      evaluatedCount: 2,
+      hasData: true,
+      guardExists: true,
+      monitorExists: true,
+      windowSeconds: 3600,
     })
-    stub.windows.set(id, { monitorId: id, window: { traceIds: ['a'] } })
-    expect(await client.breachWindow(id)).toEqual({
-      value: null,
-      windowSize: null,
-      evaluatedCount: 1,
-      breachCount: 1,
-      traceIds: ['a'],
-    })
-    stub.windows.set(id, { traceIds: 'not a list' })
-    await expect(client.breachWindow(id)).rejects.toBeInstanceOf(LoopTraceRefused)
+    expect(urls.at(-1)?.pathname).toBe(`/v1/lens/monitors/${id}/breach-window`)
+    expect(urls.at(-1)?.searchParams.get('window')).toBe('3600')
+    await expect(client.breachWindow(id, 0)).rejects.toBeInstanceOf(RangeError)
+    await expect(client.breachWindow(id, 1.5)).rejects.toBeInstanceOf(RangeError)
+  })
+
+  it('LoopTrace refuses a breach window without a window, and an answer of traces is not one', async () => {
+    const stub = stubLoopTrace({ evaluators: [{ id: 'ev_9', name: 'outcome' }] })
+    const id = await looptraceMonitors(STUB_BASE, KEY, stub.fetch).createMonitor(request('ev_9'))
+
+    const bare = await stub.fetch(`${STUB_BASE}/monitors/${id}/breach-window`)
+    expect(bare.status).toBe(400)
+    expect(await bare.json()).toMatchObject({ code: 'INVALID_WINDOW' })
+
+    const traces = looptraceMonitors(STUB_BASE, KEY, (async () =>
+      Response.json({ traceIds: ['a'] })) as unknown as typeof fetch)
+    await expect(traces.breachWindow(id, 60)).rejects.toBeInstanceOf(LoopTraceRefused)
   })
 
   it("reads a monitor's deliveries", async () => {

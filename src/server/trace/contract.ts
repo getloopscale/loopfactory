@@ -277,10 +277,16 @@ export const TRACE_ROUTES = {
   /** Deletes the monitor of a watch that ended (#1887). Needs a key with `observability:delete`. */
   deleteMonitor: { method: 'DELETE', path: '/monitors/{id}' },
   /**
-   * The window a monitor holds now (#1887), read by each `measure` pass in case a breach's webhook never came. The
-   * document gives it no schema, so nothing is checked: the factory reads the fields of a breach's `data`.
+   * The counts of a monitor over its last seconds (#1887). Called with `?window=<seconds>`, a positive integer, which
+   * LoopTrace requires (400 `INVALID_WINDOW` without it); it answers `{breachCount, evaluatedCount, hasData,
+   * guardExists, monitorExists, windowSeconds}`. The document lists neither (loop-trace#120), so nothing is checked.
    */
   breachWindow: { method: 'GET', path: '/monitors/{id}/breach-window' },
+  /**
+   * The traces that breach a monitor (#1887), `{traceIds}`, read by each `measure` pass in case a breach's webhook
+   * never came. The document gives it no schema (loop-trace#120), so nothing is checked.
+   */
+  breaches: { method: 'GET', path: '/monitors/{id}/breaches' },
   /** The webhook deliveries of a monitor, which the doctor shows (#1887). */
   monitorDeliveries: {
     method: 'GET',

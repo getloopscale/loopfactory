@@ -460,17 +460,11 @@ describe('sweepWatchMonitors', () => {
     expect(await client().listMonitors()).toEqual([])
   })
 
-  it('with the webhook never delivered, a breach in the breach window opens the revert, and a second pass opens nothing', async () => {
+  it('with the webhook never delivered, a breach LoopTrace lists opens the revert, and a second pass opens nothing', async () => {
     const { monitorId } = await monitored()
     await passes(5, new Date('2026-12-09T10:00:00Z'))
     const after = await passes(17, new Date('2026-12-11T10:00:00Z'))
-    stub.windows.set(monitorId, {
-      value: 17 / 30,
-      windowSize: 30,
-      evaluatedCount: 30,
-      breachCount: 17,
-      traceIds: after,
-    })
+    stub.breaches.set(monitorId, after)
 
     const first = await sweep()
     const second = await sweep()
@@ -492,19 +486,15 @@ describe('sweepWatchMonitors', () => {
     expect(await client().listMonitors()).toEqual([])
   })
 
-  it('opens nothing for a window under k or one the passes before the integration filled, nor for a read LoopTrace refuses', async () => {
+  it('opens nothing for breaches the passes before the integration made, nor for a read LoopTrace refuses', async () => {
     const { monitorId } = await monitored()
     const before = await passes(10, new Date('2026-12-09T10:00:00Z'))
     const after = await passes(16, new Date('2026-12-11T10:00:00Z'))
-    stub.windows.set(monitorId, {
-      evaluatedCount: 30,
-      breachCount: 26,
-      traceIds: [...before, ...after],
-    })
+    stub.breaches.set(monitorId, [...before, ...after])
 
     expect(await sweep()).toEqual({ reverted: [], deleted: [], errors: [] })
 
-    stub.refuse.push({ method: 'GET', path: /breach-window$/, status: 503 })
+    stub.refuse.push({ method: 'GET', path: /\/breaches$/, status: 503 })
     const refused = await sweep()
 
     expect(refused.errors).toEqual([expect.objectContaining({ monitorId })])
