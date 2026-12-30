@@ -265,10 +265,13 @@ export function Row({
   trail,
   below,
   current = false,
+  wrap = false,
   children,
 }: {
   /** The row the page beside it is about. */
   current?: boolean
+  /** Title and meta wrap onto more lines instead of being cut with an ellipsis, for text that must be read whole. */
+  wrap?: boolean
   to?: To
   /** An address outside the panel, opened in a new tab. */
   href?: string
@@ -283,15 +286,16 @@ export function Row({
   /** In place of title, meta and detail, for a row with a shape of its own. */
   children?: ReactNode
 }) {
+  const cut = wrap ? 'break-words' : 'truncate'
   const body = (
     <>
       {lead}
       <span className="min-w-32 flex-1">
         {children ?? (
           <>
-            {title ? <span className="block truncate text-sm font-medium">{title}</span> : null}
+            {title ? <span className={`block ${cut} text-sm font-medium`}>{title}</span> : null}
             {meta ? (
-              <span className="block truncate font-mono text-[11px] text-muted-foreground">
+              <span className={`block ${cut} font-mono text-[11px] text-muted-foreground`}>
                 {meta}
               </span>
             ) : null}

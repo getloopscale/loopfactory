@@ -104,6 +104,7 @@ function FindingRow({ finding, onDone }: { finding: FindingView; onDone: () => v
 
   return (
     <Row
+      wrap
       lead={<RowIcon icon={TriangleAlert} tone="warning" />}
       title={t.health.kind[finding.subject]}
       meta={
@@ -174,6 +175,7 @@ function AssistProviderRow({
   const diagnosis = snapshot?.status !== 'ok' ? snapshot?.say : undefined
   return (
     <Row
+      wrap
       lead={<RowIcon icon={KeyRound} tone="destructive" />}
       title={h.assistProvider.title}
       meta={h.since(ago(refusal.since, Date.now(), t.time))}
@@ -214,6 +216,7 @@ function SetupMissingRow() {
   const s = t.health.setupMissing
   return (
     <Row
+      wrap
       lead={<RowIcon icon={Settings2} tone="destructive" />}
       title={s.title}
       detail={s.detail}
@@ -311,6 +314,7 @@ export default function HealthPage() {
                   {notReady ? <SetupMissingRow /> : null}
                   {provider ? (
                     <Row
+                      wrap
                       lead={
                         <RowIcon
                           icon={KeyRound}
