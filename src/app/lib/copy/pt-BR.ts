@@ -2256,6 +2256,8 @@ export const ptBR: Copy = {
       codePlaceholder: 'Cole o código inteiro, com o #',
       connect: 'Conectar',
       done: 'Pronto: a fábrica já usa a conta nova, sem reiniciar nada. Testei com uma chamada e ela respondeu.',
+      ownerOnly:
+        'Só o dono, entrando com a conta dele, pode trocar a conta do Claude Code. Entre para trocá-la.',
     },
     codex: {
       label: 'Trocar a conta do Codex',
