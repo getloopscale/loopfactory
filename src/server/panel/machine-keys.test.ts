@@ -170,9 +170,43 @@ describe('what each scope reaches', () => {
       '/api/panel/tasks/7/cancel',
       { self_deploy_gate: false, release_check: false, operator: true },
     ],
+    // The panel's chat, on either model (#1816); a page's guide stays the owner's.
+    ['POST', '/api/agents/chat', { self_deploy_gate: false, release_check: true, operator: false }],
     [
       'POST',
-      '/api/agents/chat',
+      '/api/agents/chat-codex',
+      { self_deploy_gate: false, release_check: true, operator: false },
+    ],
+    ['GET', '/api/agents/chat', { self_deploy_gate: false, release_check: false, operator: false }],
+    // The approval of the change a chat turn asks for, and the reconnect to its run (#1816).
+    [
+      'POST',
+      '/api/agents/chat/approve/appr_1',
+      { self_deploy_gate: false, release_check: true, operator: false },
+    ],
+    [
+      'POST',
+      '/api/agents/chat-codex/approve/appr_1',
+      { self_deploy_gate: false, release_check: true, operator: false },
+    ],
+    [
+      'GET',
+      '/api/agents/chat/runs/run_1/stream',
+      { self_deploy_gate: false, release_check: true, operator: false },
+    ],
+    [
+      'POST',
+      '/api/agents/chat/approve/appr_1/x',
+      { self_deploy_gate: false, release_check: false, operator: false },
+    ],
+    [
+      'POST',
+      '/api/agents/chat/feedback',
+      { self_deploy_gate: false, release_check: false, operator: false },
+    ],
+    [
+      'POST',
+      '/api/agents/guide-board',
       { self_deploy_gate: false, release_check: false, operator: false },
     ],
     [
