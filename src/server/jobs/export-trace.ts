@@ -4,11 +4,12 @@ import { z } from 'zod'
 
 import { getDb } from '../db'
 import { agentRun, traceOutcome } from '../db/schema'
-import { exportTrace } from '../trace/export'
+import { exportTrace, tagTrace } from '../trace/export'
 import { isScored, OUTCOME_LABELS, outcomeToOtlp } from '../trace/outcome'
 import { loadPass } from '../trace/record'
 import { promptRevisionAt } from '../trace/prompt-revision'
-import { passToOtlp } from '../trace/spans'
+import { passToOtlp, traceIdOf } from '../trace/spans'
+import { outcomeTagsOf } from '../trace/tags-store'
 import { truthPayloadOf } from '../trace/truth-store'
 import { calibrationPayloadOf, verdictPayloadOf } from '../trace/verdict-store'
 import { SCORER_KEYS } from '../scoring/scorers'
@@ -26,11 +27,20 @@ export default defineJob('export-trace', {
     truth: z
       .object({ scorer: z.enum(SCORER_KEYS), label: z.string().min(1), at: z.iso.datetime() })
       .optional(),
+    // Tags learned after the pass (`trace/tags.ts`, #1891): `reverted` for a pass under a reverted configuration.
+    tags: z.array(z.string().min(1).max(200)).min(1).max(20).optional(),
   }),
   // The receiver may be down: a failed post is retried by the queue. The ids are stable, so a retry that
   // follows a post that did arrive sends the same span ids again, never a new span.
   maxAttempts: 5,
   async handler({ input }) {
+    if (input.tags) {
+      const sent = await tagTrace(traceIdOf(input.runId), input.tags)
+      console.log(
+        JSON.stringify({ event: 'trace_tagged', runId: input.runId, tags: input.tags, sent }),
+      )
+      return
+    }
     if (input.truth) {
       const payload = await truthPayloadOf(getDb(), input.runId, input.truth)
       // A pass deleted since: nothing to send.
@@ -98,12 +108,16 @@ export default defineJob('export-trace', {
           score: isScored(input.outcome) ? row.score : null,
         }),
       )
+      // The outcome, the configuration the pass ran under and a reverted merge, as tags to filter by (#1891).
+      const tags = await outcomeTagsOf(getDb(), input.runId, input.outcome)
+      const tagged = tags ? await tagTrace(traceIdOf(input.runId), tags) : false
       console.log(
         JSON.stringify({
           event: 'trace_outcome_exported',
           runId: input.runId,
           outcome: input.outcome,
           sent,
+          tags: tagged ? tags : [],
         }),
       )
       return

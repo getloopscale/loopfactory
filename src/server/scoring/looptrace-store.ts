@@ -204,6 +204,73 @@ export async function askLoopTrace(deps: {
       await askOne(deps, scorer, judge, asked)
     }
   }
+  await retirePastNatives(deps)
+}
+
+/**
+ * The native evaluators of past judges that still run on their own (#1885): a `decisions` evaluator named
+ * `<scorer>_native_<hash>` for a scorer whose current judge's native evaluator is another one, or that has none.
+ * LoopTrace queues a job for every evaluator that runs on its own, so each of these still spends the key.
+ */
+export function pastNativeEvaluators(
+  listed: readonly EvaluatorAnswer[],
+  currentNative: (scorer: ScorerKey) => string | undefined,
+): EvaluatorAnswer[] {
+  return listed.filter((evaluator) => {
+    if (evaluator.kind !== 'decisions' || evaluator.autoEnabled !== true) return false
+    const scorer = SCORERS.find((s) =>
+      new RegExp(`^${s.key}_native_[0-9a-f]{8}$`).test(evaluator.name),
+    )
+    return scorer !== undefined && evaluator.name !== currentNative(scorer.key)
+  })
+}
+
+/**
+ * Stops the native evaluators of past judges from running on their own (#1885), so LoopTrace holds one per scorer
+ * that does: the current judge's. Each stays, with its verdicts, and is never deleted. A LoopTrace that does not
+ * answer is logged and the pass goes on: the next one tries again.
+ */
+async function retirePastNatives(deps: {
+  looptrace: LoopTraceJudges
+  current: CurrentJudge
+  rate: (scorer: ScorerKey) => number
+}): Promise<void> {
+  const current = new Map(
+    SCORERS.map((scorer) => [
+      scorer.key,
+      evaluatorsToAsk(
+        scorer,
+        deps.current(scorer.key),
+        deps.rate(scorer.key),
+        deps.looptrace.judgeKeyEnv,
+      ).find((asked) => asked.kind === 'native')?.name,
+    ]),
+  )
+  const currentNative = (key: ScorerKey) => current.get(key)
+  const logged = (evaluator: string | undefined, error: unknown) => {
+    if (!(error instanceof LoopTraceUnreached)) throw error
+    console.error(
+      JSON.stringify({
+        event: 'looptrace_native_retire_unreached',
+        evaluator,
+        reason: message(error).slice(0, 600),
+      }),
+    )
+  }
+  let listed: EvaluatorAnswer[]
+  try {
+    listed = await deps.looptrace.listEvaluators()
+  } catch (error) {
+    logged(undefined, error)
+    return
+  }
+  for (const past of pastNativeEvaluators(listed, currentNative)) {
+    try {
+      await deps.looptrace.stopAutoRun(past.id)
+    } catch (error) {
+      logged(past.name, error)
+    }
+  }
 }
 
 /**

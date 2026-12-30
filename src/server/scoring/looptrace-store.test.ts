@@ -4,7 +4,7 @@ import { judgeEvaluatorName, nativeEvaluatorName } from '../trace/evaluators'
 
 import { DECISIONS_JUDGE_MODEL } from './decisions'
 import { instructionsFingerprint } from './judge'
-import { evaluatorsToAsk, nativeNotOurs, runsOnce } from './looptrace-store'
+import { evaluatorsToAsk, nativeNotOurs, pastNativeEvaluators, runsOnce } from './looptrace-store'
 import { SCORERS, scorerOf } from './scorers'
 
 const decisions = (scorer: Parameters<typeof instructionsFingerprint>[0]) => ({
@@ -96,5 +96,50 @@ describe('the evaluators a run over the passes with a truth is asked for (#1754)
     for (const key of ['efficiency', 'task_compliance'] as const) {
       expect(asked(key, undefined).filter((a) => runsOnce(a, undefined))).toEqual([])
     }
+  })
+})
+
+describe('the native evaluators of past judges a pass stops (#1885)', () => {
+  const current = nativeEvaluatorName('efficiency', decisions('efficiency'))
+  const past = nativeEvaluatorName('efficiency', { ...decisions('efficiency'), fingerprint: 'old' })
+  const pastCompliance = nativeEvaluatorName('task_compliance', {
+    ...decisions('task_compliance'),
+    fingerprint: 'old',
+  })
+  const native = (name: string, over: Record<string, unknown> = {}) => ({
+    id: `ev-${name}`,
+    name,
+    kind: 'decisions',
+    enabled: true,
+    autoEnabled: true,
+    ...over,
+  })
+  const currentNative = (scorer: string) => (scorer === 'efficiency' ? current : undefined)
+
+  it("stops a past judge's native evaluator, and every one of a scorer whose judge has none now", () => {
+    const stopped = pastNativeEvaluators(
+      [native(current), native(past), native(pastCompliance)],
+      currentNative,
+    )
+    expect(stopped.map((e) => e.name)).toEqual([past, pastCompliance])
+  })
+
+  it("leaves the current judge's, one already stopped, an exported rule, another kind and a name of no scorer", () => {
+    const exported = judgeEvaluatorName('efficiency', decisions('efficiency'))
+    expect(
+      pastNativeEvaluators(
+        [
+          native(current),
+          native(past, { autoEnabled: false }),
+          native(past, { autoEnabled: undefined }),
+          native(exported, { kind: 'rule' }),
+          native(past, { kind: 'llm_judge' }),
+          native('efficiency_native_594ebba4_copy'),
+          native('other_native_594ebba4'),
+          native('my_efficiency_native_594ebba4'),
+        ],
+        currentNative,
+      ),
+    ).toEqual([])
   })
 })
