@@ -84,6 +84,7 @@ describe('journalProblems', () => {
     const byTag = new Map(journal.entries.map((e) => [e.tag, e.when]))
     expect(byTag.get('0112_calibration_drawn')).toBe(1798700000000)
     expect(byTag.get('0113_calibration_pass_probability')).toBe(1798800000000)
+    expect(byTag.get('0114_agent_run_own_cost')).toBe(1798900000000)
   })
 })
 
