@@ -61,6 +61,7 @@ function looptrace(answer: (call: Call, n: number) => Promise<RunAnswer> | RunAn
   const jobs: string[] = []
   let job: RunJob = { id: 'job-1', status: 'running' }
   const judges: LoopTraceJudges = {
+    destination: 'looptrace.test:4320',
     evaluations: async () => {
       throw new Error('not used')
     },

@@ -551,8 +551,9 @@ async function handedScorers(deps: ScoringDeps, now: Date): Promise<Handed> {
   if (!deps.looptrace) return out
   const current = currentJudge(deps)
   const max = deps.falsePassMax ?? DEFAULT_FALSE_PASS_MAX
-  const standings = await nativeStandings(deps.db, current)
-  const answered = await answeredDays(deps.db, current, now)
+  const destination = deps.looptrace.destination
+  const standings = await nativeStandings(deps.db, current, destination)
+  const answered = await answeredDays(deps.db, current, now, destination)
   for (const scorer of SCORERS) {
     const judge = current(scorer.key)
     const rate = deps.rate(scorer.key)
@@ -596,6 +597,7 @@ async function readNative(deps: ScoringDeps, now: Date, handed: Handed, result: 
         scorer: key,
         judge: currentJudge(deps)(key),
         evaluatorName: native.evaluatorName,
+        destination: deps.looptrace.destination,
         period,
         reason: message(error),
         now,
@@ -762,7 +764,9 @@ async function calibrated(
   const latest = await latestCalibrations(deps.db)
   const current = currentJudge(deps)
   const max = deps.falsePassMax ?? DEFAULT_FALSE_PASS_MAX
-  const standings = deps.looptrace ? await loopTraceStandings(deps.db, current) : new Map()
+  const standings = deps.looptrace
+    ? await loopTraceStandings(deps.db, current, deps.looptrace.destination)
+    : new Map()
   const own = new Map<ScorerKey, CalibrationStatus>()
   const trusted = new Set<ScorerKey>()
   for (const scorer of SCORERS) {
