@@ -56,6 +56,8 @@ export type Agreement = {
   /** Entries the person failed, and the ones of them the judge passed. */
   humanFailed: number
   falsePasses: number
+  /** Abstentions on a pass the person failed: the status counts each as a false pass. */
+  abstainedOnFailed: number
   exactRate: number | null
   passFailRate: number | null
   /** `falsePasses / humanFailed`; null when the person failed nothing. */
@@ -68,6 +70,14 @@ export type Agreement = {
 }
 
 const share = (part: number, whole: number) => (whole === 0 ? null : part / whole)
+
+/**
+ * The highest share of its verdicts a judge may abstain on and still file. LoopTrace leaves an abstention out of
+ * the false pass rate, so a judge that abstains on the hard passes would look better than it is. This is a policy
+ * of the factory, not a figure from the literature: abstentions may hide at most half of what the default false
+ * pass limit (0.2) allows.
+ */
+export const ABSTENTION_MAX = 0.1
 
 /**
  * How far a judge agrees with a person over a run's entries. An entry the judge did not answer, or answered that
@@ -83,6 +93,7 @@ export function agreementOf(scorer: Scorer, entries: readonly CalibrationEntry[]
   let passFail = 0
   let humanFailed = 0
   let falsePasses = 0
+  let abstainedOnFailed = 0
   for (const entry of entries) {
     const human = labelOf(scorer, entry.humanLabel)
     const judge =
@@ -94,6 +105,7 @@ export function agreementOf(scorer: Scorer, entries: readonly CalibrationEntry[]
     const personFailed = human !== undefined && failed(human)
     if (personFailed) humanFailed++
     if (judge && !judge.judged) abstained++
+    if (judge && !judge.judged && personFailed) abstainedOnFailed++
     if (judge?.judged) usable++
     if (!human || !judge) continue
     if (judge.value === human.value) exact++
@@ -111,6 +123,7 @@ export function agreementOf(scorer: Scorer, entries: readonly CalibrationEntry[]
     passFail,
     humanFailed,
     falsePasses,
+    abstainedOnFailed,
     exactRate: share(exact, entries.length),
     passFailRate: share(passFail, entries.length),
     falsePassRate: share(falsePasses, humanFailed),
@@ -143,11 +156,14 @@ export function calibrationStatus(
     return 'stale'
   }
   const { agreement } = latest
-  // Every entry needs a judged label of the scorer: an error, an entry not asked yet or an abstention leaves a
-  // pass a person labelled without a judgement, so it can only hide a false pass.
-  if (agreement.entries === 0 || agreement.usable < agreement.entries) return 'insufficient'
-  if (agreement.falsePassRate === null) return 'insufficient'
-  return agreement.falsePassRate > falsePassMax ? 'above_threshold' : 'calibrated'
+  // Every entry needs an answer: an error or an entry not asked yet says nothing of the judge.
+  if (agreement.entries === 0 || agreement.answered < agreement.entries) return 'insufficient'
+  // A judge may abstain on at most `ABSTENTION_MAX` of the entries, as LoopTrace holds it (#1671).
+  if (agreement.abstained / agreement.entries > ABSTENTION_MAX) return 'insufficient'
+  if (agreement.humanFailed === 0) return 'insufficient'
+  // An abstention on a pass a person failed may hide a false pass, so the limit counts it as one.
+  const heldFalsePasses = agreement.falsePasses + agreement.abstainedOnFailed
+  return heldFalsePasses / agreement.humanFailed > falsePassMax ? 'above_threshold' : 'calibrated'
 }
 
 /** Only a calibrated judge's failures are trusted to file an issue. */
