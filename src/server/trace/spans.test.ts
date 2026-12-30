@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
 
-import { passToOtlp, sessionOf, spanIdOf, traceIdOf, type PassEvent, type PassRun } from './spans'
+import {
+  agentVersionOf,
+  passToOtlp,
+  sessionOf,
+  spanIdOf,
+  traceIdOf,
+  type PassEvent,
+  type PassRun,
+} from './spans'
 
 const run: PassRun = {
   id: 7,
@@ -109,6 +117,45 @@ describe('passToOtlp', () => {
     expect(JSON.stringify(spans(passToOtlp(run, task, withSecrets)))).not.toContain(secret)
   })
 
+  // LoopTrace counts a tool's errors from the status of the spans that carry its `gen_ai.tool.name` (#1889).
+  it('counts a failed tool call as an error of that tool', () => {
+    const secret = 'ghp_' + 'a'.repeat(30)
+    for (const tool of [null, 'Bash']) {
+      const failed: PassEvent[] = [
+        { seq: 1, kind: 'tool_use', tool: 'Bash', content: 'command: make', at: at(1) },
+        { seq: 2, kind: 'error', tool, content: `make: failed with ${secret}`, at: at(2) },
+      ]
+      const [, ...children] = spans(passToOtlp(run, task, failed))
+      expect(children).toHaveLength(1)
+      const [call] = children
+      expect(call!.name).toBe('Bash')
+      expect(attr(call!, 'gen_ai.tool.name')).toEqual({ stringValue: 'Bash' })
+      expect(attr(call!, 'gen_ai.operation.name')).toEqual({ stringValue: 'execute_tool' })
+      expect(attr(call!, 'output.value')).toEqual({ stringValue: 'make: failed with [redacted]' })
+      expect(call!.status).toEqual({ code: 2, message: 'make: failed with [redacted]' })
+      expect(children.some((c) => c.name === 'error')).toBe(false)
+    }
+  })
+
+  it('answers the oldest open call with a result stored with no tool', () => {
+    const claude: PassEvent[] = [
+      { seq: 1, kind: 'tool_use', tool: 'Read', content: 'file_path: a.ts', at: at(1) },
+      { seq: 2, kind: 'tool_use', tool: 'Bash', content: 'command: ls', at: at(2) },
+      { seq: 3, kind: 'tool_result', tool: null, content: 'export {}', at: at(3) },
+      { seq: 4, kind: 'error', tool: null, content: 'ls: no such file', at: at(4) },
+      { seq: 5, kind: 'error', tool: null, content: 'usage limit reached', at: at(5) },
+    ]
+    const [, read, bash, error] = spans(passToOtlp(run, task, claude))
+    expect(read!.name).toBe('Read')
+    expect(read!.status.code).toBe(1)
+    expect(attr(read!, 'output.value')).toEqual({ stringValue: 'export {}' })
+    expect(bash!.name).toBe('Bash')
+    expect(bash!.status).toEqual({ code: 2, message: 'ls: no such file' })
+    expect(error!.name).toBe('error')
+    expect(error!.status.code).toBe(2)
+    expect(attr(error!, 'gen_ai.tool.name')).toBeUndefined()
+  })
+
   it('names the operation of each kind of span', () => {
     const [root, message, tool, error] = spans()
     expect(attr(root!, 'gen_ai.operation.name')).toEqual({ stringValue: 'invoke_agent' })
@@ -127,5 +174,52 @@ describe('passToOtlp', () => {
     const [unread] = spans(passToOtlp({ ...run, promptRevision: null }, task, events))
     expect(attr(unread!, 'prompt.id')).toEqual({ stringValue: 'builder' })
     expect(attr(unread!, 'prompt.revision')).toBeUndefined()
+  })
+
+  it('names the agent and the configuration version it ran under', () => {
+    const version = agentVersionOf({ overlayRevision: 31 })
+    const [root, ...children] = spans(passToOtlp({ ...run, agentVersion: version }, task, events))
+    expect(attr(root!, 'agent.name')).toEqual({ stringValue: 'builder' })
+    expect(attr(root!, 'agent.version')).toEqual({ stringValue: 'overlay-31' })
+    expect(children.every((c) => attr(c, 'agent.name') === undefined)).toBe(true)
+    expect(children.every((c) => attr(c, 'agent.version') === undefined)).toBe(true)
+    for (const role of ['planner', 'reviewer', 'merger', 'security', 'lens', 'code']) {
+      const [other] = spans(passToOtlp({ ...run, role, agentVersion: version }, task, events))
+      expect(attr(other!, 'agent.name')).toEqual({ stringValue: role })
+      expect(other!.name).toBe(`${role} pass`)
+    }
+  })
+
+  it('sends no version for a pass recorded before versions were', () => {
+    const [root] = spans(passToOtlp({ ...run, agentVersion: null }, task, events))
+    expect(attr(root!, 'agent.name')).toEqual({ stringValue: 'builder' })
+    expect(attr(root!, 'agent.version')).toBeUndefined()
+  })
+
+  it('re-exports a pass with the same ids and the same agent attributes', () => {
+    const versioned = { ...run, agentVersion: agentVersionOf({ overlayRevision: 31 }) }
+    const first = spans(passToOtlp(versioned, task, events))
+    const again = spans(passToOtlp(versioned, task, [...events].reverse()))
+    expect(again.map((s) => s.spanId)).toEqual(first.map((s) => s.spanId))
+    for (const key of ['agent.name', 'agent.version'])
+      expect(attr(again[0]!, key)).toEqual(attr(first[0]!, key))
+  })
+
+  it('versions the overlay revision and, for the factory, the configuration commit', () => {
+    const commit = 'a'.repeat(12) + 'b'.repeat(28)
+    expect(agentVersionOf({ overlayRevision: 31 })).toBe('overlay-31')
+    expect(agentVersionOf({ overlayRevision: null })).toBe('overlay-none')
+    expect(agentVersionOf({ overlayRevision: 31, configurationCommit: commit })).toBe(
+      'overlay-31+config-aaaaaaaaaaaa',
+    )
+    expect(agentVersionOf({ overlayRevision: null, configurationCommit: null })).toBe(
+      'overlay-none+config-unknown',
+    )
+    expect(agentVersionOf({ overlayRevision: 32 })).not.toBe(
+      agentVersionOf({ overlayRevision: 31 }),
+    )
+    expect(agentVersionOf({ overlayRevision: 31, configurationCommit: 'c'.repeat(40) })).not.toBe(
+      agentVersionOf({ overlayRevision: 31, configurationCommit: commit }),
+    )
   })
 })

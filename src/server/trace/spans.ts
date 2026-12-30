@@ -23,6 +23,8 @@ export type PassRun = {
   at: Date
   /** The revision of the role's prompt (`trace/prompt-revision.ts`); absent when it was not read. */
   promptRevision?: number | null
+  /** The configuration the pass ran under (`agentVersionOf`), stored with it; null for a pass recorded before #1886. */
+  agentVersion?: string | null
 }
 
 /** `issueTitle` is the task's stored issue title; the pass's prompt and the issue body are not kept. */
@@ -70,6 +72,28 @@ export const OPERATION_ATTRIBUTE = 'gen_ai.operation.name'
 
 /** The name of a pass's root span: what LoopTrace filters a role's passes by (#1744). */
 export const passSpanName = (role: string) => `${role} pass`
+/**
+ * The attributes LoopTrace builds its Agents catalog from (#1886): the agent is the pass's role, its version the
+ * configuration the pass ran under.
+ */
+export const AGENT_NAME_ATTRIBUTE = 'agent.name'
+export const AGENT_VERSION_ATTRIBUTE = 'agent.version'
+
+/**
+ * The configuration a pass ran under, as one version: the repository's overlay revision (`none` without one) and,
+ * for the factory's own repository, the commit of the build that holds the agents' configuration (`unknown` when the
+ * build names none). The same configuration gives the same version; a new overlay revision or commit, a new one.
+ */
+export function agentVersionOf(configuration: {
+  overlayRevision: number | null
+  /** Given only for the factory's own repository; null when the build's commit is unknown. */
+  configurationCommit?: string | null
+}): string {
+  const overlay = `overlay-${configuration.overlayRevision ?? 'none'}`
+  if (configuration.configurationCommit === undefined) return overlay
+  return `${overlay}+config-${configuration.configurationCommit?.slice(0, 12) ?? 'unknown'}`
+}
+
 /** The cost the pass measured, in USD, which LoopTrace takes over its price table (loop-trace#75). */
 export const COST_ATTRIBUTE = 'gen_ai.usage.cost'
 /** What LoopTrace's prompt usage groups passes by: the role's name and an integer revision of its prompt (#1895). */
@@ -112,7 +136,11 @@ type Span = {
 
 type Step = { first: PassEvent; second?: PassEvent }
 
-/** A `tool_use` and the next unanswered `tool_result` of the same tool are one step; the other kinds stand alone. */
+/**
+ * A `tool_use` and its result are one step: the next unanswered `tool_result` or `error` of the same tool, or, for a
+ * result stored with no tool (Claude's and older Codex results), the oldest unanswered call. A failed result is an
+ * `error`, so the call's span carries the failure (#1889). An error with no call open, and the other kinds, stand alone.
+ */
 function steps(events: PassEvent[]): Step[] {
   const out: Step[] = []
   const open: Step[] = []
@@ -124,8 +152,8 @@ function steps(events: PassEvent[]): Step[] {
       out.push(step)
       continue
     }
-    if (event.kind === 'tool_result') {
-      const at = open.findIndex((s) => s.first.tool === event.tool)
+    if (event.kind === 'tool_result' || event.kind === 'error') {
+      const at = open.findIndex((s) => event.tool === null || s.first.tool === event.tool)
       const step = at >= 0 ? open.splice(at, 1)[0] : undefined
       if (step) step.second = event
       else out.push({ first: event })
@@ -167,6 +195,8 @@ export function passToOtlp(run: PassRun, task: PassTask, events: PassEvent[]) {
       [PROMPT_ID_ATTRIBUTE]: run.role,
       [PROMPT_REVISION_ATTRIBUTE]:
         run.promptRevision == null ? null : Math.trunc(run.promptRevision),
+      [AGENT_NAME_ATTRIBUTE]: run.role,
+      [AGENT_VERSION_ATTRIBUTE]: run.agentVersion,
       'factory.role': run.role,
       'factory.attempt': run.attempt,
       'factory.harness': run.harness,
@@ -187,6 +217,7 @@ export function passToOtlp(run: PassRun, task: PassTask, events: PassEvent[]) {
     const next = list[i + 1]?.first.at.getTime() ?? end
     const to = Math.max(from, second ? second.at.getTime() : Math.min(next, Math.max(from, end)))
     const isError = first.kind === 'error'
+    const failed = isError ? first : second?.kind === 'error' ? second : undefined
     const name = first.kind === 'message' || isError ? first.kind : (first.tool ?? first.kind)
     const isTool = first.kind !== 'message' && first.tool !== null
     return {
@@ -208,8 +239,8 @@ export function passToOtlp(run: PassRun, task: PassTask, events: PassEvent[]) {
           second ? second.content : first.kind === 'tool_use' ? null : first.content,
         ),
       }),
-      status: isError
-        ? { code: 2, message: redactSecrets(first.content).slice(0, 200) }
+      status: failed
+        ? { code: 2, message: redactSecrets(failed.content).slice(0, 200) }
         : { code: 1 },
     }
   })
