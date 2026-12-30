@@ -168,3 +168,29 @@ export async function calibrationPayloadOf(db: Database, resultId: number) {
   })
   return verdict ? verdictToOtlp(row.runId, row.taskId, verdict) : undefined
 }
+
+/**
+ * The `trace_sent` key a calibration judgement's span was claimed under (`queueCalibrationSpan`), or undefined for a
+ * judgement that is gone.
+ */
+export async function calibrationSpanKeyOf(
+  db: Database,
+  resultId: number,
+): Promise<string | undefined> {
+  const [row] = await db
+    .select({
+      runId: scorerCalibrationResult.runId,
+      scorer: scorerCalibration.scorer,
+      judgeModel: scorerCalibration.judgeModel,
+      fingerprint: scorerCalibration.fingerprint,
+    })
+    .from(scorerCalibrationResult)
+    .innerJoin(scorerCalibration, eq(scorerCalibration.id, scorerCalibrationResult.calibrationId))
+    .where(eq(scorerCalibrationResult.id, resultId))
+  if (!row) return undefined
+  const evaluator = judgeEvaluatorName(row.scorer, {
+    judgeModel: row.judgeModel,
+    fingerprint: row.fingerprint,
+  })
+  return verdictSpanKey(row.runId, evaluator)
+}
