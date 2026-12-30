@@ -354,6 +354,8 @@ export function parseClaudeResult(exitCode: number, stdout: string, stderr: stri
       ok,
       summary,
       ...(answer === undefined ? {} : { answer }),
+      // On `--resume` this is the session's running total; it becomes this pass's cost where it is booked
+      // (`passCostOf` in `session-cost.ts`, #1783).
       costUsd: parsed.total_cost_usd,
       ...(ranModel(parsed.modelUsage) !== undefined ? { model: ranModel(parsed.modelUsage) } : {}),
       ...tokenCounts(
