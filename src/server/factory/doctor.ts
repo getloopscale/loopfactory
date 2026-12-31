@@ -94,6 +94,7 @@ export const DOCTOR_ITEMS = [
   'assistant_provider',
   'looptrace',
   'trust',
+  'trust_guard',
   'agent_guide',
   'lockfile',
   'test_entry',
@@ -112,6 +113,9 @@ export type LoopTraceFacts = {
 
 /** Which build of the LoopScale trust layer answered behind the Console (#1955). */
 export type TrustFacts = { name: string; build: string; gitSha: string }
+
+/** The last time the trust layer's guard was not reached (#1956): when, how long ago, and what came back. */
+export type TrustGuardFacts = { at: string; ageMs: number; error: string }
 
 /** Whether the App reaches the repository, what its installation was granted and what the factory asks for. */
 export type AccessFacts = {
@@ -234,6 +238,8 @@ export type DoctorFacts = {
   loopTrace: Read<LoopTraceFacts | undefined>
   /** The trust layer behind the Console; undefined when it is off. */
   trust: Read<TrustFacts | undefined>
+  /** The last time the guard over published text was not reached; undefined when it never was. */
+  trustGuard: Read<TrustGuardFacts | undefined>
   /** Whether `AGENTS.md` or `CLAUDE.md` is at the root of the integration branch. */
   guide: Read<string | undefined>
   /** The root package.json of the integration branch, undefined when there is none. */
@@ -1029,6 +1035,27 @@ export function trustItem(facts: DoctorFacts['trust']): DoctorItem {
   return fine(id, 'ok_trust', { build: facts.value.build })
 }
 
+/** How long a guard that was not reached stays a warning: a day, the time its retried steps take to pass again. */
+export const TRUST_GUARD_WINDOW_MS = 24 * 60 * 60_000
+
+/**
+ * Whether the trust layer's guard answered the posts of the last day (#1956). Nothing was posted when it did not,
+ * and the step is retried, so the doctor warns until a day has passed since the last time.
+ */
+export function trustGuardItem(
+  trust: DoctorFacts['trust'],
+  guard: DoctorFacts['trustGuard'],
+): DoctorItem {
+  const id = 'trust_guard'
+  if (trust.read && !trust.value) return fine(id, 'ok_trust_guard_off')
+  if (!guard.read) return unknownItem(id, guard)
+  const failure = guard.value
+  if (failure && failure.ageMs < TRUST_GUARD_WINDOW_MS) {
+    return problem(id, 'warn', 'trust_guard_failed', { at: failure.at, error: failure.error })
+  }
+  return fine(id, 'ok_trust_guard')
+}
+
 /** The report: one item for each diagnosis, in the order of `DOCTOR_ITEMS`. */
 export function diagnose(facts: DoctorFacts): DoctorItem[] {
   const { repo, integration, required, settings } = facts
@@ -1050,6 +1077,7 @@ export function diagnose(facts: DoctorFacts): DoctorItem[] {
     assistantProviderItem(facts.openRouter),
     loopTraceItem(facts.loopTrace),
     trustItem(facts.trust),
+    trustGuardItem(facts.trust, facts.trustGuard),
     agentGuideItem(facts),
     lockfileItem(facts),
     testEntryItem(facts),
@@ -1077,6 +1105,8 @@ const NOT_ITS_TO_REPAIR: Record<Exclude<DoctorItemId, Repairable>, string> = {
   looptrace:
     'LoopTrace is deployed behind the Console, and its recorded OpenAPI copy changes by a commit',
   trust:
+    'the trust layer is deployed behind the Console, and its key is set where the factory is deployed',
+  trust_guard:
     'the trust layer is deployed behind the Console, and its key is set where the factory is deployed',
   security_model: 'the owner chooses the security model on the Agents page',
   provider_checks:

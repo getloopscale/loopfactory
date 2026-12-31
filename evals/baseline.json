@@ -627,90 +627,6 @@
       }
     },
     {
-      "id": "getloopscale/loop-cli#126",
-      "passed": true,
-      "reason": "approved",
-      "costUsd": 1.1359254999999997,
-      "costComplete": true,
-      "costByRole": {
-        "builder": 1.0191263999999998,
-        "reviewer": 0.0761975,
-        "security": 0,
-        "lens": 0.04060160000000001
-      },
-      "durationMs": 384971,
-      "timing": {
-        "steps": [
-          {
-            "step": "sandbox",
-            "ms": 731
-          },
-          {
-            "step": "clone",
-            "ms": 15075
-          },
-          {
-            "step": "install",
-            "ms": 43502
-          },
-          {
-            "step": "plan",
-            "role": "planner",
-            "ms": 84814
-          },
-          {
-            "step": "build",
-            "role": "builder",
-            "ms": 67850
-          },
-          {
-            "step": "checks",
-            "ms": 137603
-          },
-          {
-            "step": "test_proof",
-            "ms": 13031
-          },
-          {
-            "step": "review",
-            "role": "reviewer",
-            "ms": 21856
-          },
-          {
-            "step": "lens",
-            "role": "reviewer",
-            "ms": 9930
-          }
-        ],
-        "unaccountedMs": -9421
-      },
-      "attempts": 1,
-      "reviewRounds": 1,
-      "reachedVerdict": true,
-      "reviews": [
-        {
-          "verdict": "approve",
-          "summary": "The only change is a new wiring test, which shows the registered deploy command sends the persisted key, repeats it on retries and after a lost answer, and clears it on success. The earlier unit tests cover the rest. All 34 tests in the 5 related suites pass.",
-          "findings": [],
-          "tests": [
-            {
-              "command": "npx jest tests/unit/register/deploy-idempotency.test.ts tests/unit/commands/build-submit.test.ts tests/unit/config/pending-builds.test.ts tests/unit/command-timeout.test.ts tests/unit/api/client-abort",
-              "result": "passed",
-              "note": "5 suites, 34 tests"
-            }
-          ]
-        }
-      ],
-      "caseJudge": {
-        "advisory": true,
-        "verdict": {
-          "status": "unverified",
-          "reason": "Cannot safely overlay CHANGELOG.md"
-        },
-        "durationMs": 4683
-      }
-    },
-    {
       "id": "getloopscale/loop-cli#151",
       "passed": true,
       "reason": "approved",
@@ -1805,10 +1721,10 @@
   ],
   "spentUsd": 26.000309072,
   "summary": {
-    "cases": 19,
-    "passed": 17,
-    "passRate": 0.8947368421052632,
-    "meanCostUsd": 1.0779444999999999,
-    "meanDurationMs": 380201.63157894736
+    "cases": 18,
+    "passed": 16,
+    "passRate": 0.8888888888888888,
+    "meanCostUsd": 1.0747233333333333,
+    "meanDurationMs": 379936.6666666667
   }
 }

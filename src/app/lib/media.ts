@@ -29,6 +29,32 @@ export function useWidthClass(): WidthClass {
   return width
 }
 
+/** The window that leaves a page beside the guide (400 pixels) the room it has at `EXPANDED` with the guide closed. */
+const EXPANDED_WITH_GUIDE = '(min-width: 1424px)'
+
+/**
+ * The room the page itself has. The guide's column is taken from the window, so a page beside it is `expanded`
+ * only from `EXPANDED_WITH_GUIDE`; under that it lays out as on a tablet instead of squeezing two panes.
+ */
+export function usePageWidth(guideBeside: boolean): WidthClass {
+  const width = useWidthClass()
+  const [roomy, setRoomy] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia(EXPANDED_WITH_GUIDE).matches,
+  )
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return
+    const list = window.matchMedia(EXPANDED_WITH_GUIDE)
+    const update = () => setRoomy(list.matches)
+    update()
+    list.addEventListener('change', update)
+    return () => list.removeEventListener('change', update)
+  }, [])
+  return guideBeside && width === 'expanded' && !roomy ? 'medium' : width
+}
+
 /** What the shell decided, for the pages under it; they never ask the window themselves. */
 export const WidthContext = createContext<WidthClass>('expanded')
 

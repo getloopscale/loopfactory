@@ -228,6 +228,7 @@ export const en = {
   places: {
     requests: 'Requests',
     automations: 'Automations',
+    trust: 'Trust',
     history: 'History',
     releaseCheck: 'Release check',
     selfImprovement: 'Self-improvement',
@@ -294,6 +295,10 @@ export const en = {
     },
     recent: { heading: 'Latest decisions', all: 'all' },
     columns: { task: 'Task', now: 'What happens now', cost: 'Cost' },
+    filterBy: (lane: string) => `Show only the tasks at ${lane}`,
+    filteredEmpty: 'No task matches this filter.',
+    whoFilter: 'Show the tasks by who acts next',
+    whoAll: 'Everyone',
     lanesShort: {
       queue: 'Queue',
       build: 'Build',
@@ -413,6 +418,13 @@ export const en = {
       costByRoleLede: 'Every repository together, over everything recorded.',
       runs: (count: number) => `${count} passes`,
       unpriced: (count: number) => `${count} with no cost reported`,
+      columns: {
+        first_review_approval: 'First review',
+        rework_rounds: 'Reworks',
+        minutes_to_delivery: 'To delivery',
+        handoff_share: 'To a person',
+        cost_per_delivery: 'Cost',
+      } as Record<string, string>,
     },
   },
   menu: {
@@ -1457,9 +1469,12 @@ export const en = {
     providerFailed: 'The sign-in did not finish. Try again.',
   },
   errorPage: {
-    title: 'Something went wrong',
-    message: 'An unexpected error occurred.',
-    home: 'Go back home',
+    title: 'This page could not be drawn',
+    message:
+      'Your data is safe: only this screen failed. Reload it, and if it fails again, Health shows what the factory reports.',
+    reload: 'Reload the page',
+    health: 'Open Health',
+    home: 'Go to the inbox',
   },
   health: {
     title: 'Health',
@@ -2394,10 +2409,23 @@ export const en = {
   automations: {
     heading: 'Automations',
     intro:
-      'What the factory does on its own: each cron and each step of a run with a mode of its own, the mode in force and the newest decision it recorded. Configure GitHub triggers here. Change cron modes in the environment.',
-    crons: 'Crons',
-    steps: 'Steps of every run',
+      'What the factory does on its own, the mode each part runs in, and the GitHub events that start work. Modes are set in the environment.',
+    onItsOwn: 'Running on its own',
+    withMode: 'Runs in a mode',
+    alwaysOn: 'Always on',
+    search: 'Search automations',
+    filters: { all: 'All', auto: 'Auto', trial: 'Trial', off: 'Off', always: 'Always on' },
+    noMatch: 'No automation matches this filter.',
     everyRun: 'every run',
+    every: {
+      minute: 'every minute',
+      minutes: (n: number) => `every ${n} min`,
+      hourlyAt: (minute: string) => `hourly at :${minute}`,
+      dailyAt: (time: string) => `daily at ${time} UTC`,
+    },
+    moreModes: (n: number) => `+${n}`,
+    settings: 'Settings',
+    showDetails: (name: string) => `Show the settings of ${name}`,
     sources: {
       environment: 'set in the environment',
       default: 'default, nothing set',
@@ -2406,13 +2434,36 @@ export const en = {
     invalid: (raw: string) => `invalid value "${raw}": the factory refuses it`,
     overrides: (n: number) =>
       n === 1 ? '1 repository chooses its own' : `${n} repositories choose their own`,
-    lastDecision: 'Newest recorded decision',
-    lastPass:
-      'Last pass: not recorded. The factory keeps no log of a cron’s passes, only of the decisions they record.',
-    noDecision: 'none recorded yet.',
-    noHistory: 'none, it records no decisions of its own.',
+    lastDecision: 'Newest decision',
+    noDecision: 'none recorded yet',
+    noHistory: 'records no decisions',
     timeNote:
-      'The time is that of the newest decision recorded, not of the last pass: a pass that decides nothing records nothing.',
+      'The time is that of the newest recorded decision. Passes that decide nothing leave no record.',
+    names: {
+      coordinate: 'Coordinator',
+      schedule: 'Scheduler',
+      improve: 'Improver',
+      'knowledge-curator': 'Knowledge curator',
+      'release-check': 'Release check',
+      'self-deploy': 'Self-deploy',
+      'self-improve': 'Self-improvement',
+      'watch-promotions': 'Promotion watch',
+      lens: 'Lens review',
+      'integrate-after-ci': 'Integration after CI',
+      'publish-changesets': 'Changesets publishing',
+      'watch-main': 'Release watch',
+      'retry-due': 'Retries',
+      'catch-up': 'Webhook catch-up',
+      'poll-answers': 'Answer polling',
+      supervise: 'Supervisor',
+      measure: 'Indicators',
+      'knowledge-sync': 'Knowledge sync',
+      'push-attention': 'Push notifications',
+      'conversation-recover': 'Message recovery',
+      'code-idle': 'Code Mode cleanup',
+      'prune-transcripts': 'Transcript pruning',
+      'prune-ingress': 'Webhook pruning',
+    },
     about: {
       coordinate:
         'Handles the exceptions of tasks (red checks, handoffs, conflicts, a red base) with one action each, and runs the release train.',
@@ -3206,6 +3257,27 @@ export const en = {
     refused: (n: number, failure: string) => `Created ${n}, then GitHub refused: ${failure}`,
     created: (n: number, start: boolean) =>
       `Created ${n} issue${n === 1 ? '' : 's'}${start ? ' and started them' : ''}.`,
+  },
+  trust: {
+    heading: 'Trust',
+    intro:
+      "What the trust layer found in the factory's conversations: the chats with the assistant, the messages to a stopped agent and each agent pass. It records every policy violation, including what the inline guard did not block, and reads no conversation text back.",
+    unknown: 'unknown',
+    unknownWhy: (reason: string) => `The trust layer did not answer: ${reason}`,
+    off: 'The trust layer is off, so no conversation is checked.',
+    offHow: "To turn it on, set these on the factory's server and restart it:",
+    violations: 'Policy violations',
+    noViolations: 'No policy violation recorded.',
+    blocked: 'blocked by the guard',
+    notBlocked: 'got through',
+    noTask: 'no task',
+    themes: 'Themes',
+    noThemes: 'No theme yet.',
+    conversations: (n: number) => `${n} conversation${n === 1 ? '' : 's'}`,
+    trends: 'Trends',
+    noTrends: 'No trend yet.',
+    sentiment: (value: string) => `sentiment ${value}`,
+    violationsIn: (n: number) => `${n} violation${n === 1 ? '' : 's'}`,
   },
 }
 

@@ -156,7 +156,7 @@ describe('deliveredCandidates', () => {
 })
 
 describe('toCase', () => {
-  it('starts the case from the parent of the first commit, with the issue as it reads now', async () => {
+  it('starts the case where the first commit left the integration branch, with the issue as it reads now', async () => {
     const asked: string[] = []
     const made = await toCase(
       {
@@ -175,7 +175,8 @@ describe('toCase', () => {
           asked.push(`${repo}#${n}`)
           return { title: 'Fix it', body: 'Broken', labels: ['factory', 'bug'] }
         },
-        parentOf: async (_repo, sha) => (sha === 'f'.repeat(40) ? 'b'.repeat(40) : 'wrong'),
+        parentOf: async (_repo, sha) => ({ ['f'.repeat(40)]: 'b'.repeat(40), m: 'tip' })[sha] ?? 'wrong',
+        mergeBase: async (_repo, a, b) => (a === 'tip' && b === 'b'.repeat(40) ? b : 'wrong'),
         config: async () => ({ integrationBranch: 'workspace', egress: ['example.org'] }),
       },
     )
@@ -213,7 +214,8 @@ describe('toCase', () => {
       },
       {
         issue: async () => ({ title: 'Fix it', body: 'Broken', labels: [] }),
-        parentOf: async (_repo, sha) => (sha === 'built' ? 'base' : 'wrong'),
+        parentOf: async (_repo, sha) => ({ built: 'base', m: 'tip' })[sha] ?? 'wrong',
+        mergeBase: async (_repo, a, b) => (a === 'tip' && b === 'base' ? b : 'wrong'),
         config: async () => ({
           integrationBranch: 'workspace',
           egress: [],

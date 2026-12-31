@@ -257,6 +257,88 @@ describe('the floor', () => {
     ])
   })
 
+  it('keeps only the tasks at a station when its name is pressed, and shows them all again on a second press', async () => {
+    serve({
+      tasks: [
+        card({ id: 1, title: 'Waiting in line', stage: 'intake' }),
+        card({ id: 2, title: 'Under review', stage: 'review' }),
+      ],
+    })
+
+    show()
+    await section('queued')
+    const review = screen.getByRole('button', { name: /Review/ })
+    expect(review.getAttribute('aria-pressed')).toBe('false')
+
+    fireEvent.click(review)
+
+    expect(review.getAttribute('aria-pressed')).toBe('true')
+    expect(screen.queryByText('Waiting in line')).toBeNull()
+    expect(screen.getByText('Under review')).toBeTruthy()
+    expect(screen.queryByRole('region', { name: en.cockpit.sections.queued.title })).toBeNull()
+
+    fireEvent.click(review)
+
+    expect(review.getAttribute('aria-pressed')).toBe('false')
+    expect(screen.getByText('Waiting in line')).toBeTruthy()
+  })
+
+  it('keeps only the group of who acts next when it is picked from the column menu, kept in the address', async () => {
+    serve({
+      tasks: [
+        card({ id: 1, title: 'Waiting in line', stage: 'intake' }),
+        card({ id: 2, title: 'Under review', stage: 'review' }),
+      ],
+    })
+
+    show('/cockpit?who=queued')
+    await waitFor(() => expect(screen.queryByText(en.layout.loading)).toBeNull())
+
+    expect(screen.getByRole('button', { name: en.cockpit.whoFilter }).textContent).toContain(
+      en.cockpit.sections.queued.title,
+    )
+    expect(screen.getByText('Waiting in line')).toBeTruthy()
+    expect(screen.queryByText('Under review')).toBeNull()
+    expect(screen.queryByRole('region', { name: en.cockpit.sections.moving.title })).toBeNull()
+  })
+
+  it('combines who acts next with the station, and says when nothing matches', async () => {
+    serve({ tasks: [card({ id: 1, title: 'Waiting in line', stage: 'intake' })] })
+
+    show('/cockpit?who=queued&station=review')
+
+    expect(await screen.findByText(en.cockpit.filteredEmpty)).toBeTruthy()
+    expect(screen.queryByText('Waiting in line')).toBeNull()
+  })
+
+  it('says no task is at a station when none is', async () => {
+    serve({ tasks: [card({ id: 1, title: 'Waiting in line', stage: 'intake' })] })
+
+    show('/cockpit?station=merge')
+
+    expect(await screen.findByText(en.cockpit.filteredEmpty)).toBeTruthy()
+    expect(screen.queryByText('Waiting in line')).toBeNull()
+  })
+
+  it('reads the station from the address, and opening a task keeps it', async () => {
+    serve({
+      tasks: [
+        card({ id: 1, title: 'Waiting in line', stage: 'intake' }),
+        card({ id: 2, title: 'Under review', stage: 'review' }),
+      ],
+    })
+
+    show('/cockpit?station=queue')
+    await section('queued')
+
+    expect(screen.getByRole('button', { name: /Queue/ }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.queryByText('Under review')).toBeNull()
+    const link = screen.getByText('Waiting in line').closest('a')
+    expect(new URLSearchParams(link?.getAttribute('href')?.split('?')[1]).get('station')).toBe(
+      'queue',
+    )
+  })
+
   it('shows the six latest deliveries and links to the board for the rest', async () => {
     serve({
       tasks: Array.from({ length: 7 }, (_, index) =>

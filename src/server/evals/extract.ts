@@ -93,8 +93,10 @@ export type CaseSources = {
     repository: string,
     number: number,
   ): Promise<{ title: string; body: string; labels: string[] }>
-  /** The first parent of `sha`: the commit the run started from. */
+  /** The first parent of `sha`. */
   parentOf(repository: string, sha: string): Promise<string>
+  /** The best common ancestor of commits `a` and `b`. */
+  mergeBase(repository: string, a: string, b: string): Promise<string>
   config(repository: string): Promise<{
     integrationBranch: string
     egress: string[]
@@ -104,10 +106,24 @@ export type CaseSources = {
   }>
 }
 
+/**
+ * The commit a case starts from: where the task's work left the integration branch (#1993). That is the merge base
+ * of the integration branch just before the task was merged (the first parent of `mergedSha`) and the commit the run
+ * started on. A run that continued the task (sent back, resumed, a retry on the same branch) starts on top of its own
+ * earlier commits, which the integration branch before the merge never held, so the base cannot already hold the fix.
+ */
+async function baseOf(candidate: Candidate, sources: CaseSources): Promise<string> {
+  const { repository } = candidate
+  const before = await sources.parentOf(repository, candidate.mergedSha)
+  const started = await sources.parentOf(repository, candidate.startSha ?? candidate.firstSha)
+  return sources.mergeBase(repository, before, started)
+}
+
 export async function toCase(candidate: Candidate, sources: CaseSources): Promise<EvalCase> {
   const { repository, issueNumber } = candidate
   const issue = await sources.issue(repository, issueNumber)
   const config = await sources.config(repository)
+  const baseSha = await baseOf(candidate, sources)
   return {
     id: repoItemRef(repository, issueNumber),
     repository,
@@ -117,7 +133,7 @@ export async function toCase(candidate: Candidate, sources: CaseSources): Promis
     labels: issue.labels,
     kind: kindOf(issue.labels),
     integrationBranch: config.integrationBranch,
-    baseSha: await sources.parentOf(repository, candidate.startSha ?? candidate.firstSha),
+    baseSha,
     checks: candidate.checks,
     ...(config.fixes?.length ? { fixes: config.fixes } : {}),
     ...(config.integrationChecks?.length ? { integrationChecks: config.integrationChecks } : {}),

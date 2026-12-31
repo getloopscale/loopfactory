@@ -11,6 +11,7 @@ import { trackerFor } from '../work-source/tracker'
 import { errorMessage } from './error-message'
 import { withRecipe } from './recipe'
 import { createGithubApi } from '../github/pulls'
+import { blockDetail } from '../trust/guard'
 
 import {
   Asked,
@@ -367,6 +368,8 @@ async function recordFailure(
     ...(error instanceof BaseConflict
       ? { baseConflict: { branch: error.branch, files: error.files } }
       : {}),
+    // A post the trust layer blocked names the policy, never the text (#1956).
+    ...blockDetail(error),
   }
   const patch =
     error instanceof BaseRed && error.pullRequestUrl ? { pullRequestUrl: error.pullRequestUrl } : {}
