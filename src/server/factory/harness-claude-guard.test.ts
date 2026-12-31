@@ -6,9 +6,12 @@ import { claudeCodeHarness } from './harness-claude'
 import { harnessRegistry, toolGuardOf } from './harness-registry'
 
 const KEY = 'loopscale_live_' + 'k3yth4tn3v3r3nt3rs0123456789'
+/** The factory's own trust key: it never reaches a sandbox, not even on the firewall. */
+const MAIN_KEY = 'loopscale_live_' + 'm41nk3yw1thwr1t3sc0pe0123'
 const TRUST = {
   FACTORY_TRUST_BASE_URL: 'https://app.getloopscale.com/v1/trust',
-  FACTORY_TRUST_TOKEN: KEY,
+  FACTORY_TRUST_TOKEN: MAIN_KEY,
+  FACTORY_TRUST_GUARD_TOKEN: KEY,
   ANTHROPIC_API_KEY: 'sk-ant-test',
 }
 const RESULT = JSON.stringify({ is_error: false, result: 'done', session_id: 's' })
@@ -35,6 +38,14 @@ describe('Claude Code under the trust layer guard', () => {
       { domain: 'api.anthropic.com', headers: { 'x-api-key': 'sk-ant-test' } },
       { domain: 'app.getloopscale.com', headers: { authorization: `Bearer ${KEY}` } },
     ])
+    expect(JSON.stringify(await harness.egress())).not.toContain(MAIN_KEY)
+  })
+
+  it("refuses to start Claude Code with the trust layer on and no guard key, never using the factory's key", () => {
+    const noGuardKey = { ...TRUST, FACTORY_TRUST_GUARD_TOKEN: undefined }
+    expect(() => harnessRegistry(noGuardKey)['claude-code']!()).toThrow(
+      /trust layer is on, so FACTORY_TRUST_GUARD_TOKEN must be set/,
+    )
   })
 
   it('installs the trust guard plugin on every pass, with no role and no skill too', async () => {

@@ -13,6 +13,7 @@ import { limitOf } from '../trace/rate-limit'
 import {
   TRUST_DELETE_TOKEN_VARIABLE,
   TRUST_ROUTES,
+  TRUST_GUARD_TOKEN_VARIABLE,
   TRUST_TOKEN_VARIABLE,
   trustBase,
   trustHeaders,
@@ -27,7 +28,11 @@ export const TRUST_TIMEOUT_MS = 4000
 /** Removes the keys the factory holds, and any console key, from a text that may leave the process. */
 function clean(text: string, env: TrustEnv): string {
   let without = text
-  for (const variable of [TRUST_TOKEN_VARIABLE, TRUST_DELETE_TOKEN_VARIABLE]) {
+  for (const variable of [
+    TRUST_TOKEN_VARIABLE,
+    TRUST_DELETE_TOKEN_VARIABLE,
+    TRUST_GUARD_TOKEN_VARIABLE,
+  ]) {
     const token = env[variable]?.trim()
     if (token) without = without.split(token).join('[redacted]')
   }

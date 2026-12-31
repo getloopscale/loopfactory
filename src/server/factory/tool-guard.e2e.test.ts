@@ -9,12 +9,13 @@ import type { AgentEvent } from './transcript'
 import type { CodingHarness } from './harness'
 
 // Claude Code in a real E2B sandbox under the trust layer's inline guard (#1957). It needs E2B_API_KEY, a Claude
-// credential and the trust layer (FACTORY_TRUST_BASE_URL, FACTORY_TRUST_TOKEN), costs money, and is run by hand:
-// `pnpm test:e2e -t guard`. The console key stays on the firewall; the sandbox never holds it.
+// credential and the trust layer (FACTORY_TRUST_BASE_URL, FACTORY_TRUST_TOKEN, FACTORY_TRUST_GUARD_TOKEN), costs
+// money, and is run by hand: `pnpm test:e2e -t guard`. The guard key stays on the firewall; the sandbox never holds it.
 const ready = Boolean(
   process.env.E2B_API_KEY &&
   process.env.FACTORY_TRUST_BASE_URL &&
   process.env.FACTORY_TRUST_TOKEN &&
+  process.env.FACTORY_TRUST_GUARD_TOKEN &&
   (process.env.CLAUDE_CODE_OAUTH_TOKEN || process.env.ANTHROPIC_API_KEY),
 )
 /** Shaped like a GitHub token, so the guard's credential mask knows it; it opens nothing. */

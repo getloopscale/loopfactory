@@ -208,7 +208,8 @@ describe('openTerminalSession', () => {
   it("puts no trust key on the terminal's firewall: the interactive CLI has no guard to use it (#1957)", async () => {
     const key = 'loopscale_live_' + 't3rm1nalk3y0123456789'
     vi.stubEnv('FACTORY_TRUST_BASE_URL', 'https://app.getloopscale.com/v1/trust')
-    vi.stubEnv('FACTORY_TRUST_TOKEN', key)
+    vi.stubEnv('FACTORY_TRUST_TOKEN', 'loopscale_live_' + 'm41nk3y0123456789')
+    vi.stubEnv('FACTORY_TRUST_GUARD_TOKEN', key)
     try {
       state.agentEgress = [
         { domain: 'api.anthropic.com', headers: { 'x-api-key': 'k' } },

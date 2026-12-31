@@ -823,6 +823,9 @@ reads that file, not a convention.
   (`agents/hooks/tool-guard.ts`) on every pass, whose `PreToolUse` and `PostToolUse` hooks POST the tool's input
   (`tool_input`) and output (`tool_output`) to `TRUST_ROUTES.guard` with no key: the trust host is on the
   sandbox's allowlist and the firewall attaches `Authorization: Bearer` (`trustEgress`), so only an https base works.
+  The firewall signs every path of the host, so it signs with `FACTORY_TRUST_GUARD_TOKEN`, a key holding only the
+  guard's scope, never `FACTORY_TRUST_TOKEN` or the delete key; with it unset, equal to one of them or not a console
+  key, Claude Code does not start (`trustGuardKey`).
   A `block` refuses the call with the guard's reason; a `modify` of an output replaces it through
   `updatedToolOutput`, which must keep the tool's shape (Claude Code uses the original otherwise), so a replacement
   that cannot is withheld; a `modify` of an input refuses the call. A guard that cannot be reached refuses the call

@@ -67,7 +67,8 @@ function evaluationTrust(env: NodeJS.ProcessEnv): EvaluationAccess['trust'] {
       `FACTORY_EVALUATION_TRUST_TOKEN must be a LoopScale Console key, starting with ${CONSOLE_KEY_PREFIX}`,
     )
   }
-  const scoped = { FACTORY_TRUST_BASE_URL: env.FACTORY_TRUST_BASE_URL, FACTORY_TRUST_TOKEN: own }
+  // The evaluation's key is the VM's guard key: `trustEgress` signs with it and never with the factory's own.
+  const scoped = { ...env, FACTORY_TRUST_GUARD_TOKEN: own }
   return { url: trustGuardUrl(scoped)!, egress: trustEgress(scoped) }
 }
 
