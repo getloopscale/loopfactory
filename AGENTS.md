@@ -533,7 +533,12 @@ reads that file, not a convention.
   `recordOutcomeLabels` queues, in its transaction, an `export-trace` with `truth` that sends one new span on the
   pass's trace with the label, or `unsettled` for one removed (`trace/truth.ts`, `truth-store.ts`), timed and keyed by
   when it was written, and the calibration pairs the newest (`TRUTH_RESOLUTION`, `latest`), which is the label the
-  factory holds; a scorer with no outcome labels (`verbosity`, `rework`) gets no truth and is `insufficient` there. The
+  factory holds; a scorer with no outcome labels (`verbosity`, `rework`) gets no truth and is `insufficient` there.
+  A person's label goes as well (#1890): `saveLabel` and `removeLabel` (`calibration-store.ts`) queue, in their
+  transaction, an `export-trace` with `annotation`, and the job posts the label the pass holds when it runs as a
+  `HUMAN` annotation `truth_<scorer>` on the pass's root span (`trace/annotation.ts`), or deletes it when the pass holds
+  no person's label; the delete carries its key in the query, not a body, as LoopTrace reads it, and needs
+  `observability:delete` on the factory's key. The
   period is the last `CANDIDATE_DAYS` (`calibrationPeriod`), a backfill's verdicts on older passes included, since the
   evaluator holds only its judge's verdicts. Every request is a `scorer_looptrace_calibration` row with the
   evaluator it was for (`evaluator_name`): `answered`, `refused` (the evaluator is not the factory's, or LoopTrace
@@ -555,7 +560,9 @@ reads that file, not a convention.
   alone. A scorer LoopTrace does not judge keeps both. The Self-improvement page shows where each scorer is judged
   (`judgedBy`, `loopTraceDays`). After its asks, each pass lists LoopTrace's evaluators (`TRACE_ROUTES.evaluators`)
   and stops every native evaluator of a past judge from running on its own with a `PUT` of `autoEnabled: false`
-  (`pastNativeEvaluators`, #1885): it stays, with its verdicts, and is never deleted.
+  (`pastNativeEvaluators`, #1885): it stays, with its verdicts, and is never deleted. Beside each scorer's own
+  rates the page shows the 7-day score series LoopTrace holds for its current judge's evaluator (`loopTraceScoresOf`, one read of `GET /metrics/scores`, #1893): `unknown` with why when
+  LoopTrace was not reached, `off` with no trace base, and the page renders either way.
 - **A release opens a release check round, and a round merges nothing.** The `release-check` cron (`FACTORY_RELEASE_CHECK_MODE`: `off`,
   `trial` by default, `auto`) opens one round for the newest release of the factory's own repository that has none,
   only when `FACTORY_RELEASE_CHECK_STAGING_URL` and `FACTORY_RELEASE_CHECK_STAGING_KEY` name a staging panel and
@@ -672,6 +679,11 @@ reads that file, not a convention.
   One out of its band takes the watch before anything opens, so an integration gets one revert, labels the issue
   `config-regression` and comments with the indicator, the band and the deliveries counted (`factory/config-watch.ts`,
   whose GitHub calls hold no merge).
+  Each watch also has a LoopTrace monitor whose signed webhook opens the same revert (`factory/watch-monitor.ts`).
+  Since a webhook can be lost, every `measure` pass reads each watching watch's `breaches` (`{traceIds}`) and decides it as a
+  delivery (`sweepWatchMonitors`), and deletes the monitor of a watch that ended, clearing its `monitor_id`; a delete
+  needs `observability:delete` on the console key (#1887). The doctor's `watch_monitor` item shows the monitors' last
+  deliveries and warns of a failed one.
 - **A test checks behaviour, never the text of a document.** A test asserts what the system does or what an
   executable configuration says. No test reads or asserts the content of documentation (`README.md`,
   `CHANGELOG.md`, `docs/`, comments), so a fix to a document adds no test and a change of wording never

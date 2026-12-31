@@ -31,6 +31,8 @@ const TRIED: DoctorTriedSentences = {
   merge_queue: (v) => `ler os rulesets de ${v.branches} em ${v.repo}`,
   proofs: (v) => `ler as provas dos checks de ${v.repo}`,
   file: (v) => `ler ${v.path} em ${v.ref} de ${v.repo}`,
+  monitor_deliveries: (v) =>
+    `ler as entregas dos monitores do LoopTrace das observações de configuração abertas de ${v.repo}`,
   looptrace: (v) => `ler a versão e a prontidão do LoopTrace atrás do Console em ${v.urls}`,
 }
 
@@ -932,6 +934,7 @@ export const ptBR: Copy = {
     preRelease: (tag: string) => `Pré-lançamento ${tag}`,
     release: (tag: string) => `Lançamento ${tag}`,
     pullRequest: 'Pull request',
+    traceSession: 'Sessão no LoopTrace',
     questions: 'Perguntas',
     replyHint: 'Responda em um comentário na issue, como alguém com permissão de escrita.',
     answered: (by: string, answer: string) => `${by} respondeu: ${answer}`,
@@ -1454,6 +1457,22 @@ export const ptBR: Copy = {
       ok_not_applicable: {
         cause: (v) =>
           `Não se aplica: ${v.repo} não tem package.json, go.work nem go.mod em ${v.ref}.`,
+        repair: () => '',
+      },
+      watch_monitor_failed: {
+        cause: (v) =>
+          `Um monitor do LoopTrace de uma observação de configuração aberta não conseguiu entregar sua quebra à fábrica (${v.monitor}). Suas últimas entregas: ${v.deliveries}.`,
+        repair: () =>
+          'Confira se o LoopTrace alcança o webhook indicado por FACTORY_LOOPTRACE_WEBHOOK_URL e se FACTORY_LOOPTRACE_WEBHOOK_KEY é a chave com que o monitor foi criado. A medição de cada hora ainda lê os traces em quebra de cada monitor, então uma quebra registrada ali abre o revert.',
+      },
+      ok_watch_monitor: {
+        cause: (v) =>
+          `As últimas entregas dos monitores do LoopTrace das observações abertas: ${v.deliveries}.`,
+        repair: () => '',
+      },
+      ok_watch_monitor_none: {
+        cause: (v) =>
+          `Nenhuma observação de configuração aberta de ${v.repo} tem monitor do LoopTrace.`,
         repair: () => '',
       },
       ok_go_module: {
@@ -3282,6 +3301,16 @@ export const ptBR: Copy = {
     waitingOf: (n: number, due: number) => `${n} de ${due} falhas para uma proposta`,
     distribution: (parts: string) => `Rótulos: ${parts}`,
     trend: (days: number) => `Taxa de aprovação por dia, últimos ${days} dias`,
+    looptraceScores: {
+      title: 'No LoopTrace, últimos 7 dias',
+      about: (evaluator: string) => `As notas que o LoopTrace guarda do juiz atual (${evaluator})`,
+      point: (day: string, score: string, n: number) =>
+        `${day}: ${score} em ${n === 1 ? '1 veredito' : `${n} vereditos`}`,
+      none: 'O LoopTrace ainda não guarda veredito deste juiz',
+      unknown: (reason: string) =>
+        `O LoopTrace não foi alcançado, então suas notas são desconhecidas: ${reason}`,
+      off: 'Não enviado ao LoopTrace: nenhuma base de traces configurada',
+    },
     tabs: {
       label: 'O que mostrar',
       verdicts: 'Vereditos',

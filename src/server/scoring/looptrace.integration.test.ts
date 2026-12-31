@@ -29,13 +29,13 @@ import type { NewIssue } from '../github/issues-api'
 import type { CalibrationAnswer, EvaluatorAnswer } from '../trace/evaluators'
 import { decisionsEvaluatorBodySchema } from '../../test/looptrace-decisions-contract'
 import { judgeEvaluatorName, loopTraceJudges, nativeEvaluatorName } from '../trace/evaluators'
-import { traceIdOf } from '../trace/spans'
-import { truthKey, truthPayloadOf, type TruthInput } from '../trace/truth-store'
+import { spanIdOf, traceIdOf } from '../trace/spans'
+import { annotationKey, truthKey, truthPayloadOf, type TruthInput } from '../trace/truth-store'
 import { verdictPayloadOf } from '../trace/verdict-store'
 
 import { scorePasses, type ScoringDeps } from './apply'
 import { loopTraceStandings, nativeStandings } from './looptrace-store'
-import { saveLabel } from './calibration-store'
+import { removeLabel, saveLabel } from './calibration-store'
 import {
   ABSTENTION_BANDS,
   DECISIONS_JUDGE_MODEL,
@@ -49,7 +49,7 @@ import { scorerOf, type ScorerKey } from './scorers'
 
 type Queued = {
   name: string
-  input: { runId: number; verdict?: number; truth?: TruthInput }
+  input: { runId: number; verdict?: number; truth?: TruthInput; annotation?: { scorer: ScorerKey } }
   idempotencyKey: string
 }
 const queued: Queued[] = []
@@ -74,6 +74,8 @@ const evaluatorOf = (scorer: ScorerKey, judgeModel = 'judge-model') =>
     fingerprint: instructionsFingerprint(scorer, judgeModel),
   })
 const EFFICIENCY = evaluatorOf('efficiency')
+/** The LoopTrace the tests run on: the host of the stub's base, as `traceDestination` gives it (#1884). */
+const here = () => new URL(process.env.FACTORY_TRACE_BASE_URL!).host
 
 /** A calibration record as LoopTrace answers it, with every field of `CalibrationRecord`. */
 function record(over: Partial<CalibrationAnswer & Record<string, unknown>> = {}) {
@@ -139,6 +141,16 @@ let runAnswer: (
 let evaluations: (name: string, label: string) => Record<string, unknown>[] | number
 /** The query of every evaluations request the stub saw. */
 let evaluationAsks: { name: string; query: Record<string, string> }[]
+/**
+ * The human annotations the stub holds, by trace, span, name and annotator kind, as LoopTrace keeps them (#1890):
+ * the label of each. A post writes one from its body; a delete reads its key from the query alone, as LoopTrace's
+ * route does (`name` default `feedback`, `spanId`, `annotatorKind` default `HUMAN`), and ignores any body.
+ */
+let annotations: Map<string, string | undefined>
+/** The query of every annotation delete the stub saw. */
+let annotationDeletes: Record<string, string>[]
+const annotationAt = (traceId: string, spanId: string | undefined, name: string, kind: string) =>
+  [traceId, spanId ?? '', name, kind].join('|')
 
 const read = (req: IncomingMessage) =>
   new Promise<string>((ok) => {
@@ -169,6 +181,8 @@ beforeEach(async () => {
   })
   evaluations = () => []
   evaluationAsks = []
+  annotations = new Map()
+  annotationDeletes = []
   evaluator = (name) =>
     name.includes('_native_')
       ? evaluatorRecord(name, { kind: 'decisions', enabled: true, autoEnabled: true })
@@ -178,7 +192,8 @@ beforeEach(async () => {
   )
   server = createServer((req, res) => {
     void read(req).then((raw) => {
-      const path = new URL(req.url!, 'http://stub').pathname
+      const url = new URL(req.url!, 'http://stub')
+      const path = url.pathname
       const body = raw ? (JSON.parse(raw) as unknown) : undefined
       seen.push({ method: req.method!, path, auth: req.headers.authorization, body })
       res.setHeader('content-type', 'application/json')
@@ -208,6 +223,30 @@ beforeEach(async () => {
       }
       if (req.method === 'POST' && path === '/v1/lens/traces') {
         res.end('{}')
+        return
+      }
+      const annotated = /^\/v1\/lens\/traces\/([0-9a-f]+)\/annotations$/.exec(path)
+      if (annotated && req.method === 'POST') {
+        const a = body as { spanId?: string; name: string; annotatorKind?: string; label?: string }
+        annotations.set(
+          annotationAt(annotated[1]!, a.spanId, a.name, a.annotatorKind ?? 'HUMAN'),
+          a.label,
+        )
+        res.end('{}')
+        return
+      }
+      if (annotated && req.method === 'DELETE') {
+        const q = url.searchParams
+        annotationDeletes.push(Object.fromEntries(q))
+        annotations.delete(
+          annotationAt(
+            annotated[1]!,
+            q.get('spanId') ?? undefined,
+            q.get('name') ?? 'feedback',
+            q.get('annotatorKind') ?? 'HUMAN',
+          ),
+        )
+        res.end('{"deleted":true}')
         return
       }
       if (req.method === 'POST' && /^\/v1\/lens\/evaluators\/[^/]+\/run$/.test(path)) {
@@ -579,8 +618,10 @@ describe("outcome labels reach LoopTrace as each scorer's truth (#1706)", () => 
     expect(await labels()).toEqual([])
 
     await saveLabel(getDb(), { runId, scorer: 'task_compliance', label: 'partial', by: 'owner' })
+    // The person's label queues its own annotation (#1890); the outcome queues no truth over it.
     expect(await recordOutcomeLabels(getDb(), NOW)).toBe(0)
-    expect(queued).toEqual([])
+    expect(queued.filter((q) => q.input.truth)).toEqual([])
+    expect(queued.map((q) => q.input.annotation?.scorer)).toEqual(['task_compliance'])
   })
 
   it('queues nothing when LoopTrace is not configured, and still keeps the label', async () => {
@@ -604,6 +645,155 @@ describe("outcome labels reach LoopTrace as each scorer's truth (#1706)", () => 
         groundTruth: { source: 'span_evaluation', name: `truth_${scorer}` },
       })
     }
+  })
+})
+
+describe("a person's label reaches LoopTrace as a human annotation (#1890)", () => {
+  const annotationJob = (runId: number, at: Date) => ({
+    name: 'export-trace',
+    input: { runId, annotation: { scorer: 'task_compliance' } },
+    idempotencyKey: annotationKey(runId, 'task_compliance', at),
+  })
+  /** Runs each queued job as the queue would, in the order queued. */
+  async function runJobs(jobs: Queued[]) {
+    const job = (await import('../jobs/export-trace')).default
+    for (const q of jobs) {
+      await job.handler({
+        input: q.input,
+        inputs: [q.input],
+        traceId: 't',
+        attempt: 1,
+        signal: new AbortController().signal,
+        extendLease: async () => {},
+        queue: undefined as never,
+      } as never)
+    }
+  }
+  const annotationCalls = () => seen.filter((s) => s.path.endsWith('/annotations'))
+
+  it('saving a label queues one export that posts it; removing it queues one that deletes it', async () => {
+    const runId = await aPass(await aTask(1))
+    await saveLabel(getDb(), {
+      runId,
+      scorer: 'task_compliance',
+      label: 'partial',
+      by: 'owner',
+      now: NOW,
+    })
+    expect(queued).toEqual([annotationJob(runId, NOW)])
+    await runJobs(queued)
+    const key = {
+      spanId: spanIdOf(runId, 'root'),
+      name: 'truth_task_compliance',
+      annotatorKind: 'HUMAN',
+    }
+    expect(annotationCalls()).toEqual([
+      {
+        method: 'POST',
+        path: `/v1/lens/traces/${traceIdOf(runId)}/annotations`,
+        auth: 'Bearer loopscale_live_test',
+        body: { ...key, label: 'partial' },
+      },
+    ])
+    const held = annotationAt(traceIdOf(runId), key.spanId, key.name, key.annotatorKind)
+    expect([...annotations]).toEqual([[held, 'partial']])
+
+    const removed = new Date(NOW.getTime() + HOUR)
+    await removeLabel(getDb(), runId, 'task_compliance', { now: removed })
+    expect(queued).toEqual([annotationJob(runId, NOW), annotationJob(runId, removed)])
+    await runJobs(queued.slice(1))
+    expect(annotationCalls().at(-1)).toEqual({
+      method: 'DELETE',
+      path: `/v1/lens/traces/${traceIdOf(runId)}/annotations`,
+      auth: 'Bearer loopscale_live_test',
+      body: undefined,
+    })
+    expect(annotationCalls()).toHaveLength(2)
+    // LoopTrace reads the delete's key from the query: the label on the root span is gone.
+    expect(annotationDeletes).toEqual([key])
+    expect([...annotations]).toEqual([])
+  })
+
+  it('the stub, as LoopTrace, deletes truth_<scorer> on the root span only when its whole key is in the query', async () => {
+    const runId = await aPass(await aTask(1))
+    const key = {
+      spanId: spanIdOf(runId, 'root'),
+      name: 'truth_task_compliance',
+      annotatorKind: 'HUMAN',
+    }
+    const at = `${process.env.FACTORY_TRACE_BASE_URL}/traces/${traceIdOf(runId)}/annotations`
+    const post = () =>
+      fetch(at, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ...key, label: 'partial' }),
+      })
+    const held = () =>
+      annotations.has(annotationAt(traceIdOf(runId), key.spanId, key.name, 'HUMAN'))
+    await post()
+    // The key in a body is ignored: the route deletes the trace's `feedback` annotation, and answers 200.
+    const inBody = await fetch(at, {
+      method: 'DELETE',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(key),
+    })
+    expect(inBody.status).toBe(200)
+    expect(held()).toBe(true)
+    for (const missing of ['name', 'spanId'] as const) {
+      const partial = new URLSearchParams(key)
+      partial.delete(missing)
+      await fetch(`${at}?${partial}`, { method: 'DELETE' })
+      expect(held()).toBe(true)
+    }
+    await fetch(`${at}?${new URLSearchParams({ ...key, annotatorKind: 'LLM' })}`, {
+      method: 'DELETE',
+    })
+    expect(held()).toBe(true)
+    await fetch(`${at}?${new URLSearchParams(key)}`, { method: 'DELETE' })
+    expect(held()).toBe(false)
+  })
+
+  it('removing a pass with no label of a person, an outcome label among them, queues nothing', async () => {
+    const runId = await aPass(await aTask(1))
+    await removeLabel(getDb(), runId, 'task_compliance')
+    await getDb().insert(scorerCalibrationLabel).values({
+      runId,
+      scorer: 'task_compliance',
+      label: 'fully_compliant',
+      labelledBy: 'outcome',
+      source: 'outcome',
+    })
+    await removeLabel(getDb(), runId, 'task_compliance')
+    expect(queued).toEqual([])
+  })
+
+  it('a job sends the label the pass holds when it runs, so an older job never puts back a removed one', async () => {
+    const runId = await aPass(await aTask(1))
+    await saveLabel(getDb(), { runId, scorer: 'task_compliance', label: 'partial', by: 'owner' })
+    await removeLabel(getDb(), runId, 'task_compliance')
+    await runJobs(queued)
+    expect(annotationCalls().map((s) => s.method)).toEqual(['DELETE', 'DELETE'])
+  })
+
+  it('queues nothing without LoopTrace, and stores no label when the queue refuses', async () => {
+    const runId = await aPass(await aTask(1))
+    await expect(
+      saveLabel(
+        getDb(),
+        { runId, scorer: 'task_compliance', label: 'partial', by: 'owner' },
+        {
+          enqueue: async () => {
+            throw new Error('the queue is down')
+          },
+        },
+      ),
+    ).rejects.toThrow('the queue is down')
+    expect(await getDb().select().from(scorerCalibrationLabel)).toEqual([])
+
+    delete process.env.FACTORY_TRACE_BASE_URL
+    await saveLabel(getDb(), { runId, scorer: 'task_compliance', label: 'partial', by: 'owner' })
+    await removeLabel(getDb(), runId, 'task_compliance')
+    expect(queued).toEqual([])
   })
 })
 
@@ -766,6 +956,7 @@ describe('only a judge LoopTrace calibrates against its own truth files in auto 
         fromAt: new Date(NOW.getTime() - 30 * 24 * HOUR),
         toAt: NOW,
         evaluatorId: 'ev-efficiency',
+        destination: here(),
         looptraceId: 'cal-0',
         n: 40,
         abstained: 1,
@@ -982,7 +1173,7 @@ describe('LoopTrace runs each Decisions judge by itself too, side by side, and f
           : 'judge-model'
       return { judgeModel, fingerprint: instructionsFingerprint(scorer, judgeModel) }
     }
-    const exported = (await loopTraceStandings(getDb(), current)).get('efficiency')!
+    const exported = (await loopTraceStandings(getDb(), current, here())).get('efficiency')!
     expect([exported.deciding.evaluatorName, exported.deciding.looptraceId]).toEqual([
       EXPORTED,
       'cal-1',
@@ -991,7 +1182,7 @@ describe('LoopTrace runs each Decisions judge by itself too, side by side, and f
       EXPORTED,
       'unreached',
     ])
-    const native = (await nativeStandings(getDb(), current)).get('efficiency')!
+    const native = (await nativeStandings(getDb(), current, here())).get('efficiency')!
     expect([native.deciding.evaluatorName, native.deciding.looptraceId]).toEqual([
       NATIVE,
       'cal-native-2',
@@ -1029,6 +1220,133 @@ describe('LoopTrace runs each Decisions judge by itself too, side by side, and f
     ).toBe(true)
     const [proposal] = await proposals()
     expect(proposal).toMatchObject({ mode: 'auto', issueNumber: 71 })
+  })
+})
+
+describe('a move to another LoopTrace asks there on its first pass (#1884)', () => {
+  const judge = {
+    judgeModel: DECISIONS_JUDGE_MODEL,
+    fingerprint: instructionsFingerprint('efficiency', DECISIONS_JUDGE_MODEL),
+  }
+  const EXPORTED = judgeEvaluatorName('efficiency', judge)
+  const NATIVE = nativeEvaluatorName('efficiency', judge)
+  /** The LoopTrace the factory was on before the move. */
+  const OLD = 'old-looptrace.example:4320'
+  const onDecisions = (fake: Fake) =>
+    fake.deps({
+      modelOf: (scorer) =>
+        scorer === 'efficiency' || scorer === 'task_compliance'
+          ? DECISIONS_JUDGE_MODEL
+          : 'judge-model',
+      rate: (scorer) => (scorer === 'efficiency' ? 30 : 0),
+    })
+  /** An answered request for the evaluator `name` of `destination`, an hour ago minus a minute. */
+  const askedOf = (
+    destination: string,
+    name: string,
+    over: Partial<typeof scorerLooptraceCalibration.$inferInsert> = {},
+  ) =>
+    getDb()
+      .insert(scorerLooptraceCalibration)
+      .values({
+        scorer: 'efficiency',
+        ...judge,
+        evaluatorName: name,
+        evaluatorId: `ev-${name}`,
+        destination,
+        fromAt: new Date(NOW.getTime() - 30 * 24 * HOUR),
+        toAt: NOW,
+        createdAt: new Date(NOW.getTime() - HOUR + 60_000),
+        outcome: 'answered',
+        reason: '',
+        looptraceId: 'cal-old',
+        n: 40,
+        abstained: 1,
+        agreement: 0.9,
+        kappa: 0.8,
+        falsePassRate: 0.11,
+        abstentionRate: 1 / 41,
+        truncated: false,
+        ...over,
+      })
+  const upserted = (name: string) =>
+    seen.filter(
+      (s) =>
+        s.method === 'POST' &&
+        s.path === '/v1/lens/evaluators' &&
+        (s.body as { name: string }).name === name,
+    )
+  const calibrationsAsked = (name: string) =>
+    seen.filter(
+      (s) => s.method === 'POST' && s.path === `/v1/lens/evaluators/ev-${name}/calibrations`,
+    )
+
+  it('a request to another LoopTrace an hour ago minus a minute holds nothing back', async () => {
+    await askedOf(OLD, EXPORTED)
+    await askedOf(OLD, NATIVE)
+    await scorePasses(onDecisions(new Fake()), 'trial')
+    for (const name of [EXPORTED, NATIVE]) {
+      expect(upserted(name)).toHaveLength(1)
+      expect(calibrationsAsked(name)).toHaveLength(1)
+    }
+    const recorded = (await rows()).filter(
+      (r) => r.scorer === 'efficiency' && r.destination === here(),
+    )
+    expect(recorded.map((r) => [r.evaluatorName, r.outcome, r.createdAt.getTime()])).toEqual([
+      [EXPORTED, 'answered', NOW.getTime()],
+      [NATIVE, 'answered', NOW.getTime()],
+    ])
+  })
+
+  it('a request to the same LoopTrace an hour ago minus a minute still holds the next one back', async () => {
+    await askedOf(here(), EXPORTED)
+    await askedOf(here(), NATIVE)
+    await scorePasses(onDecisions(new Fake()), 'trial')
+    for (const name of [EXPORTED, NATIVE]) {
+      expect(upserted(name)).toEqual([])
+      expect(calibrationsAsked(name)).toEqual([])
+    }
+    expect((await rows()).filter((r) => r.scorer === 'efficiency')).toHaveLength(2)
+  })
+
+  it('an answer from the old LoopTrace never decides whether a scorer is trusted', async () => {
+    await calibrated()
+    await failures()
+    // The old LoopTrace found the judge above the false pass limit; the new one does not answer yet.
+    await getDb()
+      .insert(scorerLooptraceCalibration)
+      .values({
+        scorer: 'efficiency',
+        judgeModel: 'judge-model',
+        fingerprint: instructionsFingerprint('efficiency', 'judge-model'),
+        evaluatorName: EFFICIENCY,
+        evaluatorId: `ev-${EFFICIENCY}`,
+        destination: OLD,
+        fromAt: new Date(NOW.getTime() - 30 * 24 * HOUR),
+        toAt: NOW,
+        createdAt: new Date(NOW.getTime() - 10 * 60_000),
+        outcome: 'answered',
+        reason: '',
+        n: 40,
+        abstained: 1,
+        agreement: 0.9,
+        kappa: 0.8,
+        falsePassRate: 0.5,
+        abstentionRate: 1 / 41,
+        truncated: false,
+      })
+    const current = (scorer: ScorerKey) => ({
+      judgeModel: 'judge-model',
+      fingerprint: instructionsFingerprint(scorer, 'judge-model'),
+    })
+    expect((await loopTraceStandings(getDb(), current, OLD)).get('efficiency')).toBeDefined()
+    expect((await loopTraceStandings(getDb(), current, here())).get('efficiency')).toBeUndefined()
+    calibration = () => 503
+    const fake = new Fake()
+    await scorePasses(fake.deps(), 'auto')
+    // The new LoopTrace was asked at once, did not answer, and the factory's own calibration decides.
+    expect(calibrationsAsked(EFFICIENCY)).toHaveLength(1)
+    expect(fake.opened).toHaveLength(1)
   })
 })
 
@@ -1191,6 +1509,7 @@ describe("a native judge LoopTrace calibrated judges its scorer's passes instead
         ...judge,
         evaluatorName: NATIVE,
         evaluatorId: `ev-${NATIVE}`,
+        destination: here(),
         fromAt: new Date(NOW.getTime() - 30 * 24 * HOUR),
         toAt: NOW,
         createdAt: new Date(NOW.getTime() - 10 * 60_000),
@@ -1355,6 +1674,7 @@ describe('a scorer LoopTrace judges leaves the factory judge and, after 14 days,
           ...judge,
           evaluatorName: NATIVE,
           evaluatorId: `ev-${NATIVE}`,
+          destination: here(),
           fromAt: new Date(NOW.getTime() - 30 * 24 * HOUR),
           toAt: NOW,
           createdAt: new Date(NOW.getTime() - i * 24 * HOUR - 10 * 60_000),

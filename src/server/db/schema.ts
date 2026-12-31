@@ -649,6 +649,10 @@ export const configurationWatchMonitor = pgTable('configuration_watch_monitor', 
   watchId: integer('watch_id')
     .primaryKey()
     .references(() => configurationWatch.id, { onDelete: 'cascade' }),
+  /**
+   * The monitor in LoopTrace: null before it is created, and again once the watch ended and the factory deleted it
+   * (#1887), so an ended watch with one still has a monitor to delete.
+   */
   monitorId: text('monitor_id').unique(),
   sealedSecret: text('sealed_secret').notNull(),
   /** The window n, and k, the count of bad passes in it that breaches (`breachCount` in `metrics/binomial.ts`). */
@@ -1955,6 +1959,11 @@ export const scorerLooptraceCalibration = pgTable(
     falsePassRate: real('false_pass_rate'),
     abstentionRate: real('abstention_rate'),
     truncated: boolean('truncated'),
+    /**
+     * The LoopTrace the request went to (#1884), the host of the trace base as `trace_sent` records it: a request to
+     * one LoopTrace never holds back nor decides for another. Null for a request recorded before it was kept.
+     */
+    destination: text('destination'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('scorer_looptrace_calibration_scorer').on(t.scorer, t.id)],

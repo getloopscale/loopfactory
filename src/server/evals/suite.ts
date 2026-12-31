@@ -392,7 +392,13 @@ export type DeployCheck = {
 }
 
 /** The held-out cases a run drew and what they came to; never part of the quick set's results. */
-export type HeldOutRun = { seed: string; ids: string[]; results: CaseResult[] }
+export type HeldOutRun = {
+  seed: string
+  ids: string[]
+  results: CaseResult[]
+  /** Drawn ids the suite holds no case for (`heldOutChoice`); any fails the check (#1896). */
+  missing?: string[]
+}
 
 /** What the quick set came to, with the held-out cases drawn beside it. */
 export type QuickRun = { results: CaseResult[]; skipped: string[]; heldOut?: HeldOutRun }
@@ -445,8 +451,12 @@ export async function checkBeforeDeploy(input: {
   const broken = results
     .filter((r) => !r.passed && !failedForEnvironment(r) && earlier.get(r.id)?.passed)
     .map((r) => r.id)
+  const absent = heldOut?.missing ?? []
   const reasons = [
     ...(missing.length ? [`missing evaluation results: ${missing.join(', ')}`] : []),
+    ...(absent.length
+      ? [`the held-out draw named ${absent.length} case(s) the suite does not have: ${absent.join(', ')}`]
+      : []),
     ...(unproven.length > 0
       ? [`${unproven.length} quick case(s) did not pass in the baseline: ${unproven.join(', ')}`]
       : []),

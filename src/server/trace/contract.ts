@@ -21,7 +21,7 @@ const TOKEN_VARIABLE = 'FACTORY_TRACE_TOKEN'
 export const CONSOLE_PREFIX = '/v1/lens'
 
 export type TraceRoute = {
-  method: 'GET' | 'POST' | 'PUT'
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE'
   /** Under the base, with `{name}` for a parameter. */
   path: string
   /** What the factory reads of the answer: the fields of the object at `at` under an OpenAPI component. */
@@ -101,6 +101,12 @@ export const TRACE_ROUTES = {
     method: 'POST',
     path: '/datasets/{datasetId}/items',
     reads: { component: 'DatasetDetail', at: ['items'], fields: ['traceId', 'split', 'metadata'] },
+  },
+  /** Deletes the item of a case the suite no longer has (#1896); needs `observability:delete` on the key. */
+  datasetItemDelete: {
+    method: 'DELETE',
+    path: '/datasets/{datasetId}/items/{traceId}',
+    reads: { component: 'DatasetDetail', at: [], fields: ['id', 'version', 'items'] },
   },
   /** Called with `?datasetId=`, which loop-trace's handler reads and its document does not list. */
   experimentRuns: {
@@ -253,11 +259,74 @@ export const TRACE_ROUTES = {
       ],
     },
   },
+  /**
+   * A person's label of a pass as a human annotation on its root span (#1890): one per span, name and annotator
+   * kind, the latest write wins. The document gives the route no request body, and the factory reads only the status.
+   */
+  annotate: { method: 'POST', path: '/traces/{traceId}/annotations' },
+  /**
+   * Takes a person's annotation off again when the label is removed; needs `observability:delete` on the key. The
+   * route reads the annotation's key from the query (`name`, `spanId`, `annotatorKind`), never from a body.
+   */
+  annotationDelete: { method: 'DELETE', path: '/traces/{traceId}/annotations' },
+  /**
+   * The score series LoopTrace holds for every evaluator over a range (#1893), shown on the Self-improvement page.
+   * Called with `?range=`; the document lists no parameter, so the factory picks its evaluator out of the answer.
+   */
+  scores: {
+    method: 'GET',
+    path: '/metrics/scores',
+    reads: {
+      component: 'ScoresResponse',
+      at: ['scores'],
+      fields: ['periodStart', 'name', 'sampleCount', 'avgScore', 'labels'],
+    },
+  },
   /** Creates the monitor of a configuration watch, with its webhook (#1669). */
   createMonitor: {
     method: 'POST',
     path: '/monitors',
     reads: { component: 'CreatedMonitorRecord', at: [], fields: ['id'] },
+  },
+  /**
+   * The monitors of the workspace (#1887). The document gives this route no schema; LoopTrace answers
+   * `{monitors: MonitorRecord[]}`, so each is read against `MonitorRecord`.
+   */
+  listMonitors: {
+    method: 'GET',
+    path: '/monitors',
+    reads: { component: 'MonitorRecord', at: [], fields: ['id'] },
+  },
+  /** Deletes the monitor of a watch that ended (#1887). Needs a key with `observability:delete`. */
+  deleteMonitor: { method: 'DELETE', path: '/monitors/{id}' },
+  /**
+   * The counts of a monitor over its last seconds (#1887). Called with `?window=<seconds>`, a positive integer, which
+   * LoopTrace requires (400 `INVALID_WINDOW` without it); it answers `{breachCount, evaluatedCount, hasData,
+   * guardExists, monitorExists, windowSeconds}`. The document lists neither (loop-trace#120), so nothing is checked.
+   */
+  breachWindow: { method: 'GET', path: '/monitors/{id}/breach-window' },
+  /**
+   * The traces that breach a monitor (#1887), `{traceIds}`, read by each `measure` pass in case a breach's webhook
+   * never came. The document gives it no schema (loop-trace#120), so nothing is checked.
+   */
+  breaches: { method: 'GET', path: '/monitors/{id}/breaches' },
+  /** The webhook deliveries of a monitor, which the doctor shows (#1887). */
+  monitorDeliveries: {
+    method: 'GET',
+    path: '/monitors/{id}/deliveries',
+    reads: {
+      component: 'MonitorDeliveriesResponse',
+      at: ['deliveries'],
+      fields: [
+        'id',
+        'eventType',
+        'status',
+        'attempts',
+        'lastResponseStatus',
+        'lastError',
+        'createdAt',
+      ],
+    },
   },
   /** Whether LoopTrace is ready, read by the repository doctor (#1894); a 2xx is ready. */
   ready: { method: 'GET', path: '/health/ready' },
