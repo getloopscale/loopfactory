@@ -26,6 +26,8 @@ export type TraceRoute = {
   path: string
   /** What the factory reads of the answer: the fields of the object at `at` under an OpenAPI component. */
   reads?: {
+    /** The response the answer is documented under; 200 when not given (a run LoopTrace queues answers 202). */
+    status?: '200' | '202'
     component: string
     at: readonly string[]
     fields: readonly string[]
@@ -71,7 +73,8 @@ export const TRACE_ROUTES = {
   },
   /**
    * The span tree of one trace (`TraceTreeNode` in loop-trace: a `Span` and its `children`). The document gives
-   * this route no schema, so its fields are read against `Span`, and `children` is not described there.
+   * this route no schema, so its fields are read against `Span`, and `children` is not described there. A document
+   * with loop-trace#130 names the answer `TraceTreeNode`; read against that once it is recorded (#1929).
    */
   detail: {
     method: 'GET',
@@ -224,6 +227,8 @@ export const TRACE_ROUTES = {
   /**
    * Runs a native evaluator once over the given traces (#1754): `{traceIds, limit?}` in, at most `RUN_BATCH` ids a
    * call. The document gives this route no request body. Rate limited per workspace: 429 with `Retry-After`.
+   * LoopTrace with loop-trace#130 answers 202 with a run job; the recorded document documents only this 200 result,
+   * so the entry reads the job (`status: '202'`) once a recording that has it is checked in (#1929).
    */
   evaluatorRun: {
     method: 'POST',
@@ -339,6 +344,12 @@ export const TRACE_ROUTES = {
  * document itself says only `dev`, so the version is the release it was recorded at and the sha its file name.
  */
 export const RECORDED_LOOPTRACE = { version: 'v0.72.1', gitSha: 'c2702b1' } as const
+
+/**
+ * The file name of the recorded copy under `src/test/recorded/`: every reader builds it from here, so a new recording
+ * changes only `RECORDED_LOOPTRACE` (#1929).
+ */
+export const RECORDED_OPENAPI_FILE = `looptrace-${RECORDED_LOOPTRACE.gitSha}-openapi.json`
 
 /** The path LoopTrace mounts a route at, behind the console's rewrite of `/v1/lens/*` to `/v1/*`. */
 export const engineRoutePath = (path: string) => `/v1${path}`
