@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 import { describe, expect, it, vi } from 'vitest'
 
-import { TRACE_ROUTES } from '../trace/contract'
+import { RECORDED_OPENAPI_FILE, TRACE_ROUTES } from '../trace/contract'
 import type { Pass } from './check-receipt'
 import type { Baseline, CaseResult } from './compare'
 import {
@@ -27,7 +27,7 @@ import { checkWithRecord, type QuickRun } from './suite'
  * The stub below answers only what this document describes, and refuses a request body it does not.
  */
 const document = JSON.parse(
-  readFileSync(join(__dirname, '../../test/recorded/looptrace-c2702b1-openapi.json'), 'utf8'),
+  readFileSync(join(__dirname, '../../test/recorded', RECORDED_OPENAPI_FILE), 'utf8'),
 ) as { components: { schemas: Record<string, Schema> } }
 
 type Schema = {

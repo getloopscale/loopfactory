@@ -7,7 +7,15 @@ import type { DoctorItem, DoctorItemId } from '../../shared/panel'
 import { FakeGithub, githubAnswered } from '../../test/fake-github'
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
-import { agentRun, ingress, repository, stageEvent, task } from '../db/schema'
+import {
+  agentRun,
+  configurationWatch,
+  configurationWatchMonitor,
+  ingress,
+  repository,
+  stageEvent,
+  task,
+} from '../db/schema'
 
 import { createIssuesApi } from '../github/issues-api'
 import { saveRepository } from './work'
@@ -145,6 +153,7 @@ describe('the doctor of a repository', () => {
       ['agent_guide', 'ok'],
       ['lockfile', 'ok'],
       ['test_entry', 'ok'],
+      ['watch_monitor', 'ok'],
     ])
     expect(report.publishMode).toBe('none')
     const row = await saved()
@@ -480,6 +489,65 @@ describe('the doctor of a repository', () => {
     await getDb().update(task).set({ repository: 'paulo/other' }).where(eq(task.id, other))
 
     expect((await check('sandbox')).status).toBe('ok')
+  })
+
+  it("shows the last deliveries of each open watch's monitor and warns of a failed one", async () => {
+    const taskId = await failedTask('error', NOW)
+    const watch = async (sha: string, status: 'watching' | 'clear', monitorId: string) => {
+      const [w] = await getDb()
+        .insert(configurationWatch)
+        .values({
+          taskId,
+          repository: NAME,
+          issueNumber: 1,
+          sha,
+          pullRequestNumber: 2,
+          integratedAt: NOW,
+          status,
+        })
+        .returning({ id: configurationWatch.id })
+      await getDb()
+        .insert(configurationWatchMonitor)
+        .values({
+          watchId: w.id,
+          monitorId,
+          sealedSecret: 'v1.x',
+          windowSize: 30,
+          breachCount: 17,
+          rateThreshold: 17 / 30,
+          baselineRate: 0.4,
+          baselineOutcomes: 0,
+        })
+    }
+    await watch('a1', 'watching', 'mon_open')
+    await watch('a2', 'clear', 'mon_ended')
+    const asked: string[] = []
+    const failed = {
+      id: 'msg_1',
+      eventType: 'monitor.breached',
+      status: 'failed' as const,
+      attempts: 5,
+      lastResponseStatus: 503,
+      createdAt: '2026-11-13T11:00:00.000Z',
+    }
+    const monitors = {
+      deliveries: async (id: string) => {
+        asked.push(id)
+        return [failed]
+      },
+    }
+
+    const item = found(
+      (await repositoryDoctor({ ...deps(), monitors }, NAME)).items,
+      'watch_monitor',
+    )
+
+    expect(asked).toEqual(['mon_open'])
+    expect(item.status).toBe('warn')
+    expect(item.say?.values.monitor).toBe('mon_open')
+    expect(item.cause).toContain('failed at 2026-11-13T11:00:00.000Z after 5 attempts (503)')
+    // Without LoopTrace to ask, an open monitor's deliveries are not known.
+    expect((await check('watch_monitor')).status).toBe('unknown')
   })
 
   it('refuses a repository the factory does not know', async () => {

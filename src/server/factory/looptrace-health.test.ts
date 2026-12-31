@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { loopTraceItem, readOf } from './doctor'
 import { cachedLoopTrace, readLoopTrace } from './looptrace-health'
+import { RECORDED_LOOPTRACE } from '../trace/contract'
 
 const BASE = 'https://console.example.com/v1/lens'
 const env = { FACTORY_TRACE_BASE_URL: BASE, FACTORY_TRACE_TOKEN: 'loopscale_live_x' }
@@ -18,8 +19,8 @@ function console_(version: unknown, readyStatus = 200) {
 
 const answer = {
   name: 'looptrace',
-  version: 'v0.72.1',
-  gitSha: 'c2702b1aa',
+  version: 'develop-8f25e8c',
+  gitSha: '8f25e8c5e364',
   buildTime: '2026-12-28T10:00:00Z',
 }
 
@@ -34,9 +35,7 @@ it('reads nothing when tracing is off', async () => {
 it('asks the Console for the version and readiness with its key', async () => {
   const request = console_(answer)
   const facts = await readLoopTrace(env, request as never)
-  expect(facts).toEqual(
-    readOf({ ...answer, ready: true, recorded: { version: 'v0.72.1', gitSha: 'c2702b1' } }),
-  )
+  expect(facts).toEqual(readOf({ ...answer, ready: true, recorded: RECORDED_LOOPTRACE }))
   expect(request.mock.calls.map(([url]) => String(url)).sort()).toEqual([
     `${BASE}/health/ready`,
     `${BASE}/version`,

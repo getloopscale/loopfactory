@@ -26,6 +26,7 @@ import {
   task,
 } from '../db/schema'
 import type { NewIssue } from '../github/issues-api'
+import { RECORDED_OPENAPI_FILE } from '../trace/contract'
 import type { CalibrationAnswer, EvaluatorAnswer } from '../trace/evaluators'
 import { decisionsEvaluatorBodySchema } from '../../test/looptrace-decisions-contract'
 import { judgeEvaluatorName, loopTraceJudges, nativeEvaluatorName } from '../trace/evaluators'
@@ -59,9 +60,9 @@ const enqueueInTransaction = vi.fn(async (_client: unknown, job: Queued) => {
 })
 vi.mock('../factory/job-backend', () => ({ jobBackend: () => ({ enqueueInTransaction }) }))
 
-/** The document the stub's answers are checked against: what LoopTrace v0.72.1 serves. */
+/** The document the stub's answers are checked against: what LoopTrace develop-8f25e8c serves. */
 const document = JSON.parse(
-  readFileSync(join(__dirname, '../../test/recorded/looptrace-c2702b1-openapi.json'), 'utf8'),
+  readFileSync(join(__dirname, '../../test/recorded', RECORDED_OPENAPI_FILE), 'utf8'),
 ) as { components: { schemas: Record<string, { properties?: Record<string, unknown> }> } }
 
 const NOW = new Date('2026-12-28T12:00:00Z')
