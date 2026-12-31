@@ -117,6 +117,8 @@ export function ConfigurationPanel({
             <div role="alert">
               <p>{c.conflict}</p>
               <Button
+                size="sm"
+                variant="secondary"
                 disabled={busy}
                 onClick={() => {
                   setDraft(undefined)
@@ -204,12 +206,17 @@ export function ConfigurationHistory({
               </div>
             )}
           </dl>
-          <Button disabled={busy} onClick={() => restore(r.id)}>
+          <Button size="sm" variant="secondary" disabled={busy} onClick={() => restore(r.id)}>
             {c.restore} #{r.id}
           </Button>
         </details>
       ))}
-      <Button disabled={busy || !history.length} onClick={() => restore(0)}>
+      <Button
+        size="sm"
+        variant="secondary"
+        disabled={busy || !history.length}
+        onClick={() => restore(0)}
+      >
         {c.defaults}
       </Button>
     </details>

@@ -166,13 +166,6 @@ function Rank({ queue }: { queue: TaskCard['queue'] }) {
   )
 }
 
-/** The bar on the side of a card whose clock still runs: amber when it is at risk, red when it is overdue. */
-const LEAD_BORDER: Record<LeadTimeStatus, string> = {
-  on_track: '',
-  at_risk: 'border-l-2 border-warning',
-  overdue: 'border-l-2 border-destructive',
-}
-
 const LEAD_TEXT: Record<LeadTimeStatus, string> = {
   on_track: 'text-muted-foreground',
   at_risk: 'font-medium text-foreground',
@@ -328,7 +321,7 @@ export function Card({ task, need }: { task: TaskCard; need?: Need }) {
     >
       <div
         data-lead-border={task.leadTime?.running ? task.leadTime.status : undefined}
-        className={`flex min-h-[124px] flex-col gap-1 px-3 py-2.5 ${task.leadTime?.running ? LEAD_BORDER[task.leadTime.status] : ''}`}
+        className="flex min-h-[124px] flex-col gap-1 px-3 py-2.5"
       >
         <div className="flex items-baseline gap-2 font-mono text-[11px] text-muted-foreground">
           <Rank queue={task.queue} />

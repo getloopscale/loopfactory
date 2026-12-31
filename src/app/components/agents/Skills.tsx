@@ -46,8 +46,10 @@ export function Skills({ back }: { back: () => void }) {
         lede={c.intro}
         actions={
           <>
-            <Button onClick={back}>{t.agents.heading}</Button>
-            <Button disabled={busy} onClick={() => void reload()}>
+            <Button size="sm" variant="ghost" onClick={back}>
+              {t.agents.heading}
+            </Button>
+            <Button size="sm" variant="secondary" disabled={busy} onClick={() => void reload()}>
               {c.refresh}
             </Button>
           </>
@@ -78,6 +80,8 @@ export function Skills({ back }: { back: () => void }) {
                   <code className="break-all">{commit}</code>
                   {latest !== commit && <span>{latest ? c.update + ' ' + latest : c.unknown}</span>}
                   <Button
+                    size="sm"
+                    variant="secondary"
                     disabled={busy}
                     onClick={() => edit({ repository, ref, path, allowHooks })}
                   >
@@ -114,6 +118,7 @@ export function Skills({ back }: { back: () => void }) {
                 {c.hooks}
               </label>
               <Button
+                size="sm"
                 disabled={busy || !source.repository || !source.ref}
                 onClick={() => void save({ source })}
               >
