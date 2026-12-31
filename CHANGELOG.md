@@ -203,6 +203,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The `efficiency` and `task_compliance` judges no longer pass a pass by default (#1706). The efficiency judge is told the signs of waste to look for (an error that comes back, a command or file repeated, a pass that ended with an error or unfinished) and calls a pass above its role's mean efficient only when its reason names the steps that needed the work. The task-compliance judge goes through each item the pass owed and finds the step of the transcript that changes it; an item with no such step is left undone, whatever the end message claims. Neither judge is given anything recorded after the pass, so the calibration against the outcome stays honest
+
 - `evals:check` runs again on a database of 2.9 GB: the hook that copies the database now allows both transfers, the
   migration and a margin, sized from the source like the transfers themselves, instead of a fixed 15 minutes that ended
   the suite before any case. The copy also leaves out the rows of `release_check_shot`, the release check screenshots
