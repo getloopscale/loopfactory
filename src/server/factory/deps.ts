@@ -25,6 +25,7 @@ import {
   plannerIsDefault,
   reviewerFor,
 } from './harness-registry'
+import { ownRepository } from '../evals/cases'
 import type { RunTaskDeps } from './run-task'
 import { sandboxProviderFromEnv } from './sandbox-provider'
 
@@ -141,6 +142,7 @@ export function factoryDeps(env: NodeJS.ProcessEnv = process.env): RunTaskDeps {
     sandbox: sandboxProviderFromEnv(env),
     harness: pick,
     releaseMode: releaseModeFromEnv(env),
+    ownRepository: ownRepository(env),
     evaluationMode:
       env.FACTORY_EVALUATION_MODE === 'off' || env.FACTORY_EVALUATION_MODE === 'auto'
         ? env.FACTORY_EVALUATION_MODE

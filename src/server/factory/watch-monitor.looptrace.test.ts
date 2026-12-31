@@ -24,6 +24,7 @@ import { passToOtlp } from '../trace/spans'
 import { FakeGithub } from '../../test/fake-github'
 import {
   close,
+  DELETE_SCOPES,
   listen,
   readBody,
   startLoopTrace,
@@ -58,6 +59,8 @@ let looptrace: RealLoopTrace
 let receiver: Server
 let webhookUrl: string
 let key: string
+/** The drill workspace's second key, holding only `observability:delete` (#1925). */
+let deleteKey: string
 const received: Received[] = []
 const api = new FakeGithub()
 const github: GithubApp = { installationToken: async () => ({ token: 't', expiresAt: new Date() }) }
@@ -117,6 +120,7 @@ beforeAll(async () => {
 
   looptrace = await startLoopTrace({ allowedHosts: ['127.0.0.1'] })
   key = await looptrace.mintKey(WORKSPACE)
+  deleteKey = await looptrace.mintKey(WORKSPACE, DELETE_SCOPES)
 }, 300_000)
 
 afterAll(async () => {
@@ -125,7 +129,11 @@ afterAll(async () => {
   await getStorageManager().dispose()
 })
 
-const env = () => ({ FACTORY_TRACE_BASE_URL: looptrace.base, FACTORY_TRACE_TOKEN: key })
+const env = () => ({
+  FACTORY_TRACE_BASE_URL: looptrace.base,
+  FACTORY_TRACE_TOKEN: key,
+  FACTORY_TRACE_DELETE_TOKEN: deleteKey,
+})
 
 /** The watch `startConfigurationWatches` writes for the factory's own integration of pull request 12. */
 async function watch(integratedAt: Date): Promise<number> {
@@ -253,7 +261,7 @@ it(
     // The measure cron's pass: the outcome evaluator and the watch's monitor, created in LoopTrace through the edge.
     const ensured = await ensureWatchMonitors({
       db: getDb(),
-      looptrace: looptraceMonitors(looptrace.base, { authorization: `Bearer ${key}` }),
+      looptrace: looptraceMonitors(looptrace.base, env()),
       settings: { webhookUrl, sealKey: SEAL_KEY },
     })
     if (ensured.errors.length > 0) {
@@ -372,9 +380,9 @@ it(
     )
 
     // The breaching traces and the breach window answer what the factory reads, the window only with `?window=`,
-    // and the measure pass deletes the ended watch's monitor (#1887): LoopTrace no longer lists it, and the key
-    // needs observability:delete for that.
-    const client = looptraceMonitors(looptrace.base, { authorization: `Bearer ${key}` })
+    // and the measure pass deletes the ended watch's monitor (#1887): LoopTrace no longer lists it. The client is
+    // given the env with both keys, so the reads go with the main key and the delete with the delete key (#1925).
+    const client = looptraceMonitors(looptrace.base, env())
     expect((await client.breaches(monitorId)).length).toBeGreaterThan(0)
     const window = await client.breachWindow(monitorId, 3600)
     expect(window).toMatchObject({ monitorExists: true, windowSeconds: 3600 })

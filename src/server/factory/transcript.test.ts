@@ -238,6 +238,7 @@ describe('what is stored of an event', () => {
     ['Linear', `lin_api_${fake(40)}`],
     ['npm', `npm_${fake(36)}`],
     ['panel machine key', `lfk_${fake(43)}`],
+    ['LoopScale Console key', `loopscale_live_${fake(32)}`],
     ['AWS access key id', `${'AK'}${'IA'}${fake(16).toUpperCase()}`],
     ['JWT', ['eyJ', 'eyJ', ''].map((head) => `${head}${fake(20)}`).join('.')],
     ['Bearer header', `Authorization: Bearer ${fake(30)}`],
@@ -279,6 +280,7 @@ describe('what is stored of an event', () => {
     for (const plain of [
       'task-abcdefghijklmnopqrstuvwxyz',
       'npm_config_cache and e2b_short and lin_api_x',
+      'loopscale_live_x and loopscale_live_test',
       'AKIA alone, sk-short, eyJ.eyJ.x',
       'the authorization step failed',
       '-----BEGIN PUBLIC KEY-----',

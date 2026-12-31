@@ -20,7 +20,7 @@ import { createGithubApp } from '../github/app'
 import { fetchIssue, listIssuesSince } from '../github/issues'
 import { createIssuesApi } from '../github/issues-api'
 import { createGithubApi } from '../github/pulls'
-import { traceBase, traceHeaders } from '../trace/contract'
+import { traceBase } from '../trace/contract'
 import { looptraceMonitors } from '../trace/monitors'
 
 import { ActionRefused, type ActionDeps } from './actions'
@@ -115,7 +115,7 @@ function monitorsIfConfigured(env: NodeJS.ProcessEnv): Pick<DoctorDeps, 'monitor
   } catch {
     return {}
   }
-  return base ? { monitors: looptraceMonitors(base, traceHeaders(env)) } : {}
+  return base ? { monitors: looptraceMonitors(base, env) } : {}
 }
 
 /** What the repositories, jobs and plans pages need, read when they run. */
