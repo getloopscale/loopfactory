@@ -801,8 +801,8 @@ reads that file, not a convention.
   and anything else is handed over as in trial.
   Use a spending-limited `FACTORY_EVALUATION_E2B_API_KEY`, a dedicated `FACTORY_EVALUATION_CLAUDE_TOKEN` and
   `FACTORY_EVALUATION_GITHUB_TOKEN` with read access only to the factory and case repositories. With the trust layer
-  on, an evaluation also needs `FACTORY_EVALUATION_TRUST_TOKEN`, a console key of its own holding only the guard's
-  scope: the VM runs the candidate's code, so the factory's `FACTORY_TRUST_TOKEN` is never on its firewall.
+  on, an evaluation also needs `FACTORY_EVALUATION_TRUST_TOKEN`, a console key of its own holding only `trust:write`:
+  the VM runs the candidate's code, so the factory's `FACTORY_TRUST_TOKEN` is never on its firewall.
   In `off` the owner runs `pnpm evals:check` manually. Only the owner merges. The coordinator escalates that
   handoff unless the pull request conflicts with the integration branch. A conflict is a `pull_conflict` in the checks family. Each allowed attempt merges the
   base into the work branch (`merge_base`) and leaves the protected work on hold (#1345). The unblocker cannot
@@ -831,8 +831,8 @@ reads that file, not a convention.
   (`agents/hooks/tool-guard.ts`) on every pass, whose `PreToolUse` and `PostToolUse` hooks POST the tool's input
   (`tool_input`) and output (`tool_output`) to `TRUST_ROUTES.guard` with no key: the trust host is on the
   sandbox's allowlist and the firewall attaches `Authorization: Bearer` (`trustEgress`), so only an https base works.
-  The firewall signs every path of the host, so it signs with `FACTORY_TRUST_GUARD_TOKEN`, a key holding only the
-  guard's scope, never `FACTORY_TRUST_TOKEN` or the delete key; with it unset, equal to one of them or not a console
+  The firewall signs every path of the host, so it signs with `FACTORY_TRUST_GUARD_TOKEN`, a key holding only
+  `trust:write` (the console has no narrower trust scope), never `FACTORY_TRUST_TOKEN` or the delete key; with it unset, equal to one of them or not a console
   key, Claude Code does not start (`trustGuardKey`).
   A `block` refuses the call with the guard's reason; a `modify` of an output replaces it through
   `updatedToolOutput`, which must keep the tool's shape (Claude Code uses the original otherwise), so a replacement

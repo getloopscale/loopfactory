@@ -22,7 +22,7 @@ export const TRUST_TOKEN_VARIABLE = 'FACTORY_TRUST_TOKEN'
 export const TRUST_DELETE_TOKEN_VARIABLE = 'FACTORY_TRUST_DELETE_TOKEN'
 /**
  * The console key a sandbox's firewall signs the trust host with, for the tool guard (#1957): a key of its own that
- * holds only the guard's scope. The firewall signs every path of the host, so the factory's own keys are never used
+ * holds only `trust:write` (the guard is a POST and the console has no narrower trust scope). The firewall signs every path of the host, so the factory's own keys are never used
  * there: a command in the sandbox could call any trust route with them.
  */
 export const TRUST_GUARD_TOKEN_VARIABLE = 'FACTORY_TRUST_GUARD_TOKEN'
