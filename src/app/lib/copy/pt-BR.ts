@@ -555,6 +555,10 @@ export const ptBR: Copy = {
     },
     recent: { heading: 'Últimas decisões', all: 'todas' },
     columns: { task: 'Task', now: 'O que acontece agora', cost: 'Custo' },
+    filterBy: (lane: string) => `Mostrar só as tarefas em ${lane}`,
+    filteredEmpty: 'Nenhuma tarefa corresponde a este filtro.',
+    whoFilter: 'Mostrar as tarefas por quem age a seguir',
+    whoAll: 'Todos',
     lanesShort: {
       queue: 'Fila',
       build: 'Build',
@@ -674,6 +678,13 @@ export const ptBR: Copy = {
       costByRoleLede: 'Todos os repositórios juntos, sobre tudo o que foi registrado.',
       runs: (count: number) => `${count} passadas`,
       unpriced: (count: number) => `${count} sem custo informado`,
+      columns: {
+        first_review_approval: 'Primeira revisão',
+        rework_rounds: 'Retrabalhos',
+        minutes_to_delivery: 'Até a entrega',
+        handoff_share: 'Para uma pessoa',
+        cost_per_delivery: 'Custo',
+      },
     },
   },
   menu: {
@@ -2150,9 +2161,12 @@ export const ptBR: Copy = {
     providerFailed: 'A entrada não terminou. Tente de novo.',
   },
   errorPage: {
-    title: 'Algo deu errado',
-    message: 'Aconteceu um erro inesperado.',
-    home: 'Voltar para o início',
+    title: 'Não foi possível desenhar esta página',
+    message:
+      'Seus dados estão a salvo: só esta tela falhou. Recarregue, e se falhar de novo, a Saúde mostra o que a fábrica relata.',
+    reload: 'Recarregar a página',
+    health: 'Abrir a Saúde',
+    home: 'Ir para a caixa de entrada',
   },
   health: {
     title: 'Saúde',
@@ -3965,7 +3979,8 @@ export const ptBR: Copy = {
       'O que a camada de confiança encontrou nas conversas da fábrica: os chats com o assistente, as mensagens a um agente parado e cada passada de agente. Ela registra cada violação de política, inclusive o que a proteção em linha não bloqueou, e não devolve nenhum texto de conversa.',
     unknown: 'desconhecido',
     unknownWhy: (reason: string) => `A camada de confiança não respondeu: ${reason}`,
-    off: 'A camada de confiança está desligada. Defina FACTORY_TRUST_BASE_URL e FACTORY_TRUST_TOKEN para enviar as conversas a ela.',
+    off: 'A camada de confiança está desligada, então nenhuma conversa é verificada.',
+    offHow: 'Para ligar, defina estas variáveis no servidor da fábrica e reinicie:',
     violations: 'Violações de política',
     noViolations: 'Nenhuma violação de política registrada.',
     blocked: 'bloqueada pela proteção',

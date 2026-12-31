@@ -189,9 +189,11 @@ describe('the projects of the floor', () => {
     await screen.findByRole('columnheader', { name: 'Rework rounds' })
     expect(screen.getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual([
       en.cockpit.projects.heading,
-      'Approved first',
-      'Rework rounds',
+      en.cockpit.projects.columns.first_review_approval,
+      en.cockpit.projects.columns.rework_rounds,
     ])
+    // The header shows a short name and is read by the indicator's own one.
+    expect(screen.getByRole('columnheader', { name: 'Approved first' })).toBeTruthy()
     expect(screen.queryByText('Not shown here')).toBeNull()
   })
 

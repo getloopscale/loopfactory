@@ -103,7 +103,21 @@ export default function TrustPage() {
             <Quiet role="status">{t.layout.loading}</Quiet>
           )
         ) : data.state === 'off' ? (
-          <Quiet role="status">{c.off}</Quiet>
+          <Surface title={c.violations} icon={ShieldCheck} padded>
+            <div role="status" className="space-y-2 text-sm">
+              <p className="font-medium">{c.off}</p>
+              <p className="text-muted-foreground">{c.offHow}</p>
+              <ul className="flex flex-wrap gap-2">
+                {['FACTORY_TRUST_BASE_URL', 'FACTORY_TRUST_TOKEN'].map((name) => (
+                  <li key={name}>
+                    <code className="rounded border border-border px-1.5 py-0.5 font-mono text-xs">
+                      {name}
+                    </code>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </Surface>
         ) : data.state === 'unknown' ? (
           <Surface title={c.violations} icon={ShieldCheck} padded>
             <p role="status" className="text-sm">

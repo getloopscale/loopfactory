@@ -30,11 +30,12 @@ import { post } from './lib/api'
 import { nextAttention, type Announcement } from './lib/attention'
 import { ChatsProvider } from './lib/chats'
 import { CopyProvider, useCopy } from './lib/copy'
-import { GuideProvider } from './lib/guide-state'
+import { GuideProvider, useGuideState } from './lib/guide-state'
+import { guideIdFor } from './lib/guides'
 import { useInstall } from './lib/install'
 import { changePushIdentity } from './lib/push-identity'
 import { useResource, type Resource } from './lib/live'
-import { useWidthClass, WidthContext, type WidthClass } from './lib/media'
+import { usePageWidth, useWidthClass, WidthContext, type WidthClass } from './lib/media'
 import { GO_KEYS } from './lib/commands'
 import { splitInbox } from './lib/cockpit'
 import { useEscape, useShortcuts } from './lib/keys'
@@ -439,12 +440,14 @@ function Shell() {
                   <TopBar onMenu={() => setOverlay(true)} onSearch={openPalette} pulse={pulseNow} />
                 ) : null}
                 <main className="min-h-0 flex-1 overflow-y-auto">
-                  <Page
-                    signedIn={signedIn}
-                    onLogin={onLogin}
-                    compact={compact}
-                    pathname={location.pathname}
-                  />
+                  <PageWidth pathname={location.pathname}>
+                    <Page
+                      signedIn={signedIn}
+                      onLogin={onLogin}
+                      compact={compact}
+                      pathname={location.pathname}
+                    />
+                  </PageWidth>
                 </main>
                 {signedIn && !compact ? (
                   <StatusBar
@@ -468,4 +471,14 @@ function Shell() {
       </ThemeProvider>
     </WidthContext.Provider>
   )
+}
+
+/**
+ * The width a page lays out for. The guide beside the page takes a column of the window, so the page under it
+ * reads the room it has left, not the window's; the menu and the guide itself still follow the window.
+ */
+function PageWidth({ pathname, children }: { pathname: string; children: ReactNode }) {
+  const { open } = useGuideState()
+  const width = usePageWidth(open && guideIdFor(pathname) !== undefined)
+  return <WidthContext.Provider value={width}>{children}</WidthContext.Provider>
 }

@@ -295,6 +295,10 @@ export const en = {
     },
     recent: { heading: 'Latest decisions', all: 'all' },
     columns: { task: 'Task', now: 'What happens now', cost: 'Cost' },
+    filterBy: (lane: string) => `Show only the tasks at ${lane}`,
+    filteredEmpty: 'No task matches this filter.',
+    whoFilter: 'Show the tasks by who acts next',
+    whoAll: 'Everyone',
     lanesShort: {
       queue: 'Queue',
       build: 'Build',
@@ -414,6 +418,13 @@ export const en = {
       costByRoleLede: 'Every repository together, over everything recorded.',
       runs: (count: number) => `${count} passes`,
       unpriced: (count: number) => `${count} with no cost reported`,
+      columns: {
+        first_review_approval: 'First review',
+        rework_rounds: 'Reworks',
+        minutes_to_delivery: 'To delivery',
+        handoff_share: 'To a person',
+        cost_per_delivery: 'Cost',
+      } as Record<string, string>,
     },
   },
   menu: {
@@ -1458,9 +1469,12 @@ export const en = {
     providerFailed: 'The sign-in did not finish. Try again.',
   },
   errorPage: {
-    title: 'Something went wrong',
-    message: 'An unexpected error occurred.',
-    home: 'Go back home',
+    title: 'This page could not be drawn',
+    message:
+      'Your data is safe: only this screen failed. Reload it, and if it fails again, Health shows what the factory reports.',
+    reload: 'Reload the page',
+    health: 'Open Health',
+    home: 'Go to the inbox',
   },
   health: {
     title: 'Health',
@@ -3249,7 +3263,8 @@ export const en = {
       "What the trust layer found in the factory's conversations: the chats with the assistant, the messages to a stopped agent and each agent pass. It records every policy violation, including what the inline guard did not block, and reads no conversation text back.",
     unknown: 'unknown',
     unknownWhy: (reason: string) => `The trust layer did not answer: ${reason}`,
-    off: 'The trust layer is off. Set FACTORY_TRUST_BASE_URL and FACTORY_TRUST_TOKEN to send it the conversations.',
+    off: 'The trust layer is off, so no conversation is checked.',
+    offHow: "To turn it on, set these on the factory's server and restart it:",
     violations: 'Policy violations',
     noViolations: 'No policy violation recorded.',
     blocked: 'blocked by the guard',
