@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm'
+import { and, eq, isNull } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,6 +9,7 @@ import { storageFromUrl } from '../db/config'
 import {
   failureSignature,
   ingress,
+  question,
   task,
   releaseCheckFinding,
   releaseCheckJourney,
@@ -17,6 +18,7 @@ import {
   setting,
 } from '../db/schema'
 import { endPause, pauseOnRefusal } from '../factory/provider-pause-store'
+import { withdrawTask } from '../ingest/withdraw'
 
 import {
   blockRound,
@@ -96,6 +98,8 @@ function deps(answers: Record<string, AgentRun | string>) {
     updateComment: async () => {},
     comment: async () => {},
     reopenIssue: async () => {},
+    testIssuesSince: async () => [],
+    closeIssue: async () => {},
   }
   return { round, passes, opened }
 }
@@ -450,6 +454,73 @@ describe('running a release check round', () => {
       ['send-work-back', 'passed'],
     ])
     expect(opened).toEqual([])
+  })
+
+  it('cancels the task a journey left waiting on a question once the round settles (#1927)', async () => {
+    const id = await round()
+    const [{ startedAt }] = await getDb()
+      .select({ startedAt: releaseCheckRound.startedAt })
+      .from(releaseCheckRound)
+      .where(eq(releaseCheckRound.id, id))
+    // What the answer-a-question journey leaves on the test repository: a labelled issue whose task asked.
+    const issueNumber = 1_000_000 + id
+    const [delivery] = await getDb()
+      .insert(ingress)
+      .values({
+        deliveryId: `release-check-1927-${Date.now()}-${id}`,
+        event: 'issues',
+        payload: {},
+        outcome: 'task_created',
+        code: 'test',
+        reason: 'test',
+      })
+      .returning()
+    const [waiting] = await getDb()
+      .insert(task)
+      .values({
+        ingressId: delivery.id,
+        repository: 'o/playground',
+        issueNumber,
+        issueTitle: 'Add a welcome line',
+        stage: 'waiting',
+      })
+      .returning()
+    await getDb()
+      .insert(question)
+      .values({ taskId: waiting.id, body: 'Which wording?', commentId: 'c-1', costUsd: 0 })
+    const { round: d } = deps({ explorer: NOTHING })
+    d.testIssuesSince = async (repository) =>
+      repository === 'o/playground'
+        ? [
+            {
+              number: issueNumber,
+              labels: ['factory'],
+              state: 'open',
+              createdAt: new Date(startedAt.getTime() + 1),
+            },
+          ]
+        : []
+    // GitHub's `issues.closed` delivery to staging: its transaction cancels the task (`withdrawTask`).
+    d.closeIssue = (repository, number) =>
+      getDb().transaction((tx) =>
+        withdrawTask(tx as never, {
+          kind: 'issue_closed',
+          repository,
+          issueNumber: number,
+          actorLogin: 'release-check[bot]',
+        }),
+      )
+
+    expect((await runRound(d, id)).state).toBe('passed')
+
+    const [after] = await getDb().select().from(task).where(eq(task.id, waiting.id))
+    expect(after.stage).toBe('cancelled')
+    const open = await getDb()
+      .select({ id: question.id })
+      .from(question)
+      .innerJoin(task, eq(task.id, question.taskId))
+      .where(and(eq(task.id, waiting.id), eq(task.stage, 'waiting'), isNull(question.answer)))
+    expect(open).toEqual([])
   })
 
   it('files a finding only after a second agent reproduced it', async () => {
