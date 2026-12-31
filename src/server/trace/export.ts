@@ -71,8 +71,9 @@ export async function exportTrace(
 }
 
 /**
- * Adds tags to one trace (#1891). LoopTrace keeps a tag once, so a retry sends the same tags again harmlessly.
- * Throws on any answer but a 2xx, so the queue retries the job. With no base set, sends nothing.
+ * Adds tags to one trace (#1891), one call per tag since LoopTrace's route takes `{tag}`. LoopTrace keeps a tag
+ * once, so a retry sends the same tags again harmlessly. Throws on any answer but a 2xx, naming the tag, so the
+ * queue retries the job. With no base set, sends nothing.
  */
 export async function tagTrace(
   traceId: string,
@@ -82,12 +83,16 @@ export async function tagTrace(
 ): Promise<boolean> {
   const base = traceBase(env)
   if (!base || tags.length === 0) return false
-  const response = await send(traceUrl(base, TRACE_ROUTES.tags, { traceId }), {
-    method: TRACE_ROUTES.tags.method,
-    headers: { 'content-type': 'application/json', ...traceHeaders(env) },
-    body: JSON.stringify({ tags }),
-    signal: AbortSignal.timeout(30_000),
-  })
-  if (!response.ok) throw new Error(`the trace tags route answered ${response.status}`)
+  for (const tag of tags) {
+    const response = await send(traceUrl(base, TRACE_ROUTES.tags, { traceId }), {
+      method: TRACE_ROUTES.tags.method,
+      headers: { 'content-type': 'application/json', ...traceHeaders(env) },
+      body: JSON.stringify({ tag }),
+      signal: AbortSignal.timeout(30_000),
+    })
+    if (!response.ok) {
+      throw new Error(`the trace tags route answered ${response.status} for the tag ${tag}`)
+    }
+  }
   return true
 }
