@@ -248,3 +248,132 @@ export async function deleteTrustValidator(
 ): Promise<void> {
   await trustCall(TRUST_ROUTES.deleteValidator, { ...options, params: { name } })
 }
+
+/** A message of a conversation as `POST conversations` takes it (#1959). Its text is redacted before it is built. */
+export type TrustConversationMessage = {
+  role: 'user' | 'assistant' | 'tool'
+  content: string
+  at?: string
+}
+
+/**
+ * One finished conversation as the observation plane reads it (#1959): an id the factory can read back
+ * (`loopfactory:<source>:<id>`), the channel it came from, when it started and ended, what it is about (the task, when
+ * it names one) and its messages, oldest first.
+ */
+export type TrustConversation = {
+  id: string
+  channel: 'assistant' | 'agent-message' | 'agent-pass'
+  startedAt: string
+  endedAt: string
+  metadata: Record<string, string | number>
+  messages: TrustConversationMessage[]
+}
+
+/** Sends one conversation to the observation plane. The caller has redacted every text in it. */
+export async function sendTrustConversation(
+  conversation: TrustConversation,
+  options: TrustCallOptions = {},
+): Promise<void> {
+  await trustCall(TRUST_ROUTES.sendConversation, { ...options, body: conversation })
+}
+
+/** A list the service answers bare, or under one field (`{ violations: [...] }`). */
+function listOf(answer: unknown, field: string): unknown[] | undefined {
+  if (Array.isArray(answer)) return answer
+  if (answer && typeof answer === 'object') {
+    const inner =
+      (answer as Record<string, unknown>)[field] ?? (answer as Record<string, unknown>).items
+    if (Array.isArray(inner)) return inner
+  }
+  return undefined
+}
+
+const text = z.union([z.string(), z.number().transform(String)])
+
+const violationAnswer = z
+  .object({
+    id: text.optional(),
+    conversationId: z.string().optional(),
+    conversation_id: z.string().optional(),
+    policy: z.string().optional(),
+    validator: z.string().optional(),
+    rule: z.string().optional(),
+    severity: z.string().optional(),
+    blocked: z.boolean().optional(),
+    at: z.string().optional(),
+    createdAt: z.string().optional(),
+    created_at: z.string().optional(),
+  })
+  .transform((v) => ({
+    id: v.id ?? '',
+    conversationId: v.conversationId ?? v.conversation_id ?? null,
+    policy: v.policy ?? v.validator ?? v.rule ?? '',
+    severity: v.severity ?? null,
+    blocked: v.blocked ?? null,
+    at: v.at ?? v.createdAt ?? v.created_at ?? null,
+  }))
+
+/** A policy violation as the factory reads it: never the text that broke the policy. */
+export type TrustViolation = z.output<typeof violationAnswer>
+
+const themeAnswer = z
+  .object({
+    name: z.string().optional(),
+    label: z.string().optional(),
+    theme: z.string().optional(),
+    count: z.number().optional(),
+    conversations: z.number().optional(),
+  })
+  .transform((t) => ({
+    name: t.name ?? t.label ?? t.theme ?? '',
+    count: t.count ?? t.conversations ?? 0,
+  }))
+
+export type TrustTheme = z.output<typeof themeAnswer>
+
+const trendAnswer = z
+  .object({
+    period: z.string().optional(),
+    periodStart: z.string().optional(),
+    date: z.string().optional(),
+    conversations: z.number().optional(),
+    violations: z.number().optional(),
+    sentiment: z.number().nullable().optional(),
+    intents: z.record(z.string(), z.number()).optional(),
+  })
+  .transform((t) => ({
+    period: t.period ?? t.periodStart ?? t.date ?? '',
+    conversations: t.conversations ?? null,
+    violations: t.violations ?? null,
+    sentiment: t.sentiment ?? null,
+    intents: t.intents ?? {},
+  }))
+
+export type TrustTrend = z.output<typeof trendAnswer>
+
+async function readList<T>(
+  route: TrustRoute,
+  field: string,
+  item: z.ZodType<T>,
+  options: TrustCallOptions,
+): Promise<T[]> {
+  const list = listOf(await trustCall(route, options), field)
+  const parsed = list === undefined ? undefined : z.array(item).safeParse(list)
+  if (!parsed?.success) {
+    throw new TrustUnreached(`${route.method} ${route.path} answered in another shape`)
+  }
+  return parsed.data
+}
+
+/** The policy violations the trust layer recorded in the workspace's conversations (#1959). */
+export const readTrustViolations = (options: TrustCallOptions = {}): Promise<TrustViolation[]> =>
+  readList(TRUST_ROUTES.policyViolations, 'violations', violationAnswer, options)
+
+/** The themes the trust layer found in the workspace's conversations (#1959). */
+export const readTrustThemes = (options: TrustCallOptions = {}): Promise<TrustTheme[]> =>
+  readList(TRUST_ROUTES.themes, 'themes', themeAnswer, options)
+
+/** Sentiment and intent over time in the workspace's conversations (#1959). */
+export const readTrustTrends = (options: TrustCallOptions = {}): Promise<TrustTrend[]> =>
+  readList(TRUST_ROUTES.trends, 'trends', trendAnswer, options)

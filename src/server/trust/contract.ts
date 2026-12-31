@@ -7,6 +7,8 @@
  * Nothing else in the factory builds a trust URL: a new call is a new entry here.
  */
 
+import { createHash } from 'node:crypto'
+
 import { CONSOLE_KEY_PREFIX, privateHost } from '../trace/contract'
 
 export type TrustEnv = Record<string, string | undefined>
@@ -73,6 +75,37 @@ export const TRUST_ROUTES = {
     path: '/validators/{name}',
     scope: 'trust:delete',
   },
+  /**
+   * Hands one finished conversation, redacted, to the observation plane (#1959): the owner's chat with an assistant,
+   * an exchange with a stopped task's agent, or an agent pass's transcript. Sent only by the `send-conversation` job.
+   */
+  sendConversation: {
+    method: 'POST',
+    path: '/conversations',
+    scope: 'trust:write',
+    sends: ['id', 'channel', 'startedAt', 'endedAt', 'metadata', 'messages'],
+  },
+  /** The policy violations the trust layer recorded in the workspace's conversations (#1959), never their text. */
+  policyViolations: {
+    method: 'GET',
+    path: '/policy-violations',
+    scope: 'trust:read',
+    reads: ['violations'],
+  },
+  /** The themes the trust layer found in the workspace's conversations (#1959). */
+  themes: {
+    method: 'GET',
+    path: '/themes',
+    scope: 'trust:read',
+    reads: ['themes'],
+  },
+  /** Sentiment and intent over time in the workspace's conversations (#1959). */
+  trends: {
+    method: 'GET',
+    path: '/trends',
+    scope: 'trust:read',
+    reads: ['trends'],
+  },
 } as const satisfies Record<string, TrustRoute>
 
 function parse(value: string): URL {
@@ -128,6 +161,20 @@ export function trustBase(env: TrustEnv = process.env): string | undefined {
   trustCheck(env)
   const base = valueOf(env, TRUST_BASE_VARIABLE)
   return base ? fromBase(base) : undefined
+}
+
+/**
+ * The tenant a conversation is sent to (#1959): the console's host and a short fingerprint of the key, which names
+ * the workspace, so a move to another tenant on the same console sends again. Undefined when the trust layer is off.
+ * It is recorded in `trace_sent` under the `trust:` prefix, apart from any LoopTrace destination; the key itself is
+ * never in it.
+ */
+export function trustDestination(env: TrustEnv = process.env): string | undefined {
+  const base = trustBase(env)
+  const token = valueOf(env, TRUST_TOKEN_VARIABLE)
+  if (!base || !token) return undefined
+  const fingerprint = createHash('sha256').update(token).digest('hex').slice(0, 12)
+  return `trust:${new URL(base).host}:${fingerprint}`
 }
 
 /** The URL of a route under the base. A parameter of the path that was not given throws. */

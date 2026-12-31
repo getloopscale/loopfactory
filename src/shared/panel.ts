@@ -2025,3 +2025,41 @@ export type MachineKeyView = {
 export type MachineKeysView = { keys: MachineKeyView[] }
 /** The answer to a creation, the only one that ever holds the key's value. */
 export type MachineKeyCreated = { key: string; machineKey: MachineKeyView }
+
+/** A policy violation the trust layer recorded in one of the factory's conversations (#1959), never its text. */
+export type TrustViolationView = {
+  id: string
+  /** The validator or policy it broke. */
+  policy: string
+  severity: string | null
+  /** Whether the inline guard blocked it; null when the trust layer did not say. */
+  blocked: boolean | null
+  at: string | null
+  /** The conversation it was found in, as the factory sent it (`loopfactory:<source>:<id>`). */
+  conversationId: string | null
+  /** The task the conversation names, when it names one. */
+  task: { id: number; repository: string; issueNumber: number } | null
+}
+
+export type TrustThemeView = { name: string; count: number }
+
+export type TrustTrendView = {
+  period: string
+  conversations: number | null
+  violations: number | null
+  sentiment: number | null
+  intents: Record<string, number>
+}
+
+/**
+ * What the trust layer found in the factory's conversations (#1959): `answered` with its violations, themes and
+ * trends, `unknown` when it was not reached (with why), or `off` when the factory sends it nothing.
+ */
+export type TrustView = {
+  state: 'answered' | 'unknown' | 'off'
+  /** Why the findings are unknown; null otherwise. */
+  reason: string | null
+  violations: TrustViolationView[]
+  themes: TrustThemeView[]
+  trends: TrustTrendView[]
+}
