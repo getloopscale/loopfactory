@@ -4,7 +4,10 @@
  * `redactSecrets` goes to `POST guard` with `direction: "output"`:
  *
  * - `allow` answers the text as it was, and `modify` the rewritten text the guard answered;
- * - 422 `POLICY_BLOCKED` throws `GuardBlocked`, naming the policy and the reason, never the text: nothing is posted;
+ * - 422 `POLICY_BLOCKED` throws `GuardBlocked`, naming the policy and the reason, never the text: nothing is posted.
+ *   Its message holds only the policy, as a plain name: the reason is the guard's own words, so it is kept in the
+ *   detail a step records (`blockDetail`) and never in a message the factory classifies (`retryableFailure`,
+ *   `pauseAfter`);
  * - anything else (no answer, a rate limit, another status or shape) throws `GuardUnreached`: nothing is posted, and
  *   the step is retried like a GitHub outage (`retryableFailure` reads it as the environment's).
  *
@@ -24,6 +27,12 @@ export type OutputGuard = (text: string) => Promise<string>
 /** How `GuardUnreached` starts its message; `shared/panel.ts` reads it as a failure of the environment. */
 export const GUARD_UNREACHED = "the trust layer's guard was not reached"
 
+/** How `GuardBlocked` starts its message; `shared/panel.ts` reads it as work for the owner, never an outage. */
+export const GUARD_BLOCKED = 'the trust layer blocked this post under the policy'
+
+/** How a policy is named: one plain word. Any other name is kept as `unnamed`. */
+const POLICY_NAME = /^[A-Za-z][A-Za-z0-9_.-]{0,79}$/
+
 /** What the factory keeps of a post the guard stopped: never the text. */
 export type GuardRecord =
   | { outcome: 'blocked'; at: string; policy: string; reason: string }
@@ -35,9 +44,7 @@ export class GuardBlocked extends Error {
     readonly policy: string,
     readonly reason: string,
   ) {
-    super(
-      `the trust layer blocked this post under the policy ${policy}${reason ? `: ${reason}` : ''}`,
-    )
+    super(`${GUARD_BLOCKED} ${policy}`)
     this.name = 'GuardBlocked'
   }
 }
@@ -90,8 +97,9 @@ type Answer =
 function readAnswer(status: number, body: unknown, text: string): Answer {
   const answer = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>
   if (status === 422) {
-    const policy = cleanWord(answer.policy, text, 80)
-    if (answer.code === 'POLICY_BLOCKED' && policy) {
+    if (answer.code === 'POLICY_BLOCKED') {
+      const named = typeof answer.policy === 'string' && POLICY_NAME.test(answer.policy)
+      const policy = named ? (answer.policy as string) : 'unnamed'
       return { kind: 'blocked', policy, reason: cleanWord(answer.reason, text, REASON_MAX) }
     }
     return { kind: 'unreached', why: 'it answered 422 without a policy it blocked under' }

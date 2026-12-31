@@ -101,6 +101,21 @@ describe('a failure that passes by itself', () => {
         policyBlocked: { policy: 'credential_leak', reason: '' },
       }),
     ).toBeNull()
+    // A blocked post is never an outage, whatever words its policy or its error carries.
+    expect(
+      retryableFailure({ error: 'the trust layer blocked this post under the policy socket_rule' }),
+    ).toBeNull()
+    expect(
+      retryableFailure({
+        error: 'commenting on o/r#7: the trust layer blocked this post under the policy x_503',
+      }),
+    ).toBeNull()
+    expect(
+      retryableFailure({
+        error: 'GitHub answered 502 ECONNRESET',
+        policyBlocked: { policy: 'pii', reason: '' },
+      }),
+    ).toBeNull()
     expect(retryableFailure({ error: 'the agent made no change' })).toBeNull()
     expect(retryableFailure({ error: 42 })).toBeNull()
     expect(retryableFailure({})).toBeNull()

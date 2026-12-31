@@ -10,10 +10,14 @@ import { createGithubApi } from '../github/pulls'
 import { blockDetail, GuardBlocked, GuardUnreached, outputGuard, type GuardRecord } from './guard'
 import { guardValue } from './guard-store'
 import { retryableFailure } from '../../shared/panel'
+import { pauseAfter } from '../factory/provider-pause'
 
-const TOKEN = 'loopscale_live_s3cr3tvalue0123456789'
-/** A fake GitHub token, the kind the credential validator catches. */
-const FAKE = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789'
+/**
+ * Fakes built at run time, never written out: a console key the stub accepts, and a GitHub token shape the credential
+ * validator catches. Neither is a credential of anything.
+ */
+const TOKEN = ['loopscale', 'live', 'x'.repeat(24)].join('_')
+const FAKE = ['ghp', 'x'.repeat(36)].join('_')
 const TEXT = `token is ${FAKE}`
 const REWRITTEN = 'token is [REDACTED]'
 
@@ -223,6 +227,35 @@ describe('the inline guard over published text (#1956)', () => {
     expect(bodies[1]).toMatchObject({ body: 'guarded R' })
     expect(bodies[2]).toMatchObject({ name: 'guarded N', body: 'guarded Notes' })
     expect(bodies[3]).toMatchObject({ title: 'guarded I', body: 'guarded Why' })
+  })
+
+  it("never lets the guard's words make a blocked post look like an outage or a provider refusal", async () => {
+    // A reason and a policy name holding what the factory reads as the environment or the sandbox provider.
+    const words =
+      'upstream ECONNRESET, socket 503 429, Status code 402, team is blocked: credit_exhausted'
+    for (const answer of [
+      { code: 'POLICY_BLOCKED', policy: 'content_rule', reason: words },
+      { code: 'POLICY_BLOCKED', policy: words, reason: '' },
+      { code: 'POLICY_BLOCKED', policy: 'socket_rule', reason: '' },
+    ]) {
+      handler = (_req, _body, res) => json(res, 422, answer)
+      const error = await guard()('hello there').catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(GuardBlocked)
+      const message = (error as Error).message
+      // What the run records as its error, as `run-task.ts` records it.
+      const detail = { error: message, ...blockDetail(error) }
+      expect(retryableFailure(detail)).toBeNull()
+      // Even where only the message is read, as the coordinator and the provider pause read it.
+      expect(retryableFailure({ error: message })).toBeNull()
+      expect(retryableFailure({ error: `opening a pull request: ${message}` })).toBeNull()
+      expect(pauseAfter(message, new Date(), null)).toBeNull()
+    }
+    // A policy name outside the plain words a policy is named with is not kept as it came.
+    expect(
+      records
+        .filter((r) => r.outcome === 'blocked')
+        .map((r) => r.outcome === 'blocked' && r.policy),
+    ).toEqual(['content_rule', 'unnamed', 'socket_rule'])
   })
 
   it('blocks a credential the way the evidence shows', async () => {

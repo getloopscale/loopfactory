@@ -126,3 +126,28 @@ describe('every published text passes the trust guard (#1956)', () => {
     expect(written).toEqual([])
   })
 })
+
+describe('the files of the guard hold no credential (#1956)', () => {
+  /** A GitHub token, a fine-grained one, or a console key, as a literal: a scanner reads it as a leaked secret. */
+  const CREDENTIAL =
+    /\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bloopscale_live_[A-Za-z0-9]{8,}/
+
+  /** The guard's modules and every test that feeds it a credential-shaped text. */
+  const FILES = [
+    'trust/guard.ts',
+    'trust/guard-store.ts',
+    'trust/guard.test.ts',
+    'trust/guard-coverage.test.ts',
+    'coordinator/apply.test.ts',
+    'factory/run-questions.test.ts',
+    'factory/doctor.test.ts',
+    '../shared/panel.test.ts',
+  ]
+
+  it('builds every fake token at run time instead of writing it out', () => {
+    const holding = FILES.filter((file) =>
+      CREDENTIAL.test(readFileSync(join(SERVER, file), 'utf8')),
+    )
+    expect(holding).toEqual([])
+  })
+})

@@ -134,6 +134,13 @@ const JOB_LEASE_EXPIRED = /\bjob lease expired before the run finished\b/i
  */
 const TRUST_GUARD_UNREACHED = /\bthe trust layer's guard was not reached\b/i
 
+/**
+ * A post the trust layer's guard blocked under a policy (`GuardBlocked` in `trust/guard.ts`, #1956). Waiting does not
+ * change the policy, so it goes to the owner: read before the environment's patterns, so no word of a policy or of
+ * the step around it makes it look like an outage.
+ */
+const TRUST_GUARD_BLOCKED = /\bthe trust layer blocked this post under the policy\b/i
+
 const ENVIRONMENT = {
   test: (error: string) =>
     ENVIRONMENT_PATTERN.test(error) ||
@@ -168,6 +175,8 @@ export const WORKER_STOPPED = 'the worker that ran this job stopped'
 /** From the detail the factory recorded when a task failed. */
 export function retryableFailure(detail: Record<string, unknown> | null | undefined): Retryable {
   if (!detail) return null
+  if (detail.policyBlocked) return null
+  if (typeof detail.error === 'string' && TRUST_GUARD_BLOCKED.test(detail.error)) return null
   if (detail.quota === true) return 'quota'
   if (Array.isArray(detail.blockedBy) && detail.blockedBy.length > 0) return 'blocked'
   if (failsOnBase(detail.baseRed)) return 'base'
