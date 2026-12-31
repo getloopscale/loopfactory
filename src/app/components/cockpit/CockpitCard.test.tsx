@@ -81,6 +81,22 @@ describe('waitLine', () => {
     expect(waitLine(task, en)).toBe('')
   })
 
+  it('says when the evaluation of its held configuration started', () => {
+    const started = new Date(Date.now() - 67 * 60_000).toISOString()
+    const task = card({ stage: 'pr', evaluation: { state: 'running', since: started } })
+
+    expect(waitLine(task, en)).toBe('Evaluating its held configuration, started 1h ago')
+    expect(waitLine(task, ptBR)).toBe('Avaliando a configuração retida, iniciada há 1h')
+  })
+
+  it('says the place of an evaluation that waits behind others', () => {
+    const task = card({ stage: 'pr', evaluation: { state: 'waiting', position: 2 } })
+
+    expect(waitLine(task, en)).toBe(
+      'Waits for the evaluation of its held configuration, place 2 in line',
+    )
+  })
+
   it('says nothing for a task nothing holds', () => {
     expect(waitLine(card(), en)).toBe('')
   })

@@ -9,7 +9,7 @@ import { ingress, task, watch } from '../db/schema'
 import type { GithubApp } from '../github/app'
 import { FakeGithub, type FakeCheckRun } from '../../test/fake-github'
 
-import { pollWatches } from './watch'
+import { endRecoveredWatches, pollWatches } from './watch'
 
 beforeAll(async () => {
   getStorageManager().configure(storageFromUrl(readDatabaseUrl()))
@@ -290,5 +290,26 @@ describe('pollWatches', () => {
     const result = await poll()
     expect(result.red.sort()).toEqual([a, b].sort())
     expect(reverts()).toHaveLength(2)
+  })
+})
+
+describe('endRecoveredWatches (#1965)', () => {
+  it('ends a red watch once a later release of the same branch passed, keeping why', async () => {
+    const red = await watching(new Date('2026-11-29T10:00:00Z'))
+    const green = await watching(new Date('2026-12-31T14:20:00Z'))
+    await getDb()
+      .update(watch)
+      .set({ status: 'red', detail: 'failing: check' })
+      .where(eq(watch.id, red))
+    await getDb().update(watch).set({ status: 'green' }).where(eq(watch.id, green))
+    const now = new Date('2026-12-31T14:51:00Z')
+
+    expect(await endRecoveredWatches(getDb(), now)).toEqual([red])
+    expect(await row(red)).toMatchObject({
+      status: 'red',
+      acknowledgedAt: now,
+      detail: `failing: check; ended: v0.1.0 of the same branch passed its watch (watch ${green})`,
+    })
+    expect(await endRecoveredWatches(getDb(), now)).toEqual([])
   })
 })

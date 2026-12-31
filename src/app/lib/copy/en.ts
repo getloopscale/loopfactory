@@ -309,6 +309,7 @@ export const en = {
     },
     today: 'Today',
     queuedNoPlace: 'Waits in the queue',
+    stale: (error: string) => `The last read failed (${error}). The list shows the last one read.`,
     waitsMerge: 'Waits to integrate',
     offLine: 'Off the line',
     offLineHeading: (count: number) => `Off the line (${count})`,
@@ -318,6 +319,9 @@ export const en = {
     emptyLane: 'empty',
     more: (count: number) => `${count} more on the board`,
     place: (position: number) => `Place ${position} in the queue`,
+    evaluating: (ago: string) => `Evaluating its held configuration, started ${ago}`,
+    evaluationPlace: (position: number) =>
+      `Waits for the evaluation of its held configuration, place ${position} in line`,
     mainRed: 'default branch red',
     attempts: (count: number) => `${count} attempts`,
     waitingOnBase: (branch: string, checks: number) =>

@@ -13,15 +13,20 @@ export type TrustEnv = Record<string, string | undefined>
 
 export const TRUST_BASE_VARIABLE = 'FACTORY_TRUST_BASE_URL'
 export const TRUST_TOKEN_VARIABLE = 'FACTORY_TRUST_TOKEN'
+/**
+ * The console key that holds only `trust:delete` (#1958), as LoopTrace's delete key (#1925). The main key is never
+ * widened: every `DELETE` route goes with this one, every other route with the main one (`trustHeaders`).
+ */
+export const TRUST_DELETE_TOKEN_VARIABLE = 'FACTORY_TRUST_DELETE_TOKEN'
 
 /** The path every base ends in: the console's prefix for the trust layer. */
 export const TRUST_PREFIX = '/v1/trust'
 
 /** A scope a console key holds for the trust layer. */
-export type TrustScope = 'trust:read' | 'trust:write'
+export type TrustScope = 'trust:read' | 'trust:write' | 'trust:delete'
 
 export type TrustRoute = {
-  method: 'GET' | 'POST'
+  method: 'GET' | 'POST' | 'DELETE'
   /** Under the base, with `{name}` for a parameter. */
   path: string
   /** The scope the console key needs for this call. */
@@ -60,6 +65,27 @@ export const TRUST_ROUTES = {
     path: '/enforcement-events',
     scope: 'trust:read',
     reads: ['events'],
+  },
+  /** Runs a validator's spec on a sample before it is created (#1958). */
+  testValidator: {
+    method: 'POST',
+    path: '/validators:test',
+    scope: 'trust:write',
+    sends: ['validator', 'sample'],
+    reads: ['matched', 'matches'],
+  },
+  /** Creates one of the factory's own validators (#1958). */
+  createValidator: {
+    method: 'POST',
+    path: '/validators',
+    scope: 'trust:write',
+    sends: ['name', 'kind', 'pattern', 'action'],
+  },
+  /** Deletes a validator the factory created and no longer declares (#1958); goes with the delete key. */
+  deleteValidator: {
+    method: 'DELETE',
+    path: '/validators/{name}',
+    scope: 'trust:delete',
   },
 } as const satisfies Record<string, TrustRoute>
 
@@ -134,8 +160,49 @@ export function trustUrl(
   return `${base}${path}${search ? `?${search}` : ''}`
 }
 
-/** The console key as a bearer token: the only place the key goes. */
-export function trustHeaders(env: TrustEnv): Record<string, string> {
+/** A `DELETE` was asked for with no delete key set: it is not sent. The message names the variable to set. */
+export class TrustDeleteKeyMissing extends Error {
+  readonly variable = TRUST_DELETE_TOKEN_VARIABLE
+
+  constructor(route: Pick<TrustRoute, 'method'> & { path?: string }) {
+    super(
+      `${TRUST_DELETE_TOKEN_VARIABLE} is not set, so ${route.method}${route.path ? ` ${route.path}` : ''} was not sent: the main key holds no trust:delete`,
+    )
+    this.name = 'TrustDeleteKeyMissing'
+  }
+}
+
+/**
+ * The console key a route goes with, as a bearer token: the only place a key goes. The delete key for a `DELETE`
+ * route, the main key for any other, or no header when the main key is not set. A `DELETE` with no delete key throws
+ * `TrustDeleteKeyMissing`, so it is never sent with the main key.
+ */
+export function trustHeaders(
+  env: TrustEnv,
+  route: Pick<TrustRoute, 'method'> & { path?: string } = { method: 'GET' },
+): Record<string, string> {
+  if (route.method === 'DELETE') {
+    const token = valueOf(env, TRUST_DELETE_TOKEN_VARIABLE)
+    if (!token) throw new TrustDeleteKeyMissing(route)
+    return { authorization: `Bearer ${token}` }
+  }
   const token = valueOf(env, TRUST_TOKEN_VARIABLE)
   return token ? { authorization: `Bearer ${token}` } : {}
+}
+
+/** Whether a `DELETE` can be sent: the delete key is set. */
+export const trustCanDelete = (env: TrustEnv = process.env): boolean =>
+  valueOf(env, TRUST_DELETE_TOKEN_VARIABLE) !== undefined
+
+/**
+ * Refuses, naming the variable and never the value, a trust delete key that is not a console key. Called at startup
+ * beside `trustCheck`; an unset delete key is accepted, and the validator sync then never deletes.
+ */
+export function trustDeleteKeyCheck(env: TrustEnv = process.env): void {
+  const token = valueOf(env, TRUST_DELETE_TOKEN_VARIABLE)
+  if (token && !token.startsWith(CONSOLE_KEY_PREFIX)) {
+    throw new Error(
+      `${TRUST_DELETE_TOKEN_VARIABLE} must be a LoopScale Console key, starting with ${CONSOLE_KEY_PREFIX}`,
+    )
+  }
 }

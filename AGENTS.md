@@ -47,7 +47,7 @@ src/server/         backend — never leaves the machine
   code/             Code Mode: a session's workspace, its event log and its turns
   panel/            what the panel shows and does: queries, actions, owner session, event stream
   crons/            defineCron files (`poll-answers`, `watch-main`, `watch-promotions`, `publish-changesets`, `integrate-after-ci`, `supervise`, `measure`,
-                    `catch-up`, `retry-due`, `knowledge-sync`, `knowledge-curator`, `prune-transcripts`, `prune-ingress`, `coordinate`, `schedule`, `improve`, `release-check`, `conversation-recover`, `push-attention`, `self-improve`)
+                    `catch-up`, `retry-due`, `knowledge-sync`, `knowledge-curator`, `prune-transcripts`, `prune-ingress`, `coordinate`, `schedule`, `improve`, `release-check`, `conversation-recover`, `push-attention`, `self-improve`, `trust-validators`)
   metrics/          the factory's own indicators, their daily points and control bands (`config.ts`)
   push/             Web Push to the owner's devices: new inbox items (`notify.ts`, pure), the only network call (`send.ts`), the pass
   knowledge/        the owner's knowledge repository: mirror, sync, the slice each agent gets, notes
@@ -815,6 +815,11 @@ reads that file, not a convention.
   (`trustCheck` in `trust/contract.ts`); with neither set nothing calls it. Every call is an entry of `TRUST_ROUTES`
   and goes through `trust/client.ts`: the key only as a bearer token, no key in any error, and a 429 or a 503 with
   `Retry-After` is `TrustRateLimited`, a wait. The doctor's `trust` item names the build `GET version` answered.
+  The factory's own secret validators are declared only in `trust/validators.ts` (#1958), each pattern for RE2, and
+  the `trust-validators` cron syncs them once per process (`trust/sync.ts`): it creates the missing ones after `POST
+validators:test` matched each one's sample, and deletes the `loopfactory-` ones the file no longer declares, never
+  another. A delete goes with `FACTORY_TRUST_DELETE_TOKEN` (only `trust:delete`); without it nothing is deleted. A
+  refusal with a code (`INVALID_SPEC`) stops the sync as `TrustValidatorRefused`, naming the validator and the code.
 - **What the factory refuses or rewrites on its own is an enforcement event of the trust layer (#1960).** A tool
   `onlyTools` refuses, agent text `plain()` changes in a public question or handoff, a transcript step `redactSecrets`
   changes, and an overlay adjustment refused for loosening a gate are each one event built by `enforcementEvent`

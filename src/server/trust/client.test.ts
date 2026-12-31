@@ -6,16 +6,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   postEnforcementEvent,
   readEnforcementCounts,
+  createTrustValidator,
+  deleteTrustValidator,
   readTrustValidators,
   readTrustVersion,
   trustCall,
   TrustOff,
   TrustRateLimited,
   TrustUnreached,
+  testTrustValidator,
 } from './client'
-import { TRUST_ROUTES } from './contract'
+import { TRUST_ROUTES, TrustDeleteKeyMissing } from './contract'
 
 const TOKEN = 'loopscale_live_s3cr3tvalue0123456789'
+const DELETE_TOKEN = 'loopscale_live_d3l3t3value0123456789'
+const SPEC = { name: 'loopfactory-x', kind: 'regex', pattern: 'x_[a-z]{4}', action: 'mask' }
 
 type Handler = (req: IncomingMessage, res: ServerResponse) => void
 
@@ -188,5 +193,60 @@ describe('the trust client', () => {
       expect(seen).not.toContain(TOKEN)
     }
     expect((errors[0] as TrustUnreached).status).toBe(401)
+  })
+
+  it('tests, creates and deletes a validator, the delete with the delete key (#1958)', async () => {
+    handler = (req, res) => {
+      if (req.url === '/v1/trust/validators:test') return json(res, 200, { matches: [{ at: 0 }] })
+      if (req.method === 'DELETE') {
+        res.writeHead(204)
+        return void res.end()
+      }
+      return json(res, 201, { id: SPEC.name })
+    }
+    env.FACTORY_TRUST_DELETE_TOKEN = DELETE_TOKEN
+    expect(await testTrustValidator(SPEC, 'x_abcd', { env })).toBe(true)
+    await createTrustValidator(SPEC, { env })
+    await deleteTrustValidator(SPEC.name, { env })
+    expect(asked).toEqual([
+      { method: 'POST', url: '/v1/trust/validators:test', authorization: `Bearer ${TOKEN}` },
+      { method: 'POST', url: '/v1/trust/validators', authorization: `Bearer ${TOKEN}` },
+      {
+        method: 'DELETE',
+        url: '/v1/trust/validators/loopfactory-x',
+        authorization: `Bearer ${DELETE_TOKEN}`,
+      },
+    ])
+  })
+
+  it('reads a test that did not match', async () => {
+    handler = (_req, res) => json(res, 200, { matched: false })
+    expect(await testTrustValidator(SPEC, 'nothing', { env })).toBe(false)
+  })
+
+  it('sends no DELETE without the delete key', async () => {
+    const send = vi.fn()
+    await expect(deleteTrustValidator(SPEC.name, { env, send })).rejects.toBeInstanceOf(
+      TrustDeleteKeyMissing,
+    )
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it("reads the service's code from a refusal, and no error carries the delete key", async () => {
+    env.FACTORY_TRUST_DELETE_TOKEN = DELETE_TOKEN
+    handler = (_req, res) => json(res, 400, { error: { code: 'INVALID_SPEC', message: 'no' } })
+    const invalid = await testTrustValidator(SPEC, 'x', { env }).catch((e: unknown) => e)
+    expect(invalid).toBeInstanceOf(TrustUnreached)
+    expect(invalid).toMatchObject({ status: 400, code: 'INVALID_SPEC' })
+
+    handler = (_req, res) => json(res, 422, { code: 'INVALID_SPEC' })
+    expect(await createTrustValidator(SPEC, { env }).catch((e: unknown) => e)).toMatchObject({
+      code: 'INVALID_SPEC',
+    })
+
+    handler = (req, res) => json(res, 403, { error: `bad key ${req.headers.authorization}` })
+    const refused = await deleteTrustValidator(SPEC.name, { env }).catch((e: unknown) => e)
+    expect(refused).toMatchObject({ status: 403, code: undefined })
+    expect(String(refused)).not.toContain(DELETE_TOKEN)
   })
 })
