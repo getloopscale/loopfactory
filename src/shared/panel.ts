@@ -128,6 +128,19 @@ const HARNESS_INSTALL = /\b(claude|codex) did not install\b/i
  */
 const JOB_LEASE_EXPIRED = /\bjob lease expired before the run finished\b/i
 
+/**
+ * The trust layer's guard gave no answer the factory reads (`GuardUnreached` in `trust/guard.ts`), so a text was
+ * not posted: retried like a GitHub outage (#1956). A post it blocked under a policy is not this one.
+ */
+const TRUST_GUARD_UNREACHED = /\bthe trust layer's guard was not reached\b/i
+
+/**
+ * A post the trust layer's guard blocked under a policy (`GuardBlocked` in `trust/guard.ts`, #1956). Waiting does not
+ * change the policy, so it goes to the owner: read before the environment's patterns, so no word of a policy or of
+ * the step around it makes it look like an outage.
+ */
+const TRUST_GUARD_BLOCKED = /\bthe trust layer blocked this post under the policy\b/i
+
 const ENVIRONMENT = {
   test: (error: string) =>
     ENVIRONMENT_PATTERN.test(error) ||
@@ -138,6 +151,7 @@ const ENVIRONMENT = {
     SANDBOX_NOT_FOUND.test(error) ||
     HARNESS_INSTALL.test(error) ||
     JOB_LEASE_EXPIRED.test(error) ||
+    TRUST_GUARD_UNREACHED.test(error) ||
     SANDBOX_LIMIT.test(error),
 }
 
@@ -161,6 +175,8 @@ export const WORKER_STOPPED = 'the worker that ran this job stopped'
 /** From the detail the factory recorded when a task failed. */
 export function retryableFailure(detail: Record<string, unknown> | null | undefined): Retryable {
   if (!detail) return null
+  if (detail.policyBlocked) return null
+  if (typeof detail.error === 'string' && TRUST_GUARD_BLOCKED.test(detail.error)) return null
   if (detail.quota === true) return 'quota'
   if (Array.isArray(detail.blockedBy) && detail.blockedBy.length > 0) return 'blocked'
   if (failsOnBase(detail.baseRed)) return 'base'
@@ -1110,6 +1126,7 @@ export type DoctorItemId =
   | 'assistant_provider'
   | 'looptrace'
   | 'trust'
+  | 'trust_guard'
   | 'agent_guide'
   | 'lockfile'
   | 'test_entry'

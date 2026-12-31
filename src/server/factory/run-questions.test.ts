@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import { createGithubApi } from '../github/pulls'
+import { GuardBlocked } from '../trust/guard'
+
 import { Run } from './run'
+import { Asked } from './run-support'
+import { questionComment } from './waiting'
 
 vi.mock('./stages', async (original) => ({
   ...(await original<typeof import('./stages')>()),
@@ -75,5 +80,74 @@ describe('a question at the end of a builder summary (#871)', () => {
     )
     await expect(run.rework()).rejects.toThrow('parked')
     expect(run.asked).toEqual([['A or B?\n\nA) rename\nB) keep', 3]])
+  })
+})
+
+describe("the builder's question passes the trust guard (#1956)", () => {
+  const parked = (guard: (text: string) => Promise<string>) => {
+    const posted: { url: string; body: unknown }[] = []
+    const fetch = async (url: string, init?: RequestInit) => {
+      posted.push({ url, body: JSON.parse(String(init?.body)) })
+      return new Response(JSON.stringify({ id: 55 }), { status: 201 })
+    }
+    const deleted: string[] = []
+    const tx = {
+      insert: () => ({ values: () => ({ returning: async () => [{ id: 1 }] }) }),
+      update: () => ({ set: () => ({ where: async () => {} }) }),
+    }
+    const run = Object.create(Run.prototype) as Record<string, unknown>
+    run.c = {
+      deps: {
+        db: { transaction: (work: (t: typeof tx) => Promise<unknown>) => work(tx) },
+        sandbox: {
+          name: 'fake',
+          restore: async () => {},
+          deleteSnapshot: async (id: string) => {
+            deleted.push(id)
+          },
+        },
+      },
+      taskId: 4,
+      row: { repository: 'o/r', issueNumber: 7 },
+      api: createGithubApi(fetch, async () => {}, guard),
+      token: 'tok',
+      state: { current: 'build' },
+    }
+    run.sandbox = { snapshot: async () => 'snap-1' }
+    run.sessionId = 'sess'
+    run.builder = { name: 'claude' }
+    run.cost = 0
+    run.securitySeen = new Set()
+    const ask = () =>
+      (run as unknown as { ask: (text: string, attempt: number) => Promise<never> }).ask(
+        'A or B?',
+        1,
+      )
+    return { ask, posted, deleted }
+  }
+
+  it('posts the question comment as the guard answered it', async () => {
+    const guarded: string[] = []
+    const run = parked(async (text) => {
+      guarded.push(text)
+      return `${text}\n(guarded)`
+    })
+    await expect(run.ask()).rejects.toBeInstanceOf(Asked)
+    expect(guarded).toEqual([questionComment(4, 'A or B?')])
+    expect(run.posted).toEqual([
+      {
+        url: 'https://api.github.com/repos/o/r/issues/7/comments',
+        body: { body: `${questionComment(4, 'A or B?')}\n(guarded)` },
+      },
+    ])
+  })
+
+  it('posts nothing when the guard blocks it, and gives the snapshot back', async () => {
+    const run = parked(async () => {
+      throw new GuardBlocked('pii', 'an address')
+    })
+    await expect(run.ask()).rejects.toThrow(/policy pii/)
+    expect(run.posted).toEqual([])
+    expect(run.deleted).toEqual(['snap-1'])
   })
 })
