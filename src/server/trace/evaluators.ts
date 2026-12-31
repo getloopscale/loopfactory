@@ -360,8 +360,8 @@ export function loopTraceJudges(
         method,
         headers:
           method === 'GET'
-            ? traceHeaders(env)
-            : { 'content-type': 'application/json', ...traceHeaders(env) },
+            ? traceHeaders(env, { method })
+            : { 'content-type': 'application/json', ...traceHeaders(env, { method }) },
         ...(method === 'GET' ? {} : { body: JSON.stringify(body) }),
         signal: AbortSignal.timeout(timeoutMs),
       })

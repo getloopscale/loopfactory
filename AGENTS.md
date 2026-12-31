@@ -814,6 +814,10 @@ reads that file, not a convention.
   in `/v1/lens`, refused at startup otherwise, a console key as a bearer token, and every call is an entry of
   `TRACE_ROUTES`, which `looptrace-openapi.test.ts` checks against a recorded copy of LoopTrace's `openapi.json`
   (`src/test/recorded/`). A new call is a new entry there, and a newer LoopTrace is a newly recorded document.
+  The key is chosen by the route, only in `traceHeaders(env, route)` (#1925): a `DELETE` goes with
+  `FACTORY_TRACE_DELETE_TOKEN`, a console key that holds only `observability:delete`, and every other call with
+  `FACTORY_TRACE_TOKEN` (read and write). With no delete key a `DELETE` is not sent: `TraceDeleteKeyMissing` names
+  the variable, and a delete key outside the console prefix stops the factory at startup.
   Looptrace never replaces a span it has seen, so a task's outcome reaches it as one new span per pass on the pass's
   trace (`trace/outcome.ts`, `eval.outcome.label/score/explanation`): the `self-improve` cron reads the outcomes
   that settled (`settleOutcomes` in `trace/outcome-store.ts`) and claims each pass and outcome in `trace_outcome`,

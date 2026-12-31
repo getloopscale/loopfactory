@@ -79,9 +79,13 @@ async function taskWith(
   return t.id
 }
 
-/** The factory's own integration of a change to the builder's prompt, with or without a handoff before it. */
+/**
+ * The factory's own integration of a change to the builder's prompt, with or without a handoff before it. With
+ * `evaluated`, the handoff is the draft an evaluation held, and the merge after it is the one a passed evaluation
+ * entered by itself (#1482).
+ */
 async function integration(
-  options: { handoff?: boolean; paths?: string[]; repository?: string } = {},
+  options: { handoff?: boolean; evaluated?: boolean; paths?: string[]; repository?: string } = {},
 ) {
   const at = INTEGRATED
   const repository = options.repository ?? FACTORY
@@ -98,6 +102,13 @@ async function integration(
     ['intake', {}, minutes(at, -60)],
     ...(options.handoff
       ? ([['handoff', { cause: 'agent_configuration' }, minutes(at, -10)]] as [
+          string,
+          Record<string, unknown>,
+          Date,
+        ][])
+      : []),
+    ...(options.evaluated
+      ? ([['merge', { sha: 'head1', evaluation: { commit: 'head1' } }, minutes(at, -5)]] as [
           string,
           Record<string, unknown>,
           Date,
@@ -189,6 +200,14 @@ describe('startConfigurationWatches', () => {
       status: 'watching',
     })
     expect(w.integratedAt.toISOString()).toBe(INTEGRATED.toISOString())
+  })
+
+  it('watches a held change that a passed evaluation integrated by itself after its draft', async () => {
+    const evaluated = await integration({ handoff: true, evaluated: true })
+
+    expect(await startConfigurationWatches(getDb(), AFTER)).toHaveLength(1)
+    const [w] = await watches()
+    expect(w).toMatchObject({ taskId: evaluated, sha: MERGE, status: 'watching' })
   })
 })
 

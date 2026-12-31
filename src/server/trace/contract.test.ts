@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest'
 import {
   privateHost,
   traceBase,
+  traceDeleteKeyCheck,
+  TraceDeleteKeyMissing,
   traceDestination,
   traceHeaders,
   traceUrl,
@@ -114,11 +116,58 @@ describe('traceUrl', () => {
 })
 
 describe('traceHeaders', () => {
-  it('sends the key as a bearer token, and nothing without one', () => {
-    expect(traceHeaders({ FACTORY_TRACE_TOKEN: ' loopscale_live_x ' })).toEqual({
+  const keys = {
+    FACTORY_TRACE_TOKEN: ' loopscale_live_x ',
+    FACTORY_TRACE_DELETE_TOKEN: ' loopscale_live_d ',
+  }
+
+  it('sends the main key as a bearer token, and nothing without one', () => {
+    expect(traceHeaders({ FACTORY_TRACE_TOKEN: ' loopscale_live_x ' }, TRACE_ROUTES.list)).toEqual({
       authorization: 'Bearer loopscale_live_x',
     })
-    expect(traceHeaders({})).toEqual({})
+    expect(traceHeaders({}, TRACE_ROUTES.list)).toEqual({})
+  })
+
+  it('sends every DELETE route with the delete key and every other route with the main key (#1925)', () => {
+    const routes = Object.values(TRACE_ROUTES)
+    expect(routes.some((route) => route.method === 'DELETE')).toBe(true)
+    for (const route of routes) {
+      expect(traceHeaders(keys, route)).toEqual({
+        authorization:
+          route.method === 'DELETE' ? 'Bearer loopscale_live_d' : 'Bearer loopscale_live_x',
+      })
+    }
+  })
+
+  it('refuses a DELETE with no delete key, naming the variable, and never falls back to the main key', () => {
+    for (const env of [
+      { FACTORY_TRACE_TOKEN: 'loopscale_live_x' },
+      { ...keys, FACTORY_TRACE_DELETE_TOKEN: '  ' },
+    ]) {
+      const attempt = () => traceHeaders(env, TRACE_ROUTES.datasetItemDelete)
+      expect(attempt).toThrow(TraceDeleteKeyMissing)
+      expect(attempt).toThrow('FACTORY_TRACE_DELETE_TOKEN')
+    }
+    expect(traceHeaders({ FACTORY_TRACE_TOKEN: 'loopscale_live_x' }, TRACE_ROUTES.detail)).toEqual({
+      authorization: 'Bearer loopscale_live_x',
+    })
+  })
+})
+
+describe('traceDeleteKeyCheck', () => {
+  it('accepts no delete key, or a console key', () => {
+    expect(() => traceDeleteKeyCheck({})).not.toThrow()
+    expect(() => traceDeleteKeyCheck({ FACTORY_TRACE_DELETE_TOKEN: ' ' })).not.toThrow()
+    expect(() =>
+      traceDeleteKeyCheck({ FACTORY_TRACE_DELETE_TOKEN: 'loopscale_live_d' }),
+    ).not.toThrow()
+  })
+
+  it('refuses a delete key outside the console prefix, naming the variable and not the value', () => {
+    const attempt = () => traceDeleteKeyCheck({ FACTORY_TRACE_DELETE_TOKEN: 'sk-secret-value' })
+    expect(attempt).toThrow('FACTORY_TRACE_DELETE_TOKEN')
+    expect(attempt).toThrow('loopscale_live_')
+    expect(attempt).not.toThrow('sk-secret-value')
   })
 })
 

@@ -16,6 +16,14 @@ export const BASE_VARIABLE = 'FACTORY_TRACE_BASE_URL'
 /** The ingest URL the factory was configured with before the base (`<base>/traces`). Read only here. */
 const INGEST_VARIABLE = 'FACTORY_TRACE_ENDPOINT'
 const TOKEN_VARIABLE = 'FACTORY_TRACE_TOKEN'
+/**
+ * The console key that holds only `observability:delete` (#1925). The main key holds read and write and is never
+ * widened; every `DELETE` route goes with this one, every other route with the main one (`traceHeaders`).
+ */
+export const DELETE_TOKEN_VARIABLE = 'FACTORY_TRACE_DELETE_TOKEN'
+
+/** The prefix of a key the LoopScale Console issues. */
+export const CONSOLE_KEY_PREFIX = 'loopscale_live_'
 
 /** The path every base ends in: the console's prefix for LoopTrace. */
 export const CONSOLE_PREFIX = '/v1/lens'
@@ -107,7 +115,7 @@ export const TRACE_ROUTES = {
     path: '/datasets/{datasetId}/items',
     reads: { component: 'DatasetDetail', at: ['items'], fields: ['traceId', 'split', 'metadata'] },
   },
-  /** Deletes the item of a case the suite no longer has (#1896); needs `observability:delete` on the key. */
+  /** Deletes the item of a case the suite no longer has (#1896); goes with the delete key (`FACTORY_TRACE_DELETE_TOKEN`). */
   datasetItemDelete: {
     method: 'DELETE',
     path: '/datasets/{datasetId}/items/{traceId}',
@@ -280,7 +288,7 @@ export const TRACE_ROUTES = {
    */
   annotate: { method: 'POST', path: '/traces/{traceId}/annotations' },
   /**
-   * Takes a person's annotation off again when the label is removed; needs `observability:delete` on the key. The
+   * Takes a person's annotation off again when the label is removed; goes with the delete key. The
    * route reads the annotation's key from the query (`name`, `spanId`, `annotatorKind`), never from a body.
    */
   annotationDelete: { method: 'DELETE', path: '/traces/{traceId}/annotations' },
@@ -464,8 +472,45 @@ export function traceUrl(
   return `${base}${path}`
 }
 
-/** The console key as a bearer token, or no header without one. */
-export function traceHeaders(env: TraceEnv = process.env): Record<string, string> {
+/** A `DELETE` was asked for with no delete key set: it is not sent. The message names the variable to set. */
+export class TraceDeleteKeyMissing extends Error {
+  readonly variable = DELETE_TOKEN_VARIABLE
+
+  constructor(route: Pick<TraceRoute, 'method'> & { path?: string }) {
+    super(
+      `${DELETE_TOKEN_VARIABLE} is not set, so ${route.method}${route.path ? ` ${route.path}` : ''} was not sent: the main key holds no observability:delete`,
+    )
+    this.name = 'TraceDeleteKeyMissing'
+  }
+}
+
+/**
+ * The console key a route goes with, as a bearer token: the delete key for a `DELETE` route, the main key for any
+ * other, or no header when the main key is not set. A `DELETE` with no delete key throws `TraceDeleteKeyMissing`, so
+ * it is never sent with the main key, which LoopTrace would refuse.
+ */
+export function traceHeaders(
+  env: TraceEnv,
+  route: Pick<TraceRoute, 'method'> & { path?: string },
+): Record<string, string> {
+  if (route.method === 'DELETE') {
+    const token = env[DELETE_TOKEN_VARIABLE]?.trim()
+    if (!token) throw new TraceDeleteKeyMissing(route)
+    return { authorization: `Bearer ${token}` }
+  }
   const token = env[TOKEN_VARIABLE]?.trim()
   return token ? { authorization: `Bearer ${token}` } : {}
+}
+
+/**
+ * Refuses, naming the variable and never the value, a delete key that is not a console key. Called at startup
+ * beside `traceBase`; an unset delete key is accepted, and only a `DELETE` then fails.
+ */
+export function traceDeleteKeyCheck(env: TraceEnv = process.env): void {
+  const token = env[DELETE_TOKEN_VARIABLE]?.trim()
+  if (token && !token.startsWith(CONSOLE_KEY_PREFIX)) {
+    throw new Error(
+      `${DELETE_TOKEN_VARIABLE} must be a LoopScale Console key, starting with ${CONSOLE_KEY_PREFIX}`,
+    )
+  }
 }
