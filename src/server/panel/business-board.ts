@@ -351,15 +351,18 @@ export async function businessBoard(
     const shipment = shipmentOf(card.stage === 'released' ? lastReleased?.detail : null)
     const q = asked.get(card.id)
     const answered = q?.answer != null
+    // Only a request made on the board, or a step of a plan made there, has someone to accept it (#1980).
+    const requested = byIssue.has(keyOf(card.repository, card.issueNumber))
     const column = businessColumn(card, {
       shipped: shipment.shipped,
       answered,
+      requested,
       review: reviews.get(card.id)?.kind,
     })
     const delivered = column === 'to_accept' || column === 'accepted'
     // When it shipped: the release that shipped it.
     const shippedAt = delivered && lastReleased ? Date.parse(lastReleased.at) : null
-    return { card, list, shipment, q, answered, column, delivered, shippedAt }
+    return { card, list, shipment, q, answered, column, delivered, shippedAt, requested }
   })
   // Accepted is about what moves: what shipped in the last two weeks, newest first, the rest only when asked for.
   // Nothing waiting for its acceptance is folded.
@@ -388,7 +391,7 @@ export async function businessBoard(
   )
 
   const individual: BusinessCard[] = shaped.map(
-    ({ card, list, shipment, q, answered, column, delivered, shippedAt }) => {
+    ({ card, list, shipment, q, answered, column, delivered, shippedAt, requested }) => {
       const request = byIssue.get(keyOf(card.repository, card.issueNumber))
       const review = reviews.get(card.id)
       // An accepted request is in its column since its acceptance.
@@ -444,6 +447,7 @@ export async function businessBoard(
         unpostedAnswer:
           unpostedQuestion === undefined ? null : { taskId: card.id, questionId: unpostedQuestion },
         versions,
+        ...(column === 'accepted' && !requested && !review ? { unrequested: true as const } : {}),
         inProduction: delivered && isFactoryRepository(card.repository),
         releaseCheck: round ?? null,
         mayTakeMoreRounds: mayTakeMoreRounds(labels),

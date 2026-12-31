@@ -18,6 +18,7 @@ import {
 import { settingStore } from '../factory/assist-provider'
 import { jobBackend } from '../factory/job-backend'
 
+import { requestItems } from './business'
 import { pushConfig } from './config'
 import { baselineSubscription, pushPass, sendTest } from './pass'
 import { PushAction, pushAction } from './subscription'
@@ -276,6 +277,24 @@ describe('board delivery', () => {
       }
     },
   )
+
+  it('holds no item for a released task with no request, and one once its issue has a request (#1980)', async () => {
+    const db = getDb()
+    const id = await waitingTask(5)
+    await db.update(task).set({ stage: 'released' }).where(eq(task.id, id))
+    await db.insert(stageEvent).values({ taskId: id, stage: 'released', detail: { tag: 'v1.0.0' } })
+    expect(await requestItems(db)).toEqual([])
+    await db.insert(businessRequest).values({
+      submissionId: '5',
+      repository: 'Paulo/app',
+      issueNumber: 5,
+      personId: 1,
+      kind: 'feature',
+      title: 'request',
+      digest: 'd',
+    })
+    expect(await requestItems(db)).toMatchObject([{ taskId: id, versions: ['v1.0.0'] }])
+  })
 
   it('keeps an early display acknowledgement when the provider response arrives late', async () => {
     const db = getDb()

@@ -30,11 +30,12 @@ function everyCard() {
         for (const integrated of [false, true])
           for (const shipped of [false, true])
             for (const answered of [false, true])
-              for (const review of [undefined, 'accepted', 'changes'] as const)
-                cards.push({
-                  card: { stage, column: columnOf(stage, retryable, { resolved, integrated }) },
-                  facts: { shipped, answered, review },
-                })
+              for (const requested of [false, true])
+                for (const review of [undefined, 'accepted', 'changes'] as const)
+                  cards.push({
+                    card: { stage, column: columnOf(stage, retryable, { resolved, integrated }) },
+                    facts: { shipped, answered, requested, review },
+                  })
   return cards
 }
 
@@ -71,7 +72,7 @@ describe('the business column of a task', () => {
   })
 
   it('names the columns the issue asks for', () => {
-    const facts = { shipped: true, answered: false }
+    const facts = { shipped: true, answered: false, requested: true }
     const at = (stage: (typeof TASK_STAGES)[number], extra = {}, f = facts) =>
       businessColumn({ stage, column: columnOf(stage, null, extra) }, f)
     expect(at('waiting')).toBe('needs_answer')
@@ -99,7 +100,7 @@ describe('a delivered request (#1858)', () => {
   const shipped = (review?: 'accepted' | 'changes') =>
     businessColumn(
       { stage: 'released', column: columnOf('released') },
-      { shipped: true, answered: false, review },
+      { shipped: true, answered: false, requested: true, review },
     )
   const card = (over: Partial<BusinessCard>): BusinessCard => ({
     taskId: 1,
@@ -151,6 +152,23 @@ describe('a delivered request (#1858)', () => {
     })
   })
 
+  it('is accepted when it ships with no request behind it, and a request waits in to accept until a review accepts it (#1980)', () => {
+    const released = (requested: boolean, review?: 'accepted' | 'changes', shipped = true) =>
+      businessColumn(
+        { stage: 'released', column: columnOf('released') },
+        { shipped, answered: false, requested, review },
+      )
+    expect(released(false)).toBe('accepted')
+    expect(released(false, undefined, false)).toBe('ready')
+    expect(released(true)).toBe('to_accept')
+    expect(released(true, 'changes')).toBe('to_accept')
+    expect(released(true, 'accepted')).toBe('accepted')
+    // Nothing accepts a request by itself, however long it waits: only its column decides `notReviewedDays`.
+    expect(notReviewedDays(released(true), '2026-01-01T00:00:00Z', Date.parse('2026-12-31'))).toBe(
+      364,
+    )
+  })
+
   it('keeps a request sent back for changes in place when its follow-up is not on the board', () => {
     const original = card({
       column: 'to_accept',
@@ -170,7 +188,7 @@ describe('a delivered request (#1858)', () => {
 })
 
 const at2 = (stage: 'released' | 'waiting', facts: { shipped: boolean; answered: boolean }) =>
-  businessColumn({ stage, column: columnOf(stage) }, facts)
+  businessColumn({ stage, column: columnOf(stage) }, { ...facts, requested: true })
 
 describe('what a release shipped', () => {
   it('is shipped only without an error, an unpublished mark or a publication still on its way', () => {
@@ -200,6 +218,7 @@ describe('what a release shipped', () => {
         {
           shipped: shipmentOf({ resolvedSha: 'abc' }).shipped,
           answered: false,
+          requested: true,
         },
       ),
     ).toBe('ready')

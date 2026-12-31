@@ -401,6 +401,7 @@ export const ptBR: Copy = {
     mayTakeMoreRounds: 'Esse tipo de pedido costuma precisar de mais de uma rodada.',
     acceptLive: 'Aceitar',
     acceptedLive: (actor: string, when: string) => `Aceito por ${actor} em ${when}`,
+    shippedUnrequested: 'Entregue sem pedido para aceitar: ninguém pediu isso neste quadro.',
     askChanges: 'Pedir alterações',
     changeNote: 'O que falta?',
     submitChanges: 'Enviar pedido',

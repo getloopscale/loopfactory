@@ -1122,6 +1122,27 @@ describe('the active question on one plan card', () => {
 describe('delivered requests (#1858)', () => {
   const DAY = 24 * HOUR
 
+  it('says a card that shipped with no request has none to accept, and offers no Accept (#1980)', async () => {
+    const shipped = card({
+      column: 'accepted',
+      versions: ['v1.2.0'],
+      unrequested: true,
+      canAskForChanges: false,
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({ role: 'owner', repositories: [], olderLive: 0, cards: [shipped] }),
+      ),
+    )
+    render(<Page />)
+    const accepted = await screen.findByRole('region', { name: en.requests.columns.accepted })
+    await within(accepted).findByText(shipped.title)
+    expect(within(accepted).getByText(en.requests.shippedUnrequested)).toBeDefined()
+    expect(screen.queryByRole('button', { name: en.requests.acceptLive })).toBeNull()
+    expect(screen.queryByRole('button', { name: en.requests.askChanges })).toBeNull()
+  })
+
   it('moves an accepted card from to accept to accepted, with who and when and no Accept left', async () => {
     const shipped = card({ column: 'to_accept', versions: ['v1.2.0'], canAskForChanges: true })
     const at = new Date(Date.now() - HOUR).toISOString()
