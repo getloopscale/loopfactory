@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { startLoopTrace, type RealLoopTrace } from '../../test/real-looptrace'
+import { DELETE_SCOPES, startLoopTrace, type RealLoopTrace } from '../../test/real-looptrace'
 import type { Baseline, CaseResult } from './compare'
 import {
   heldOutChoice,
@@ -53,7 +53,12 @@ let env: Record<string, string>
 
 beforeAll(async () => {
   looptrace = await startLoopTrace({ allowedHosts: ['127.0.0.1'] })
-  env = { FACTORY_TRACE_BASE_URL: looptrace.base, FACTORY_TRACE_TOKEN: await looptrace.mintKey(WORKSPACE) }
+  // Two keys, as the Console issues them (#1925): read and write, and one that only deletes.
+  env = {
+    FACTORY_TRACE_BASE_URL: looptrace.base,
+    FACTORY_TRACE_TOKEN: await looptrace.mintKey(WORKSPACE),
+    FACTORY_TRACE_DELETE_TOKEN: await looptrace.mintKey(WORKSPACE, DELETE_SCOPES),
+  }
 }, 300_000)
 
 afterAll(async () => {

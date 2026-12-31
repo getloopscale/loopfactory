@@ -5,7 +5,7 @@ import { getDb } from '../db'
 import { releaseCheckPass, type CleanupDeps } from '../release-check/apply'
 import { stagingFromEnv } from '../release-check/deps'
 import type { ReleaseSource } from '../release-check/facts'
-import { FACTORY_REPOSITORY } from '../evals/cases'
+import { ownRepository } from '../evals/cases'
 import { jobBackend } from '../factory/job-backend'
 import { effectiveEnv } from '../factory/settings'
 import { mainProcessOnly } from '../factory/worker-only'
@@ -56,7 +56,7 @@ export default defineCron('release-check', {
         }
         // Without the token nothing could sign in, so the round would only wait for its limit.
         const staging = stagingFromEnv(await effectiveEnv(getDb()))
-        const result = await releaseCheckPass(getDb(), source, FACTORY_REPOSITORY, {
+        const result = await releaseCheckPass(getDb(), source, ownRepository(), {
           mode,
           stagingUrl: staging?.url,
           cleanup: staging && { ...cleanup, repositories: staging.repositories },

@@ -444,9 +444,12 @@ reads that file, not a convention.
   `sampled` picks it at `FACTORY_SCORER_SAMPLE` percent (10 by default, by a hash of the pass and the scorer), once it
   is `SETTLE_MS` old and inside `JUDGE_WINDOW_MS`, at most `PER_PASS` verdicts a pass. The judge reads the
   numbers of the pass and its stored steps (`evidence.ts`, the start and the end of a long one), and the issue only for
-  a scorer with `needsIssue`. A judge on a text model is a one-round assistant with no tools and no knowledge
+  a scorer with `needsIssue`. A `task_compliance` judge also reads `<task-so-far>` (`taskSoFarOf`, #1946): which
+  builder pass of the task it is, the passes before it and what sent it back, so it judges what that one pass owed,
+  not the whole issue. A judge on a text model is a one-round assistant with no tools and no knowledge
   (`SCORER_SPECS` in `scoring/judge.ts`, on `FACTORY_SCORER_MODEL` or the coordinator's model), and `parseVerdict`
-  reads `{"label","reason","cause"}` with a label of the scorer's own; anything else is an `error` verdict. A judge
+  reads `{"label","reason","cause"}` with a label of the scorer's own; anything else, a failing label with no cause
+  included, is an `error` verdict. A judge
   on `openai/gpt-6-luna` (`DECISIONS_JUDGE_MODEL`, the default for `efficiency` and `task_compliance`, over
   `FACTORY_SCORER_MODEL`; `defaultJudgeModel` in `judge-model.ts`) is OpenAI's Decisions API (`scoring/decisions.ts`,
   #1706) with `OPENAI_DECISIONS_API_KEY`: one `choice` question built from `scorerInstructions` (its label list turned
@@ -819,6 +822,10 @@ reads that file, not a convention.
   in `/v1/lens`, refused at startup otherwise, a console key as a bearer token, and every call is an entry of
   `TRACE_ROUTES`, which `looptrace-openapi.test.ts` checks against a recorded copy of LoopTrace's `openapi.json`
   (`src/test/recorded/`). A new call is a new entry there, and a newer LoopTrace is a newly recorded document.
+  The key is chosen by the route, only in `traceHeaders(env, route)` (#1925): a `DELETE` goes with
+  `FACTORY_TRACE_DELETE_TOKEN`, a console key that holds only `observability:delete`, and every other call with
+  `FACTORY_TRACE_TOKEN` (read and write). With no delete key a `DELETE` is not sent: `TraceDeleteKeyMissing` names
+  the variable, and a delete key outside the console prefix stops the factory at startup.
   Looptrace never replaces a span it has seen, so a task's outcome reaches it as one new span per pass on the pass's
   trace (`trace/outcome.ts`, `eval.outcome.label/score/explanation`): the `self-improve` cron reads the outcomes
   that settled (`settleOutcomes` in `trace/outcome-store.ts`) and claims each pass and outcome in `trace_outcome`,

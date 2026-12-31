@@ -85,6 +85,14 @@ export function tokenCounts(tokensIn: unknown, tokensOut: unknown): Partial<Harn
   }
 }
 
+/** The cache fields of a result, only for the counts the agent gave (#1897). */
+export function cacheCounts(read: unknown, creation: unknown): Partial<HarnessResult> {
+  return {
+    ...(count(read) ? { cacheReadTokens: read } : {}),
+    ...(count(creation) ? { cacheCreationTokens: creation } : {}),
+  }
+}
+
 /** The agent stopped because its account's quota ran out: a wait, not a flaw in the work. */
 export type QuotaStop = { message: string; resetsAt?: string }
 
@@ -103,6 +111,12 @@ export type HarnessResult = {
   /** Tokens the agent says it read and wrote, when it says. */
   tokensIn?: number
   tokensOut?: number
+  /**
+   * The part of `tokensIn` read from the prompt cache and written to it, when the agent says (#1897). `tokensIn`
+   * still counts everything read; the uncached input is what is left of it.
+   */
+  cacheReadTokens?: number
+  cacheCreationTokens?: number
   /** What `resume` needs to continue this conversation. */
   sessionId?: string
   quota?: QuotaStop
@@ -473,7 +487,7 @@ ${input.body || '(the issue has no description)'}
 ${clarificationsOf(input.clarifications)}
 Rules:
 - Read AGENTS.md first and follow it.
-- Add or update tests for the behavior you change, and run the project's tests until they pass.
+- Add or update tests for the behavior you change, and run the tests that cover it until they pass.
 - Keep the change small and limited to what the issue asks.
 - Do not run git commit, git push or any other git command that writes. The factory commits and pushes.
 ${forbiddenPathsRule()}

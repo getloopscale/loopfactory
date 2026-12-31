@@ -145,8 +145,9 @@ export function loopcodeEvents(line: string): AgentEvent[] {
 }
 
 // The token formats a run can meet: GitHub (installation, personal, fine-grained), Anthropic, OpenAI
-// (projects, service accounts, classic), OpenRouter, Vercel, E2B, Linear, npm, AWS access key ids and the panel's
-// own machine keys (`lfk_`, #1756). Each needs a body long enough that a word like `ghs_short` is left alone.
+// (projects, service accounts, classic), OpenRouter, Vercel, E2B, Linear, npm, AWS access key ids, the panel's
+// own machine keys (`lfk_`, #1756) and the LoopScale Console's keys (`loopscale_live_`: the LoopTrace main and
+// delete keys, #1925). Each needs a body long enough that a word like `ghs_short` is left alone.
 // Then the shapes of no one vendor: a JWT, a PEM private key (to the end of the text when its end line is
 // missing) and the password of a URL.
 const SECRET = new RegExp(
@@ -160,6 +161,7 @@ const SECRET = new RegExp(
     '\\blin_api_[A-Za-z0-9]{20,}',
     '\\bnpm_[A-Za-z0-9]{20,}',
     '\\blfk_[A-Za-z0-9_-]{20,}',
+    '\\bloopscale_live_[A-Za-z0-9_-]{16,}',
     '\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b',
     'eyJ[A-Za-z0-9_-]{8,}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}',
     '-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----|[\\s\\S]*$)',

@@ -32,6 +32,7 @@ import {
   pinnedCli,
   PROMPT_FILE,
   answerFields,
+  cacheCounts,
   sum,
   tokenCounts,
   type CodingHarness,
@@ -499,6 +500,8 @@ type CodexStream = {
 type PassUsage = {
   tokensIn?: number
   tokensOut?: number
+  /** The part of `tokensIn` read from the cache: Codex counts it inside its input (#1897). */
+  cacheReadTokens?: number
   costUsd?: number
   incomplete?: boolean
   model?: string | null
@@ -507,6 +510,7 @@ type PassUsage = {
 function usageFields(usage: PassUsage): Partial<HarnessResult> {
   return {
     ...tokenCounts(usage.tokensIn, usage.tokensOut),
+    ...cacheCounts(usage.cacheReadTokens, undefined),
     ...(usage.model !== undefined ? { model: usage.model } : {}),
     ...(!usage.incomplete && usage.costUsd !== undefined
       ? { costUsd: usage.costUsd, costEstimated: true }
@@ -537,6 +541,7 @@ function foldCodexEvent(seen: CodexStream, event: CodexEvent, usage: PassUsage):
     // A thread has several turns; what it used is what each one reports, added up.
     usage.tokensIn = sum(usage.tokensIn, event.usage?.input_tokens)
     usage.tokensOut = sum(usage.tokensOut, event.usage?.output_tokens)
+    usage.cacheReadTokens = sum(usage.cacheReadTokens, event.usage?.cached_input_tokens)
   }
   if (event.type === 'turn.failed') {
     seen.turnModel = undefined

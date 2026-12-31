@@ -125,6 +125,28 @@ describe('the scorers', () => {
     expect(scorerInstructions(scorerOf('task_compliance')!)).not.toContain('band')
   })
 
+  it('judge a task-compliance pass on what that pass owed (#1946)', () => {
+    const system = scorerInstructions(scorerOf('task_compliance')!)
+    expect(system).toContain('<task-so-far>')
+    expect(system).toContain('A first pass owes what the issue asks.')
+    expect(system).toContain('every finding of that review round')
+    expect(system).toContain('what an earlier pass already delivered is not owed again')
+    expect(system).toContain(
+      'a pass that did all it owed is compliant even when the task needs more passes',
+    )
+    expect(system).toContain(
+      '- "partial": the pass left undone something it owed (a requested behaviour or a finding it was sent back with)',
+    )
+    expect(system).not.toContain('everything the issue asks was done')
+  })
+
+  it('require a cause with every failing label of a judged scorer (#1946)', () => {
+    // `rework` has no judge since #1947: it is computed from history.
+    for (const scorer of MODEL_SCORERS) {
+      expect(scorerInstructions(scorer)).toContain('A failing label always has a cause')
+    }
+  })
+
   it('describe each label of a scorer in its instructions, and no label of another', () => {
     for (const scorer of MODEL_SCORERS) {
       const system = scorerInstructions(scorer)

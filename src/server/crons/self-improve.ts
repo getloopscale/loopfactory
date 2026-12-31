@@ -1,7 +1,7 @@
 import { defineCron } from 'loopzero/server/cron'
 
 import { getPool } from '../db'
-import { FACTORY_REPOSITORY } from '../evals/cases'
+import { ownRepository } from '../evals/cases'
 import { mainProcessOnly } from '../factory/worker-only'
 import { githubPass } from '../github/budget-pass'
 import { fetchIssue } from '../github/issues'
@@ -70,7 +70,7 @@ export default defineCron('self-improve', {
           falsePassMax: settings.falsePassMax,
           // Each verdict goes to LoopTrace, and each judge is calibrated there against the outcome (#1670).
           looptrace: loopTraceJudges(),
-          repository: FACTORY_REPOSITORY,
+          repository: ownRepository(),
           readIssue: async (repository, number) =>
             fetchIssue(repository, number, await token(repository)),
           issueState: async (repository, number) => {

@@ -38,6 +38,7 @@ import {
 } from './calibration'
 import { SETTLE_MS } from './decide'
 import { judgeMessage } from './evidence'
+import { taskHistory } from './facts'
 import { passBandOf } from './outcome-store'
 import {
   MODEL_SCORERS,
@@ -554,7 +555,8 @@ export async function queueStale(db: Database, current: CurrentJudge, now: Date)
 
 /**
  * What a scorer's judge reads of a pass, for a person to read before labelling it: the facts and the steps, as the
- * judge gets them. The issue a task-compliance judge also reads is linked from the panel, not read here.
+ * judge gets them, the task so far a task-compliance judge reads included (#1946). The issue it also reads is linked
+ * from the panel, not read here.
  */
 export async function evidenceOf(
   db: Database,
@@ -566,5 +568,6 @@ export async function evidenceOf(
   const pass = await loadPass(db, runId)
   if (!pass) return undefined
   const band = scorer.key === 'efficiency' ? await passBandOf(db, runId, new Date()) : undefined
-  return judgeMessage({ scorer, ...pass, band })
+  const history = scorer.key === 'task_compliance' ? await taskHistory(db, pass.task.id) : undefined
+  return judgeMessage({ scorer, ...pass, band, history })
 }

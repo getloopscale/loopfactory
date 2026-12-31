@@ -841,7 +841,9 @@ describe('scorePasses, a judge calibrated on outcome labels (#1659)', () => {
       fake.asked.push({ scorer, message })
       const fails = !passesAll && message.includes(MISSED)
       return {
-        response: fails ? '{"label":"non_compliant","reason":"missed it"}' : COMPLIANT,
+        response: fails
+          ? '{"label":"non_compliant","reason":"missed it","cause":"No check of the acceptance."}'
+          : COMPLIANT,
         cost: 0.01,
       }
     },

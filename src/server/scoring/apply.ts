@@ -193,7 +193,12 @@ async function askJudge(
     scorer.key === 'efficiency'
       ? await passBandOf(deps.db, runId, deps.now?.() ?? new Date())
       : undefined
-  const reply = await deps.judge(scorer.key)(judgeMessage({ scorer, ...pass, issue, band }))
+  // A task-compliance judge is shown what the pass owed: the passes before it and what sent it back (#1946).
+  const history =
+    scorer.key === 'task_compliance' ? await taskHistory(deps.db, pass.task.id) : undefined
+  const reply = await deps.judge(scorer.key)(
+    judgeMessage({ scorer, ...pass, issue, band, history }),
+  )
   return { taskId: pass.task.id, ...decidedOf(scorer, reply), cost: reply.cost }
 }
 
