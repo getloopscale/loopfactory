@@ -520,6 +520,12 @@ export type PullRequestCi = {
   checks: { name: string; state: CiState; url: string | null }[]
 }
 
+/**
+ * What the Cockpit reads (`GET /api/panel/tasks?delivered=N`): every task still on the line, the latest N
+ * delivered ones, and how many tasks were delivered in all (#1967).
+ */
+export type CockpitTasks = { tasks: TaskCard[]; deliveredTotal: number }
+
 export type TaskCard = {
   id: number
   repository: string
