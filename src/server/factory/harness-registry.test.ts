@@ -14,7 +14,10 @@ import {
   plannerIsDefault,
   quotaSkip,
   reviewerFor,
+  type HarnessRegistry,
 } from './harness-registry'
+import { optionsFor, type HarnessOptions } from './engine-models'
+import type { CodingHarness } from './harness'
 
 const env = { ANTHROPIC_API_KEY: 'k', OPENAI_API_KEY: 'o' }
 
@@ -171,6 +174,60 @@ describe('plannerFor', () => {
         engine === 'codex' ? { model: 'gpt-6.1-terra', effort: 'high' } : undefined,
     })
     expect(planner).toMatchObject({ name: 'codex', model: 'gpt-6.1-terra', effort: 'high' })
+  })
+
+  describe("on the builder's engine (#1964)", () => {
+    const built: { name: string; options?: HarnessOptions }[] = []
+    const agent =
+      (name: string) =>
+      (options?: HarnessOptions): CodingHarness => {
+        built.push({ name, options })
+        return { name } as CodingHarness
+      }
+    const spy: HarnessRegistry = { 'claude-code': agent('claude-code'), codex: agent('codex') }
+    const env = {
+      FACTORY_MODEL_BUILDER: 'claude-code:opus',
+      FACTORY_MODEL_PLANNER: 'claude-code:sonnet',
+    }
+    const plannerOptions = (engine: string) => optionsFor(env, 'planner', engine)
+
+    it("starts the plan step's agent with the planner's model, not the builder's", () => {
+      built.length = 0
+      const planner = plannerFor(spy, {
+        configured: 'claude-code',
+        builder: 'claude-code',
+        labels: [],
+        ready,
+        optionsFor: plannerOptions,
+      })
+      expect(planner?.name).toBe('claude-code')
+      expect(built).toEqual([{ name: 'claude-code', options: { model: 'sonnet' } }])
+    })
+
+    it('does the same for a planner:<name> label that names the builder', () => {
+      built.length = 0
+      plannerFor(spy, {
+        builder: 'claude-code',
+        labels: ['planner:claude-code'],
+        ready,
+        optionsFor: plannerOptions,
+      })
+      expect(built).toEqual([{ name: 'claude-code', options: { model: 'sonnet' } }])
+    })
+
+    it('is nothing when the planner has no model or effort, so the builder plans as before', () => {
+      built.length = 0
+      expect(
+        plannerFor(spy, {
+          configured: 'claude-code',
+          builder: 'claude-code',
+          labels: [],
+          ready,
+          optionsFor: (engine) => optionsFor({}, 'planner', engine),
+        }),
+      ).toBeUndefined()
+      expect(built).toEqual([])
+    })
   })
 })
 

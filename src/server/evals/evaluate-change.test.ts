@@ -5,7 +5,13 @@ import type { EvalCase } from './cases'
 import type { TrialReceipt } from './check-receipt'
 import type { Baseline, Comparison } from './compare'
 import * as identity from '../factory/build-identity'
-import { evaluationPassed, judgeTrial, trustedInputs, unavailableCause } from './evaluate-change'
+import {
+  apartRefusal,
+  evaluationPassed,
+  judgeTrial,
+  trustedInputs,
+  unavailableCause,
+} from './evaluate-change'
 import type { Judgement } from './judge-case'
 
 const c: EvalCase = JSON.parse(readFileSync('evals/cases.json', 'utf8'))[0]
@@ -28,6 +34,8 @@ const baseline: Baseline = {
 const signal = new AbortController().signal
 const access = { sandbox: new FakeSandbox(), login: 'login', github: 'read' }
 const delivery = { sha: 'b'.repeat(40), bundle: Buffer.from('bundle') }
+/** A change to agent configuration that holds no instruction or skill of the reviewer, security, merger or lens roles. */
+const elsewhere = ['src/server/agents/prompts/scope.ts', 'src/server/agents/guide-board.ts']
 
 it('judges the delivery despite a forged result, receipt and approving reviewer', async () => {
   const run = async () => ({
@@ -74,6 +82,123 @@ it('keeps unavailable and unverified deliveries out of the pass count', async ()
     ok: false,
     unmeasured: [c.id, other.id],
     now: { passed: 0 },
+  })
+})
+
+it('counts a case with no reference merge apart without running it (#1949)', async () => {
+  const planted = { ...c, id: 'planted', original: { ...c.original, mergedSha: '0'.repeat(40) } }
+  const run = vi.fn(async () => ({ delivery, transcript: Buffer.alloc(0) }))
+  const judge = vi.fn(async (): Promise<Judgement> => ({ status: 'passed', reason: 'every test passed' }))
+  const withPlanted = {
+    ...baseline,
+    results: [...baseline.results, { ...baseline.results[0], id: planted.id }],
+  }
+  const judged = await judgeTrial('o/r', 'sha', [c, planted], withPlanted, access, signal, run, judge)
+  expect(run).toHaveBeenCalledOnce()
+  expect(judge).toHaveBeenCalledOnce()
+  expect(judged.apart).toEqual([{ id: 'planted', reason: 'No reference merge for this case' }])
+  expect(judged.results.map((r) => r.id)).toEqual([c.id])
+  expect(judged.comparison).toMatchObject({ ok: true, unmeasured: [], now: { cases: 1, passed: 1 } })
+  // The judged cases alone decide, under every condition of evaluationPassed.
+  const receipt = { mode: 'trial', fingerprint: 'f', commit: 'sha', completedAt: 'now', baselineCommit: 'old', ...judged } as const
+  expect(evaluationPassed(receipt, elsewhere)).toBe(true)
+})
+
+it('judges a case whose reference merge is malformed, never counting it apart (#1949)', async () => {
+  const odd = { ...c, id: 'odd', original: { ...c.original, mergedSha: 'not-a-commit' } }
+  const run = vi.fn(async () => ({ delivery, transcript: Buffer.alloc(0) }))
+  const judge = vi.fn(async (): Promise<Judgement> => ({ status: 'unmeasured', reason: 'no reference' }))
+  const judged = await judgeTrial('o/r', 'sha', [odd], baseline, access, signal, run, judge)
+  expect(judged.apart).toBeUndefined()
+  expect(judged.results).toEqual([{ id: 'odd', verdict: { status: 'unmeasured', reason: 'no reference' } }])
+})
+
+describe('evaluationPassed with cases counted apart (#1949)', () => {
+  const receipt: TrialReceipt = {
+    mode: 'trial',
+    fingerprint: 'f',
+    commit: 'sha',
+    completedAt: 'now',
+    baselineCommit: 'old',
+    results: [{ id: 'c', verdict: { status: 'passed', reason: 'every test passed' } }],
+    comparison: {
+      ok: true,
+      reasons: [],
+      regressions: [],
+      unmeasured: [],
+      costNotes: [],
+      now: { cases: 1, passed: 1 },
+      before: { cases: 1, passed: 1 },
+    } as unknown as Comparison,
+    apart: [{ id: 'playground#9001', reason: 'No reference merge for this case' }],
+  }
+
+  it('passes on the judged cases alone for a change elsewhere', () => {
+    // Which files the change touches decides: an unknown change is refused, a change elsewhere passes.
+    expect(evaluationPassed(receipt)).toBe(false)
+    expect(evaluationPassed(receipt, elsewhere)).toBe(true)
+    expect(apartRefusal(receipt, elsewhere)).toBeUndefined()
+  })
+
+  it.each([
+    'src/server/factory/review.ts',
+    'src/server/factory/security-review.ts',
+    'src/server/agents/prompts/merger.ts',
+    'src/server/factory/lens-review.ts',
+    'src/shared/personas.ts',
+    // What the review roles run with, are shown or are given, besides their prompts.
+    'src/server/factory/models.ts',
+    'src/server/factory/engine-models.ts',
+    'src/server/factory/harness.ts',
+    'src/server/factory/harness-claude.ts',
+    'src/server/factory/guards.ts',
+    'src/server/factory/evidence.ts',
+    'src/server/factory/agent-plugin.ts',
+    'src/server/knowledge/prompt.ts',
+    '.claude/skills/review/SKILL.md',
+  ])('refuses a change to %s, naming why', (file) => {
+    expect(evaluationPassed(receipt, [...elsewhere, file])).toBe(false)
+    expect(apartRefusal(receipt, [...elsewhere, file])).toBe(
+      `the change touches the instructions or skills of the reviewer, security, merger or lens roles (${file}), and playground#9001 counted apart could not show that they still catch a planted defect`,
+    )
+  })
+
+  it.each([
+    ['not a list', 'src/server/agents/prompts/scope.ts'],
+    ['a list with a value that is not a path', ['src/server/agents/prompts/scope.ts', 7]],
+    ['null', null],
+  ])('refuses a draft whose configuration is %s, as a change not known', (_, configuration) => {
+    expect(evaluationPassed(receipt, configuration)).toBe(false)
+    expect(apartRefusal(receipt, configuration)).toMatch(/agent configuration is not known/)
+  })
+
+  it('passes a change to the reviewer instructions when no case is counted apart', () => {
+    const judged = { ...receipt, apart: undefined }
+    expect(evaluationPassed(judged, ['src/server/factory/review.ts'])).toBe(true)
+  })
+
+  it.each([
+    ['a refusing comparison', { comparison: { ...receipt.comparison, ok: false, reasons: ['x'] } }],
+    ['an unmeasured case', { comparison: { ...receipt.comparison, unmeasured: ['c'] } }],
+    ['no judged case', { results: [], comparison: { ...receipt.comparison, now: { cases: 0, passed: 0 } } }],
+    ['a result not passed', { results: [{ id: 'c', verdict: { status: 'unverified' as const, reason: 'x' } }] }],
+    ['an error', { error: 'boom' }],
+  ])('still refuses %s', (_, change) => {
+    expect(evaluationPassed({ ...receipt, ...change } as TrialReceipt, elsewhere)).toBe(false)
+  })
+})
+
+it.each([
+  ['obtain', () => Promise.reject(new Error('Evaluation command failed: fetching the candidate and the case exited with 128')), async () => ({ status: 'passed' as const, reason: '' })],
+  ['judge', async () => ({ delivery, transcript: Buffer.alloc(0) }), () => Promise.reject(new Error('sandbox quota exceeded'))],
+])('names the error of a delivery it could not %s (#1949)', async (step, run, judge) => {
+  const judged = await judgeTrial('o/r', 'sha', [c], baseline, access, signal, run, judge)
+  expect(judged.results[0].verdict).toEqual({
+    status: 'unmeasured',
+    reason:
+      step === 'obtain'
+        ? 'Could not obtain the delivery: Evaluation command failed: fetching the candidate and the case exited with 128'
+        : 'Could not judge the delivery: sandbox quota exceeded',
   })
 })
 
