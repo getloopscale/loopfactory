@@ -93,6 +93,7 @@ export const DOCTOR_ITEMS = [
   'security_model',
   'assistant_provider',
   'looptrace',
+  'trust',
   'agent_guide',
   'lockfile',
   'test_entry',
@@ -108,6 +109,9 @@ export type LoopTraceFacts = {
   ready: boolean
   recorded: { version: string; gitSha: string }
 }
+
+/** Which build of the LoopScale trust layer answered behind the Console (#1955). */
+export type TrustFacts = { name: string; build: string; gitSha: string }
 
 /** Whether the App reaches the repository, what its installation was granted and what the factory asks for. */
 export type AccessFacts = {
@@ -228,6 +232,8 @@ export type DoctorFacts = {
   securityPass: Read<{ model: string | null } | undefined>
   /** LoopTrace behind the Console, beside the version its recorded OpenAPI copy came from; undefined when tracing is off. */
   loopTrace: Read<LoopTraceFacts | undefined>
+  /** The trust layer behind the Console; undefined when it is off. */
+  trust: Read<TrustFacts | undefined>
   /** Whether `AGENTS.md` or `CLAUDE.md` is at the root of the integration branch. */
   guide: Read<string | undefined>
   /** The root package.json of the integration branch, undefined when there is none. */
@@ -1015,6 +1021,14 @@ export function loopTraceItem(facts: DoctorFacts['loopTrace']): DoctorItem {
   return fine(id, 'ok_looptrace', values)
 }
 
+/** Which build of the trust layer answered `GET version` behind the Console (#1955), or `unknown` with what was tried. */
+export function trustItem(facts: DoctorFacts['trust']): DoctorItem {
+  const id = 'trust'
+  if (!facts.read) return unknownItem(id, facts)
+  if (!facts.value) return fine(id, 'ok_trust_off')
+  return fine(id, 'ok_trust', { build: facts.value.build })
+}
+
 /** The report: one item for each diagnosis, in the order of `DOCTOR_ITEMS`. */
 export function diagnose(facts: DoctorFacts): DoctorItem[] {
   const { repo, integration, required, settings } = facts
@@ -1035,6 +1049,7 @@ export function diagnose(facts: DoctorFacts): DoctorItem[] {
     securityModelItem(facts.securityPass),
     assistantProviderItem(facts.openRouter),
     loopTraceItem(facts.loopTrace),
+    trustItem(facts.trust),
     agentGuideItem(facts),
     lockfileItem(facts),
     testEntryItem(facts),
@@ -1061,6 +1076,8 @@ const NOT_ITS_TO_REPAIR: Record<Exclude<DoctorItemId, Repairable>, string> = {
   assistant_provider: 'the owner manages OpenRouter credit and assistant models',
   looptrace:
     'LoopTrace is deployed behind the Console, and its recorded OpenAPI copy changes by a commit',
+  trust:
+    'the trust layer is deployed behind the Console, and its key is set where the factory is deployed',
   security_model: 'the owner chooses the security model on the Agents page',
   provider_checks:
     "which provider a recipe runs on is the owner's choice, and a proof is asked for in the panel",
