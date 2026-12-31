@@ -23,7 +23,7 @@ import { ASSISTANT_KNOWLEDGE_NOTE } from '../knowledge/prompt'
 
 import { assistantTools, type AssistantSpec } from './assistant'
 import { CHAT_SPEC } from './chat-agent'
-import { buildPrompt } from './harness'
+import { buildPrompt } from './builder-prompt'
 import { guideCodexModel, guideModel, guideSpec } from './guides'
 import { assistModel, chatCodexModel, chatModel } from './models'
 import { planPrompt } from './plan'
@@ -112,6 +112,7 @@ function factoryAgents(env: NodeJS.ProcessEnv): AgentEntry[] {
       tools: [SANDBOX_TOOL, KNOWLEDGE_TOOL],
       shared: [],
       source: [
+        'src/server/factory/builder-prompt.ts',
         'src/server/factory/harness.ts',
         'src/server/factory/review.ts',
         'src/server/factory/waiting.ts',

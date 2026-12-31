@@ -33,7 +33,7 @@ type Draft = {
   cause: 'agent_configuration'
   /** What the work enters `merge` with when its evaluation passes in `auto` (#1482); absent in `trial`. */
   merge?: MergeDetail
-  /** The agent configuration the held change touches (#1949); absent, it is taken to touch a reviewing role. */
+  /** The agent configuration the held change touches (#1949); absent or empty, it is taken to touch a reviewing role. */
   configuration?: string[]
 } & Record<string, unknown>
 
@@ -120,7 +120,7 @@ export async function judgeTrial(
   for (const c of cases) {
     // The trusted judge holds a delivery against the tests of the case's reference merge. A case without one (a
     // planted case of the quick set) cannot be judged: it is counted apart, never run, never compared (#1949).
-    if (!REFERENCE_MERGE.test(c.original.mergedSha)) {
+    if (c.original.mergedSha === NO_REFERENCE_MERGE) {
       apart.push({ id: c.id, reason: 'No reference merge for this case' })
       continue
     }
@@ -169,8 +169,8 @@ export async function judgeTrial(
   }
 }
 
-/** A recorded reference merge: a full commit, never the zero id a planted case carries. */
-const REFERENCE_MERGE = /^(?!0{40}$)[0-9a-f]{40}$/
+/** The id a planted case carries for its reference merge. Any other id is judged, a malformed one included. */
+const NO_REFERENCE_MERGE = '0'.repeat(40)
 
 type Github = {
   api: HoldApi & Pick<GithubApi, 'branchHead' | 'readFile' | 'contains' | 'defaultBranch'>
@@ -538,17 +538,18 @@ async function integrateOrRequeue(
 
 /**
  * Why cases counted apart refuse a pass, or nothing (#1949). The planted cases of the quick set prove the security
- * review still blocks a dangerous change, so a change to the instructions or skills of a reviewing role, or one whose
- * configuration is not known, never passes without them. Any other change may leave them apart; the receipt names them.
+ * review still blocks a dangerous change, so a change to anything a reviewing role may read (all configuration but
+ * `LEAVES_REVIEWERS_ALONE` in `cases.ts`), or one whose configuration is not recorded, never passes without them. Only
+ * a change known to leave the reviewers alone may leave them apart; the receipt names them.
  */
 export function apartRefusal(evaluation: TrialReceipt, configuration: string[] | undefined) {
   if (!evaluation.apart?.length) return undefined
   const ids = evaluation.apart.map((c) => c.id).join(', ')
-  if (!configuration)
+  if (!configuration?.length)
     return `Handed to a person: ${ids} were counted apart, and the configuration this change touches is not recorded, so it may turn off a review.`
   const reviewing = reviewConfigurationChanged(configuration)
   if (!reviewing.length) return undefined
-  return `Handed to a person: ${ids} were counted apart, and this change touches the instructions or skills of a reviewing role (${reviewing.join(', ')}), which only those cases prove still block a dangerous change.`
+  return `Handed to a person: ${ids} were counted apart, and this change touches configuration a reviewing role may read (${reviewing.join(', ')}), which only those cases prove does not turn off a review.`
 }
 
 const NOT_A_PASS = new Set<Judgement['status']>(['failed', 'unverified', 'unmeasured'])

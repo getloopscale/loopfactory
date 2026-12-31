@@ -230,6 +230,12 @@ describe('the change the factory holds for an evaluation', () => {
     ).toEqual(['src/server/factory/change-plan.ts', 'src/server/factory/plan.ts'])
   })
 
+  it("holds the builder's prompt, which every build is told (#1949)", () => {
+    expect(heldForEvaluation(FACTORY_REPOSITORY, ['src/server/factory/builder-prompt.ts'])).toEqual([
+      'src/server/factory/builder-prompt.ts',
+    ])
+  })
+
   it("holds the repository overlay, whose instructions and skills every run of a repository is given", () => {
     expect(
       heldForEvaluation(FACTORY_REPOSITORY, ['src/server/factory/overlay.ts', 'src/shared/overlay.ts']),

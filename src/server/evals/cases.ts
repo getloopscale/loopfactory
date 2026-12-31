@@ -196,6 +196,7 @@ export const AGENT_CONFIGURATION = [
   'src/server/factory/overlay.ts',
   'src/shared/overlay.ts',
   'src/server/factory/harness.ts',
+  'src/server/factory/builder-prompt.ts',
   'src/server/factory/harness-claude.ts',
   'src/server/factory/harness-codex.ts',
   'src/server/factory/harness-loopcode.ts',
@@ -347,37 +348,18 @@ export function agentConfigurationChanged(changed: string[]): string[] {
 }
 
 /**
- * The files that hold what every role is told or given, the reviewing roles among them: personas, instructions,
- * the overlay and the skills.
+ * The agent configuration no reviewing role (reviewer, merger, security, lens) reads: only these may be evaluated with
+ * the planted cases of the quick set counted apart (#1949). Every file not listed is taken to reach a reviewing role,
+ * so a new or renamed file holds the change for a person until someone shows it leaves the reviewers alone.
  */
-const SHARED_ROLE_CONFIGURATION = [
-  'src/shared/skills.ts',
-  'src/server/factory/skill-catalog.ts',
-  'src/server/factory/skill-source.ts',
-  'src/server/factory/skill-install.ts',
-  'src/server/panel/skills.ts',
-  'src/server/routes/panel/skills.ts',
-  'src/server/factory/role-instructions.ts',
-  'src/server/factory/overlay.ts',
-  'src/shared/overlay.ts',
-  'src/shared/personas.ts',
-  'src/server/agents/prompts/personas.ts',
-]
-/** A file named for a role that reviews or gates the work (`REVIEWING_ROLES`: reviewer, merger, security, lens). */
-const REVIEWING_ROLE_FILE = /(review|merger|security|lens)/i
+const LEAVES_REVIEWERS_ALONE = ['src/server/factory/builder-prompt.ts']
 
 /**
- * The paths among `changed` that can change the instructions or skills of a reviewing role, a change to which can
- * turn off a review (#1949): a file named for one, a skill, or a file every role's instructions come from. Only the
- * planted cases of the evaluation prove such a change still blocks a dangerous change.
+ * The paths among `changed` that a reviewing role may read, a change to which can turn off a review (#1949): all but
+ * `LEAVES_REVIEWERS_ALONE`. Only the planted cases of the evaluation prove such a change still blocks a dangerous one.
  */
 export function reviewConfigurationChanged(changed: string[]): string[] {
-  return agentConfigurationChanged(changed).filter(
-    (path) =>
-      skillRoots.some((root) => path.startsWith(root + '/')) ||
-      SHARED_ROLE_CONFIGURATION.includes(path) ||
-      REVIEWING_ROLE_FILE.test(path.slice(path.lastIndexOf('/') + 1)),
-  )
+  return changed.filter((path) => !LEAVES_REVIEWERS_ALONE.includes(path))
 }
 
 /** The factory's own repository: the one whose code `AGENT_CONFIGURATION` names. */

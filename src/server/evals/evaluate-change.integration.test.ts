@@ -600,7 +600,7 @@ describe('in auto (#1482)', () => {
   })
 
   it('integrates a change to the builder prompt with planted cases counted apart, naming them (#1949)', async () => {
-    const configuration = ['src/server/factory/harness.ts']
+    const configuration = ['src/server/factory/builder-prompt.ts']
     const input = await queue(1, { ...draft, merge, configuration } as typeof draft)
     const receipt = {
       ...comparisonReceipt('pass'),

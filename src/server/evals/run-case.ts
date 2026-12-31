@@ -64,12 +64,12 @@ import {
 import type { CheckRun, RequiredByCheck } from '../factory/required-files'
 import {
   answerOf,
-  buildPrompt,
   type CodingHarness,
   type HarnessInput,
   type HarnessResult,
   providerRefusal,
 } from '../factory/harness'
+import { buildPrompt } from '../factory/builder-prompt'
 import {
   blockingCount,
   OUTSIDE_THE_PLAN,

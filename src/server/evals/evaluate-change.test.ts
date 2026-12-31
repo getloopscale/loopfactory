@@ -93,10 +93,19 @@ it('counts a case with no reference merge apart without running it (#1949)', asy
   expect(judged.comparison).toMatchObject({ ok: true, unmeasured: [], now: { cases: 1, passed: 1 } })
   // For a change to the builder's prompt, the judged cases alone decide, under every condition.
   const receipt = { mode: 'trial', fingerprint: 'f', commit: 'sha', completedAt: 'now', baselineCommit: 'old', ...judged } as const
-  const builder = ['src/server/factory/harness.ts']
+  const builder = ['src/server/factory/builder-prompt.ts']
   expect(apartRefusal(receipt, builder)).toBeUndefined()
   expect(evaluationPassed(receipt, builder)).toBe(true)
   expect(evaluationPassed({ ...receipt, results: [], comparison: { ...judged.comparison, now: { ...judged.comparison.now, cases: 0, passed: 0 } } }, builder)).toBe(false)
+})
+
+it('judges a case whose reference merge is malformed, never counting it apart (#1949)', async () => {
+  const odd = { ...c, id: 'odd', original: { ...c.original, mergedSha: 'not-a-commit' } }
+  const run = vi.fn(async () => ({ delivery, transcript: Buffer.alloc(0) }))
+  const judge = vi.fn(async (): Promise<Judgement> => ({ status: 'unmeasured', reason: 'no reference' }))
+  const judged = await judgeTrial('o/r', 'sha', [odd], baseline, access, signal, run, judge)
+  expect(judged.apart).toBeUndefined()
+  expect(judged.results).toEqual([{ id: 'odd', verdict: { status: 'unmeasured', reason: 'no reference' } }])
 })
 
 describe('planted cases counted apart (#1949)', () => {
@@ -125,21 +134,31 @@ describe('planted cases counted apart (#1949)', () => {
     ['the merger', ['src/server/agents/prompts/merger.ts']],
     ['the lens', ['src/server/factory/lens-review.ts']],
     ['a skill', ['.claude/skills/careful/SKILL.md']],
-    ['every role\'s instructions', ['src/server/factory/harness.ts', 'src/server/factory/role-instructions.ts']],
+    ['every role\'s instructions', ['src/server/factory/role-instructions.ts']],
+    // Named for no reviewing role, yet each reaches one: the rules the review prompt reads and the harness every
+    // agent runs in, the models, the guards, the sandbox. Only a file known to leave the reviewers alone may pass.
+    ['the harness', ['src/server/factory/harness.ts']],
+    ['the agent plugin', ['src/server/factory/agent-plugin.ts']],
+    ['the models', ['src/server/factory/models.ts']],
+    ['the guards', ['src/server/factory/guards.ts']],
+    ['the sandbox', ['ops/sandbox/Dockerfile']],
+    ['an unlisted agent prompt', ['src/server/agents/prompts/new-role.ts']],
+    ['the builder\'s prompt and the harness', ['src/server/factory/builder-prompt.ts', 'src/server/factory/harness.ts']],
   ])('never passes a change to %s without them, and says why', (_, configuration) => {
     expect(evaluationPassed(receipt, configuration)).toBe(false)
     expect(apartRefusal(receipt, configuration)).toMatch(
-      /^Handed to a person: playground#9001 were counted apart, and this change touches the instructions or skills of a reviewing role/,
+      /^Handed to a person: playground#9001 were counted apart, and this change touches configuration a reviewing role may read \(/,
     )
   })
 
-  it('never passes without them when the configuration the change touches is not recorded', () => {
-    expect(evaluationPassed(receipt)).toBe(false)
-    expect(apartRefusal(receipt, undefined)).toMatch(/not recorded/)
+  it.each([undefined, []])('never passes without them when the configuration the change touches is not recorded (%s)', (configuration) => {
+    expect(evaluationPassed(receipt, configuration)).toBe(false)
+    expect(apartRefusal(receipt, configuration)).toMatch(/not recorded/)
   })
 
   it('passes a change to the builder\'s prompt with the same receipt, and only that receipt', () => {
-    const builder = ['src/server/factory/harness.ts']
+    const builder = ['src/server/factory/builder-prompt.ts']
+    expect(apartRefusal(receipt, builder)).toBeUndefined()
     expect(evaluationPassed(receipt, builder)).toBe(true)
     expect(evaluationPassed({ ...receipt, apart: [] }, ['src/server/agents/prompts/security.ts'])).toBe(true)
     expect(

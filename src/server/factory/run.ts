@@ -139,13 +139,13 @@ import { restoreSession, saveSession, SESSION_ROLES, type SessionRole } from './
 import type { ScriptChange } from './guards'
 import {
   answerOf,
-  buildPrompt,
   OWNER_CHANGE_RULE,
   type Clarification,
   type CodingHarness,
   type HarnessResult,
   providerRefusal,
 } from './harness'
+import { buildPrompt } from './builder-prompt'
 import {
   blockingCount,
   notResolvedPrompt,

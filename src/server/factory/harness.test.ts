@@ -7,14 +7,8 @@ import { dirname, join } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import {
-  answerOf,
-  executeAgent,
-  buildPrompt,
-  installFailureRule,
-  providerRefusal,
-  SUMMARY_MAX,
-} from './harness'
+import { answerOf, executeAgent, installFailureRule, providerRefusal, SUMMARY_MAX } from './harness'
+import { buildPrompt } from './builder-prompt'
 import {
   anthropicEgress,
   CLAUDE_CODE_VERSION,

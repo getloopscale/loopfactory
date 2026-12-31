@@ -1,4 +1,4 @@
-import { buildPrompt } from './harness'
+import { buildPrompt } from './builder-prompt'
 import { jsonObjects } from './review'
 
 /**

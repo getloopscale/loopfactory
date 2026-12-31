@@ -6,7 +6,7 @@ import { assistantSystem, assistantTools, oneShotAssistant } from '../factory/as
 import { CHAT_SPEC } from '../factory/chat-agent'
 import { guideSpec } from '../factory/guides'
 import { HISTORY_TOOLS } from '../agents/tools/history'
-import { buildPrompt } from '../factory/harness'
+import { buildPrompt } from '../factory/builder-prompt'
 import { improverPrompt } from '../agents/prompts/improver'
 import { planPrompt } from '../factory/plan'
 import { reviewPrompt } from '../factory/review'
