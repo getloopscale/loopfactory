@@ -47,7 +47,7 @@ src/server/         backend — never leaves the machine
   code/             Code Mode: a session's workspace, its event log and its turns
   panel/            what the panel shows and does: queries, actions, owner session, event stream
   crons/            defineCron files (`poll-answers`, `watch-main`, `watch-promotions`, `publish-changesets`, `integrate-after-ci`, `supervise`, `measure`,
-                    `catch-up`, `retry-due`, `knowledge-sync`, `knowledge-curator`, `prune-transcripts`, `prune-ingress`, `coordinate`, `schedule`, `improve`, `release-check`, `conversation-recover`, `push-attention`, `self-improve`, `trust-validators`)
+                    `catch-up`, `retry-due`, `knowledge-sync`, `knowledge-curator`, `prune-transcripts`, `prune-ingress`, `coordinate`, `schedule`, `improve`, `release-check`, `conversation-recover`, `push-attention`, `self-improve`, `trust-validators`, `trust-conversations`)
   metrics/          the factory's own indicators, their daily points and control bands (`config.ts`)
   push/             Web Push to the owner's devices: new inbox items (`notify.ts`, pure), the only network call (`send.ts`), the pass
   knowledge/        the owner's knowledge repository: mirror, sync, the slice each agent gets, notes
@@ -64,7 +64,8 @@ src/server/         backend — never leaves the machine
                     `merge-task` opens and integrates the pull request of approved work, `conversation` delivers the
                     owner's messages to a stopped task's agent, `plan-run` splits a goal into issues,
                     `review-pull-request` reviews a pull request the factory did not open, `prove-checks` proves
-                    proposed checks, `evaluate-change` judges held configuration, `release-check-round` runs a release check round on staging
+                    proposed checks, `evaluate-change` judges held configuration, `release-check-round` runs a release check round on staging,
+                    `send-conversation` sends one finished conversation to the trust layer
   line/             a stopped line: the decision over a red promotion and the `line_incident` reads and writes
   work-source/      what the factory asks of a tracker that is not GitHub (`contract.ts`), and which one a task uses
   trust/            the LoopScale trust layer as a console customer: `TRUST_ROUTES` (`contract.ts`) and its one client,
@@ -836,6 +837,15 @@ validators:test` matched each one's sample, and deletes the `loopfactory-` ones 
   (`trust/enforcement.ts`): its kind, its policy, the task or session, and never the text. It is queued as a
   `report-enforcement` job under the event's key, only when the trust layer is on, and the key goes in the body too.
   The doctor's `trust_events` item counts `GET enforcement-events` of the last day per policy.
+- **The factory's conversations go to the trust layer's observation plane (#1959)**: the owner's chats with the
+  assistant (one left alone for 30 minutes is taken as ended), each answered message to a stopped task's agent and
+  each recorded pass. The `trust-conversations` cron (`trust/conversations.ts`) queues one `send-conversation` job
+  for each, never the run, and records it in `trace_sent` under `trustDestination`, the console's host and a
+  fingerprint of the key, so a second sweep queues nothing and another tenant gets the last 30 days again. Every text is
+  redacted before it leaves; a wait or an outage gives the record back for the next sweep. The panel's Trust page
+  (`panel/trust-board.ts`) reads `policy-violations`, `themes` and `trends`, links a violation to its task by the
+  conversation id it names (`loopfactory:<source>:<id>`) and says `unknown` with why when the layer does not answer.
+  No route needs `trust:content`: the factory never reads conversation text back.
 - **A finished agent pass is exported to Looptrace by the `export-trace` job, never by the run.** `recordPass`
   (`trace/record.ts`) stores the `agent_run` row and, only when `FACTORY_TRACE_BASE_URL` is set, queues the job under
   `trace-<run id>`; `trace/spans.ts` turns the stored, redacted steps into OTLP JSON with ids derived from the run and

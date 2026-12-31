@@ -20,7 +20,7 @@ import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { getDb } from '../db'
-import { startCheckDatabase } from './check-database'
+import { checkSetupTimeoutMs, startCheckDatabase } from './check-database'
 import { integrationBranch } from '../factory/branches'
 import { factoryDeps, githubAppFromEnv } from '../factory/deps'
 import { optionsFor } from '../factory/engine-models'
@@ -82,10 +82,12 @@ const git = (...args: string[]) => execFileSync('git', args, { encoding: 'utf8' 
 const readJson = <T>(path: string): T => JSON.parse(readFileSync(path, 'utf8')) as T
 
 let database: ReturnType<typeof startCheckDatabase> | undefined
+// The copy's transfers grow with the source, so the hook around them does too (#2000).
+const setupMs = await checkSetupTimeoutMs(env)
 beforeAll(async () => {
   database = startCheckDatabase(env)
   getStorageManager().configure((await database.ready).storage)
-}, 15 * 60_000)
+}, setupMs)
 afterAll(async () => {
   try {
     await getStorageManager().dispose()
@@ -286,19 +288,26 @@ function chosenCases(): EvalCase[] {
 /** The longest run a delivered task may have taken to become a case. */
 const MAX_CASE_DURATION_MS = 35 * 60_000
 
-/** A delivered task as a case: its issue, the commit it started on and its repository's configuration. */
+/**
+ * A delivered task as a case: its issue, the integration branch commit its work started from (#1993) and its
+ * repository's configuration.
+ */
 async function caseOf(candidate: Candidate, app: ReturnType<typeof githubAppFromEnv>): Promise<EvalCase> {
   const { token } = await app.installationToken(candidate.repository)
+  const read = async <T,>(repo: string, path: string, what: string): Promise<T> => {
+    const answer = await fetch(`https://api.github.com/repos/${repo}/${path}`, {
+      headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json' },
+    })
+    if (!answer.ok) throw new Error(`GitHub answered ${answer.status} reading ${repo}@${what}`)
+    return (await answer.json()) as T
+  }
   return toCase(candidate, {
     issue: (repo, n) => fetchIssue(repo, n, token),
-    parentOf: async (repo, sha) => {
-      const answer = await fetch(`https://api.github.com/repos/${repo}/commits/${sha}`, {
-        headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json' },
-      })
-      if (!answer.ok)
-        throw new Error(`GitHub answered ${answer.status} reading ${repo}@${sha}`)
-      return ((await answer.json()) as { parents: { sha: string }[] }).parents[0].sha
-    },
+    parentOf: async (repo, sha) =>
+      (await read<{ parents: { sha: string }[] }>(repo, `commits/${sha}`, sha)).parents[0].sha,
+    mergeBase: async (repo, a, b) =>
+      (await read<{ merge_base_commit: { sha: string } }>(repo, `compare/${a}...${b}`, `${a}...${b}`))
+        .merge_base_commit.sha,
     config: async (repo) => {
       const config = await loadRepoConfig(getDb(), repo)
       return { integrationBranch: integrationBranch(config), egress: config.egress, fixes: config.fixes, integrationChecks: config.integrationChecks, riskPatterns: config.riskPatterns }

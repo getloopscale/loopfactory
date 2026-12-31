@@ -8,8 +8,11 @@ import {
   readEnforcementCounts,
   createTrustValidator,
   deleteTrustValidator,
+  readTrustThemes,
+  readTrustTrends,
   readTrustValidators,
   readTrustVersion,
+  readTrustViolations,
   trustCall,
   TrustOff,
   TrustRateLimited,
@@ -248,5 +251,54 @@ describe('the trust client', () => {
     const refused = await deleteTrustValidator(SPEC.name, { env }).catch((e: unknown) => e)
     expect(refused).toMatchObject({ status: 403, code: undefined })
     expect(String(refused)).not.toContain(DELETE_TOKEN)
+  })
+
+  it('reads policy violations, themes and trends, bare or under their field (#1959)', async () => {
+    handler = (req, res) => {
+      if (req.url === '/v1/trust/policy-violations')
+        return json(res, 200, {
+          violations: [
+            {
+              id: 7,
+              conversation_id: 'loopfactory:pass:3',
+              validator: 'pii',
+              blocked: false,
+              createdAt: '2026-12-30T00:00:00Z',
+            },
+          ],
+        })
+      if (req.url === '/v1/trust/themes')
+        return json(res, 200, [{ label: 'billing', conversations: 4 }])
+      if (req.url === '/v1/trust/trends')
+        return json(res, 200, {
+          trends: [{ periodStart: '2026-12-30', sentiment: 0.2, intents: { ask: 3 } }],
+        })
+      return json(res, 404, {})
+    }
+    expect(await readTrustViolations({ env })).toEqual([
+      {
+        id: '7',
+        conversationId: 'loopfactory:pass:3',
+        policy: 'pii',
+        severity: null,
+        blocked: false,
+        at: '2026-12-30T00:00:00Z',
+      },
+    ])
+    expect(await readTrustThemes({ env })).toEqual([{ name: 'billing', count: 4 }])
+    expect(await readTrustTrends({ env })).toEqual([
+      {
+        period: '2026-12-30',
+        conversations: null,
+        violations: null,
+        sentiment: 0.2,
+        intents: { ask: 3 },
+      },
+    ])
+  })
+
+  it('answers TrustUnreached for a list in another shape (#1959)', async () => {
+    handler = (_req, res) => json(res, 200, { nothing: true })
+    await expect(readTrustThemes({ env })).rejects.toBeInstanceOf(TrustUnreached)
   })
 })

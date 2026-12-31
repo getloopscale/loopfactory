@@ -21,6 +21,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The factory's conversations go to the LoopScale trust layer's observation plane (#1959): the owner's chats with
+  the assistant, the messages to a stopped task's agent and each agent pass, redacted, once per tenant, from the
+  `trust-conversations` cron and the `send-conversation` job. A new Trust page lists the policy violations (each
+  linked to its task), themes and trends it found, and says `unknown` with why when it does not answer.
 - The case judge can now attest a pass, so a held change to the factory's agents whose evaluation passes in `FACTORY_EVALUATION_MODE=auto` is integrated by itself. A case is `passed` only when every withheld reference test passes in reports the delivery cannot write. A trusted reporter in Vitest's main process starts every worker in a bubblewrap jail of its own, writes the report outside anything the workers can reach, and adds a nonce the host made for that run; the main process itself runs in no jail, so no jail is nested in another, and a jail that cannot start makes the case `unverified` with bubblewrap's error in the reason. Vitest's main process runs the factory's own config, never the project's, its plugins or `globalSetup`, and the `pre` and `post` scripts of the check run in a jail of their own that cannot reach the nonce or the report. A report without the run's nonce, a delivery that adds or changes a Vitest config, setup file, reporter or `package.json` (named in the reason), an unhandled error such as an intercepted `process.exit`, or an exit code different from the reference's is never a pass. The delivery's code runs in the same worker as the tests, so the judge appends to Vitest's copy of each withheld file tests of its own, with names and values fresh for each run, that must fail, and after each test assertions that must fail; a delivery that disables Vitest's assertions on import, for every test or only during the withheld ones, or forces failing results to pass, is `unverified`. A delivery written to tell the judge's tests from the withheld ones and rewrite only theirs, through Vitest's runner state or the worker's IPC channel, is not stopped (#1755)
 - The first time the factory creates a native LoopTrace evaluator under a name, it asks LoopTrace to run it once over the passes of the calibration period that already hold a truth of its scorer, of the roles the scorer judges, so its calibration has pairs from the first hour instead of after weeks of sampled passes. The run is recorded per evaluator name in `scorer_looptrace_run` and never asked twice; a 429 waits for `Retry-After` and goes on from the last pass sent (#1754)
 - `pnpm evals:check` prints LoopTrace's paired cost and time per case beside its pass rate verdict: the baseline's mean, the candidate's, the difference and its 95% interval, and the receipt keeps them with the run ids. They are notes and never refuse a candidate; the pass rate stays the one metric the gate reads (#1668)
@@ -41,6 +45,19 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The panel no longer opens a screen blank while its code loads: every page shows the same quiet outline of a page
+  until it is ready (getloopscale/loopzero#274). A page that fails to draw says what failed and offers to reload it or
+  open Health. The cockpit's line keeps every station on screen at 1440 pixels, with its side panel below it until the
+  window is wide enough. The inbox shows a reason in three lines and a failed check's output in a short scrolling
+  block. The projects table names its indicators in one line each. Cards no longer carry a coloured bar on their
+  side, which repeated the warning they already show. The Trust page, when the trust layer is off, names the two
+  variables that turn it on. Secondary actions on the skills and configuration history pages are no longer filled.
+  The cockpit's station names filter the line: pressing one keeps only the tasks at that station, kept in the
+  address, and pressing it again shows them all. The "What happens now" column opens a menu that keeps only the
+  group of who acts next, and combines with the station. A page beside an open guide lays out for the room it has left, so
+  the inbox no longer squeezes its list and the open task into one narrow column, and the cockpit no longer scrolls
+  sideways on a phone. (#2002)
+- The Automations page fits the window in two columns. On the left, each automation has a readable name, says when it runs in words and shows its modes; a filter by mode, kept in the address, and a search narrow the list, and a row opens its settings and newest decision. On the right, the GitHub triggers are compact, and Save turns on only after a change. (#1992)
 - The Requests page is laid out like Engineering, from the same parts: a metrics strip that shows the main figures on one line and opens on demand, a search and repository filter, eight lanes of the same width that fit a 1920 pixel screen, boxed cards with lighter buttons, and the page's trail in the top bar. Accepted still offers the older requests when no recent one is in it (#1990)
 - The LoopTrace dataset `loopfactory evals` holds only the cases the suite has. Each `pnpm evals:check` deletes the item of a case taken out of `evals/cases.json` and the held-out item of a case that became one of its cases, so a fixed case is never drawn as held out. A held-out item LoopTrace draws that the check holds no case for now fails the check with its id, instead of being left unmeasured. The factory's console key needs `observability:delete` for the deletes; without it they are logged as `eval_looptrace_prune_failed` and the check goes on (#1896)
 - The panel menu lists Requests before Engineering, in the open and the folded menu (#1857)
@@ -184,6 +201,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- `evals:check` runs again on a database of 2.9 GB: the hook that copies the database now allows both transfers, the
+  migration and a margin, sized from the source like the transfers themselves, instead of a fixed 15 minutes that ended
+  the suite before any case. The copy also leaves out the rows of `release_check_shot`, the release check screenshots
+  that no evaluation reads (#2000).
+- An evaluation case now starts where the task's work left the integration branch: the merge base of the integration
+  branch before the merge and the commit the run started on. A run that continued its task started on its own earlier
+  commits, so the case's base could already hold the fix and the agent rightly changed nothing. The case
+  `getloopscale/loop-cli#126`, built that way on the first run's fix, is taken out of `evals/cases.json` and its
+  baseline until the cases are written again (#1993)
 - An address that is no page of the panel, such as /settings, now answers HTTP 404 while it still shows the "Page not found" page; it answered 200. `patches/loopzero@0.22.5.patch` holds the fix in `loopzero start` until LoopZero has it (#1969)
 - Work in `pr` that waits for its evaluation behind others, or while it runs, is no longer reported as stalled. The supervisor's finding made the coordinator retry the task, which rebuilt it and dropped the approval the evaluation was for (#1848)
 - A comment or review on a pull request that is already merged no longer sends its task back to the builder: a person who merged a handed-over pull request and then commented on it made the factory rebuild work already in the branch. The task is integrated from that merge, as before (#1849)
