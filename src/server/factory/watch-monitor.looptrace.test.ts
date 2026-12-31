@@ -380,9 +380,9 @@ it(
     )
 
     // The breaching traces and the breach window answer what the factory reads, the window only with `?window=`,
-    // and the measure pass deletes the ended watch's monitor (#1887): LoopTrace no longer lists it, and the key
-    // needs observability:delete for that.
-    const client = looptraceMonitors(looptrace.base, { authorization: `Bearer ${key}` })
+    // and the measure pass deletes the ended watch's monitor (#1887): LoopTrace no longer lists it. The client is
+    // given the env with both keys, so the reads go with the main key and the delete with the delete key (#1925).
+    const client = looptraceMonitors(looptrace.base, env())
     expect((await client.breaches(monitorId)).length).toBeGreaterThan(0)
     const window = await client.breachWindow(monitorId, 3600)
     expect(window).toMatchObject({ monitorExists: true, windowSeconds: 3600 })
