@@ -519,6 +519,7 @@ export const ptBR: Copy = {
     crew: {
       heading: 'Equipe',
       change: 'trocar',
+      ranWith: (model: string) => `últimas passagens rodaram em ${model}`,
       roles: {
         planner: 'Planeja',
         builder: 'Constrói',

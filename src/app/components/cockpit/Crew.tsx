@@ -30,6 +30,12 @@ export function Crew() {
       t.cockpit.modelUnknown
     )
   }
+  /** The model the role's last passes ran on, when it is not the one the owner chose (#1964). */
+  const disagreement = (role: AgentRole, agent: string) => {
+    const chosen = settings.data?.settings.chosenModel[role]
+    const last = ran.data?.models[role]?.[agent]
+    return chosen && last && !sameModel(chosen, last) ? last : undefined
+  }
   return (
     <Surface
       title={t.cockpit.crew.heading}
@@ -57,6 +63,11 @@ export function Crew() {
                   <span className="min-w-0 truncate font-mono text-[12px] font-medium">
                     {modelOf(role, agent)}
                   </span>
+                  {disagreement(role, agent) ? (
+                    <span className="min-w-0 truncate text-xs text-destructive">
+                      {t.cockpit.crew.ranWith(disagreement(role, agent)!)}
+                    </span>
+                  ) : null}
                 </span>
               </Row>
             )
@@ -65,4 +76,11 @@ export function Crew() {
       ) : null}
     </Surface>
   )
+}
+
+/** Whether a reported model is the one chosen: the same name, or the full id of a chosen alias (`sonnet`, `claude-sonnet-5-5`). */
+export function sameModel(chosen: string, reported: string): boolean {
+  const a = chosen.toLowerCase()
+  const b = reported.toLowerCase()
+  return a === b || b.split(/[^a-z0-9.]+/).includes(a)
 }
