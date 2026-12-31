@@ -20,7 +20,7 @@ import { getStorageManager } from 'loopzero/server/storage'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { getDb } from '../db'
-import { startCheckDatabase } from './check-database'
+import { checkSetupTimeoutMs, startCheckDatabase } from './check-database'
 import { integrationBranch } from '../factory/branches'
 import { factoryDeps, githubAppFromEnv } from '../factory/deps'
 import { optionsFor } from '../factory/engine-models'
@@ -82,10 +82,12 @@ const git = (...args: string[]) => execFileSync('git', args, { encoding: 'utf8' 
 const readJson = <T>(path: string): T => JSON.parse(readFileSync(path, 'utf8')) as T
 
 let database: ReturnType<typeof startCheckDatabase> | undefined
+// The copy's transfers grow with the source, so the hook around them does too (#2000).
+const setupMs = await checkSetupTimeoutMs(env)
 beforeAll(async () => {
   database = startCheckDatabase(env)
   getStorageManager().configure((await database.ready).storage)
-}, 15 * 60_000)
+}, setupMs)
 afterAll(async () => {
   try {
     await getStorageManager().dispose()
