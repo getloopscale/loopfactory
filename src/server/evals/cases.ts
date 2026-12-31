@@ -224,28 +224,24 @@ export const AGENT_CONFIGURATION = [
 /**
  * The files that hold the instructions or skills of the roles that catch a planted defect: the reviewer, the security
  * review, the merger and the lenses (#1949). The planted quick cases (#9001 to #9003) are the only evidence that they
- * still do, so a change to one of these files does not pass an evaluation that counted a case apart.
+ * still do, so a change to one of these files does not pass an evaluation that counted a case apart. Every file of
+ * `AGENT_CONFIGURATION` decides what those roles are told, run with or shown (their prompts, the personas, the
+ * harnesses, the models, the guards, the evidence, the skills), so all of them count. Of the agents folder, those
+ * roles read only the merger's prompt and the personas' preamble; the rest of it (the assistants of the server
+ * process and the prompts of other roles) is the one agent configuration a change may touch with cases apart.
  */
 export const REVIEW_CONFIGURATION = [
-  'src/server/factory/review.ts',
-  'src/server/factory/lens-review.ts',
-  'src/server/factory/security-review.ts',
-  'src/server/factory/security-role.ts',
-  'src/server/factory/security-scan.ts',
-  'src/server/coordinator/security-judge.ts',
-  'src/server/coordinator/security-judgement.ts',
+  ...AGENT_CONFIGURATION,
   'src/server/agents/prompts/merger.ts',
-  // The reviewer and merger entries of the personas, and the preamble every role's prompt starts with.
-  'src/shared/personas.ts',
   'src/server/agents/prompts/personas.ts',
-  // The owner's instructions of each role, the reviewer's included, and the skills the reviewer and the lenses get.
-  'src/server/factory/role-instructions.ts',
-  'src/server/factory/skill-catalog.ts',
 ]
 
 /** The paths among `changed` that hold the instructions or skills of a role that catches a planted defect. */
 export const reviewConfigurationChanged = (changed: string[]): string[] =>
-  changed.filter((path) => REVIEW_CONFIGURATION.includes(path))
+  changed.filter(
+    (path) =>
+      REVIEW_CONFIGURATION.includes(path) || skillRoots.some((root) => path.startsWith(root + '/')),
+  )
 
 /** Everything under this folder is an agent's prompt, skill or hook. */
 const AGENTS_FOLDER = 'src/server/agents/'

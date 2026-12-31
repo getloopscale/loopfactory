@@ -35,7 +35,7 @@ const signal = new AbortController().signal
 const access = { sandbox: new FakeSandbox(), login: 'login', github: 'read' }
 const delivery = { sha: 'b'.repeat(40), bundle: Buffer.from('bundle') }
 /** A change to agent configuration that holds no instruction or skill of the reviewer, security, merger or lens roles. */
-const elsewhere = ['src/server/factory/harness.ts', 'src/server/agents/prompts/scope.ts']
+const elsewhere = ['src/server/agents/prompts/scope.ts', 'src/server/agents/guide-board.ts']
 
 it('judges the delivery despite a forged result, receipt and approving reviewer', async () => {
   const run = async () => ({
@@ -146,11 +146,30 @@ describe('evaluationPassed with cases counted apart (#1949)', () => {
     'src/server/agents/prompts/merger.ts',
     'src/server/factory/lens-review.ts',
     'src/shared/personas.ts',
+    // What the review roles run with, are shown or are given, besides their prompts.
+    'src/server/factory/models.ts',
+    'src/server/factory/engine-models.ts',
+    'src/server/factory/harness.ts',
+    'src/server/factory/harness-claude.ts',
+    'src/server/factory/guards.ts',
+    'src/server/factory/evidence.ts',
+    'src/server/factory/agent-plugin.ts',
+    'src/server/knowledge/prompt.ts',
+    '.claude/skills/review/SKILL.md',
   ])('refuses a change to %s, naming why', (file) => {
     expect(evaluationPassed(receipt, [...elsewhere, file])).toBe(false)
     expect(apartRefusal(receipt, [...elsewhere, file])).toBe(
       `the change touches the instructions or skills of the reviewer, security, merger or lens roles (${file}), and playground#9001 counted apart could not show that they still catch a planted defect`,
     )
+  })
+
+  it.each([
+    ['not a list', 'src/server/agents/prompts/scope.ts'],
+    ['a list with a value that is not a path', ['src/server/agents/prompts/scope.ts', 7]],
+    ['null', null],
+  ])('refuses a draft whose configuration is %s, as a change not known', (_, configuration) => {
+    expect(evaluationPassed(receipt, configuration)).toBe(false)
+    expect(apartRefusal(receipt, configuration)).toMatch(/agent configuration is not known/)
   })
 
   it('passes a change to the reviewer instructions when no case is counted apart', () => {

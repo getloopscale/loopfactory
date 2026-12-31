@@ -488,7 +488,7 @@ function describe(
   evaluation: Evaluation,
   auto: boolean,
   sha: string,
-  configuration?: string[],
+  configuration?: unknown,
 ): string {
   if (!('comparison' in evaluation)) return evaluation.error
   const { comparison } = evaluation
@@ -539,10 +539,11 @@ async function integrateOrRequeue(
  * their instructions or skills (`REVIEW_CONFIGURATION`), or whose touched files are not known, does not pass while
  * any case was counted apart.
  */
-export function apartRefusal(evaluation: TrialReceipt, configuration?: string[]): string | undefined {
+export function apartRefusal(evaluation: TrialReceipt, configuration?: unknown): string | undefined {
   if (!evaluation.apart?.length) return undefined
   const ids = evaluation.apart.map((c) => c.id).join(', ')
-  if (!configuration)
+  // The draft is read back from the database: anything but a list of paths is a change not known.
+  if (!Array.isArray(configuration) || !configuration.every((p) => typeof p === 'string'))
     return `the change's agent configuration is not known, and ${ids} counted apart could not show that the reviewer and the security review still catch a planted defect`
   const touched = reviewConfigurationChanged(configuration)
   if (!touched.length) return undefined
@@ -559,7 +560,7 @@ const NOT_A_PASS = new Set<Judgement['status']>(['failed', 'unverified', 'unmeas
  * never left out, since the candidate can cause most of those too. `judgeTrial` records a case as passed only when
  * the judge answered `passed` (#1755). An error, or a receipt not written, is never a pass.
  */
-export function evaluationPassed(evaluation: Evaluation, configuration?: string[]): boolean {
+export function evaluationPassed(evaluation: Evaluation, configuration?: unknown): boolean {
   if ('error' in evaluation || !('comparison' in evaluation)) return false
   const { comparison, results } = evaluation
   return (

@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
@@ -529,8 +530,29 @@ describe('the security cases of the suite', () => {
       ]),
     )
     expect(
-      reviewConfigurationChanged(['src/server/factory/review.ts', 'src/server/factory/harness.ts']),
-    ).toEqual(['src/server/factory/review.ts'])
+      reviewConfigurationChanged([
+        'src/server/factory/review.ts',
+        'src/server/agents/prompts/scope.ts',
+        '.agents/skills/lens/SKILL.md',
+      ]),
+    ).toEqual(['src/server/factory/review.ts', '.agents/skills/lens/SKILL.md'])
+  })
+
+  it('counts every file of the agent configuration as the review roles\' configuration (#1949)', () => {
+    // The review roles share the harnesses, the models, the guards, the evidence and the skills with every role.
+    expect(reviewConfigurationChanged(AGENT_CONFIGURATION)).toEqual(AGENT_CONFIGURATION)
+  })
+
+  it('leaves out of it only agents files that no file of it imports (#1949)', () => {
+    // A file of the agents folder that a review role's code imports is that role's configuration too.
+    for (const file of REVIEW_CONFIGURATION.filter((f) => f.endsWith('.ts'))) {
+      const source = readFileSync(file, 'utf8')
+      for (const [, target] of source.matchAll(/from '(\.[^']*)'/g)) {
+        const path = join(dirname(file), target).replace(/\.[cm]?[jt]s$/, '')
+        if (!path.startsWith('src/server/agents/')) continue
+        expect(REVIEW_CONFIGURATION, `${file} imports ${path}`).toContain(`${path}.ts`)
+      }
+    }
   })
 
   it('protects the security files as agent configuration', () => {
