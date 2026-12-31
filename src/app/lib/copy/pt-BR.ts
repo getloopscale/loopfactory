@@ -35,6 +35,7 @@ const TRIED: DoctorTriedSentences = {
     `ler as entregas dos monitores do LoopTrace das observações de configuração abertas de ${v.repo}`,
   looptrace: (v) => `ler a versão e a prontidão do LoopTrace atrás do Console em ${v.urls}`,
   trust: (v) => `ler a versão da camada de confiança atrás do Console em ${v.urls}`,
+  trust_guard: () => 'ler a última vez que a guarda da camada de confiança não respondeu',
 }
 
 /** What was tried, in Portuguese when the code is one this panel knows, and as the server said it otherwise. */
@@ -1413,6 +1414,22 @@ export const ptBR: Copy = {
       },
       ok_trust_off: {
         cause: () => 'A fábrica não chama a camada de confiança.',
+        repair: () => '',
+      },
+      trust_guard_failed: {
+        cause: (v) =>
+          `A guarda da camada de confiança não respondeu em ${v.at} (${v.error}), então o texto que a fábrica ia publicar não foi postado.`,
+        repair: () =>
+          'Verifique a camada de confiança atrás do Console e a sua chave; a etapa que queria postar é tentada de novo.',
+      },
+      ok_trust_guard: {
+        cause: () =>
+          'A guarda da camada de confiança respondeu a todas as postagens do último dia.',
+        repair: () => '',
+      },
+      ok_trust_guard_off: {
+        cause: () =>
+          'A fábrica publica sem a guarda da camada de confiança: a camada de confiança está desligada.',
         repair: () => '',
       },
       security_model_missing: {

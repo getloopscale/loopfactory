@@ -69,6 +69,8 @@ export type TrustCallOptions = {
   params?: Record<string, string>
   body?: unknown
   now?: Date
+  /** Refusals whose JSON answer the caller reads, besides a 2xx (the guard's 422). */
+  accept?: readonly number[]
 }
 
 /** Sends one route and answers its JSON. Throws `TrustOff`, `TrustRateLimited` or `TrustUnreached`. */
@@ -76,6 +78,17 @@ export async function trustCall(
   route: TrustRoute,
   options: TrustCallOptions = {},
 ): Promise<unknown> {
+  return (await trustAnswer(route, options)).body
+}
+
+/**
+ * Sends one route and answers its status and JSON: a 2xx, or a status the caller listed in `accept`. Throws
+ * `TrustOff`, `TrustRateLimited` or `TrustUnreached` (with the status of a refusal) otherwise.
+ */
+export async function trustAnswer(
+  route: TrustRoute,
+  options: TrustCallOptions = {},
+): Promise<{ status: number; body: unknown }> {
   const env = options.env ?? process.env
   const send = options.send ?? fetch
   const base = trustBase(env)
@@ -101,7 +114,7 @@ export async function trustCall(
   }
   const wait = limitOf(response.status, response.headers.get('retry-after'), options.now)
   if (wait !== undefined) throw new TrustRateLimited(response.status, wait)
-  if (!response.ok) {
+  if (!response.ok && !options.accept?.includes(response.status)) {
     const text = (await response.text().catch(() => '')).slice(0, 300)
     throw new TrustUnreached(
       clean(`${where} answered ${response.status}${text ? `: ${text}` : ''}`, env),
@@ -109,7 +122,7 @@ export async function trustCall(
     )
   }
   try {
-    return await response.json()
+    return { status: response.status, body: await response.json() }
   } catch {
     throw new TrustUnreached(
       clean(`${where} answered something that is not JSON`, env),

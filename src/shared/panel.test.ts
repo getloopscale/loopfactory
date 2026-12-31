@@ -91,6 +91,16 @@ describe('a failure that passes by itself', () => {
     expect(retryableFailure({ error: 'git push: remote rejected' })).toBe('environment')
     expect(retryableFailure({ error: 'GitHub answered 502' })).toBe('environment')
     expect(retryableFailure({ error: 'Status code 402' })).toBe('environment')
+    // A post the trust layer's guard did not answer is retried; one it blocked under a policy goes to the owner.
+    expect(
+      retryableFailure({ error: "the trust layer's guard was not reached: it answered 400" }),
+    ).toBe('environment')
+    expect(
+      retryableFailure({
+        error: 'the trust layer blocked this post under the policy credential_leak',
+        policyBlocked: { policy: 'credential_leak', reason: '' },
+      }),
+    ).toBeNull()
     expect(retryableFailure({ error: 'the agent made no change' })).toBeNull()
     expect(retryableFailure({ error: 42 })).toBeNull()
     expect(retryableFailure({})).toBeNull()

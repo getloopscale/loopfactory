@@ -62,6 +62,8 @@ describe('TRUST_ROUTES', () => {
     const base = 'https://app.getloopscale.com/v1/trust'
     expect(trustUrl(base, TRUST_ROUTES.version)).toBe(`${base}/version`)
     expect(trustUrl(base, TRUST_ROUTES.validators)).toBe(`${base}/validators`)
+    expect(trustUrl(base, TRUST_ROUTES.guard)).toBe(`${base}/guard`)
+    expect(TRUST_ROUTES.guard.method).toBe('POST')
     for (const route of Object.values(TRUST_ROUTES)) {
       expect(route.path.startsWith('/')).toBe(true)
       expect(route.path.startsWith('/v1')).toBe(false)

@@ -128,6 +128,12 @@ const HARNESS_INSTALL = /\b(claude|codex) did not install\b/i
  */
 const JOB_LEASE_EXPIRED = /\bjob lease expired before the run finished\b/i
 
+/**
+ * The trust layer's guard gave no answer the factory reads (`GuardUnreached` in `trust/guard.ts`), so a text was
+ * not posted: retried like a GitHub outage (#1956). A post it blocked under a policy is not this one.
+ */
+const TRUST_GUARD_UNREACHED = /\bthe trust layer's guard was not reached\b/i
+
 const ENVIRONMENT = {
   test: (error: string) =>
     ENVIRONMENT_PATTERN.test(error) ||
@@ -138,6 +144,7 @@ const ENVIRONMENT = {
     SANDBOX_NOT_FOUND.test(error) ||
     HARNESS_INSTALL.test(error) ||
     JOB_LEASE_EXPIRED.test(error) ||
+    TRUST_GUARD_UNREACHED.test(error) ||
     SANDBOX_LIMIT.test(error),
 }
 
@@ -1092,6 +1099,7 @@ export type DoctorItemId =
   | 'assistant_provider'
   | 'looptrace'
   | 'trust'
+  | 'trust_guard'
   | 'agent_guide'
   | 'lockfile'
   | 'test_entry'
