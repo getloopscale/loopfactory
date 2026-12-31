@@ -568,6 +568,7 @@ export const ptBR: Copy = {
     },
     today: 'Hoje',
     queuedNoPlace: 'Aguarda na fila',
+    stale: (error: string) => `A última leitura falhou (${error}). A lista mostra a última lida.`,
     waitsMerge: 'Aguarda a integração',
     offLine: 'Fora da linha',
     offLineHeading: (count: number) => `Fora da linha (${count})`,
