@@ -2,7 +2,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { useWidthClass } from './media'
+import { usePageWidth, useWidthClass } from './media'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -58,5 +58,31 @@ describe('useWidthClass', () => {
   it('takes a browser that cannot be asked as wide', () => {
     vi.stubGlobal('matchMedia', undefined)
     expect(renderHook(() => useWidthClass()).result.current).toBe('expanded')
+  })
+})
+
+describe('usePageWidth', () => {
+  // The guide takes 400 pixels beside the page, so with it open the page is wide only when the window
+  // leaves the page the room it has at 1024 pixels with the guide closed.
+  it.each([
+    [1025, true, 'medium'],
+    [1423, true, 'medium'],
+    [1424, true, 'expanded'],
+    [1025, false, 'expanded'],
+  ] as const)(
+    'a %i pixel window with the guide beside %s gives the page %s',
+    (px, guide, expected) => {
+      screenOf(px)
+      const { result } = renderHook(() => usePageWidth(guide))
+      expect(result.current).toBe(expected)
+    },
+  )
+
+  it('follows the window when it is resized with the guide open', () => {
+    const screen = screenOf(1500)
+    const { result } = renderHook(() => usePageWidth(true))
+    expect(result.current).toBe('expanded')
+    act(() => screen.resize(1200))
+    expect(result.current).toBe('medium')
   })
 })

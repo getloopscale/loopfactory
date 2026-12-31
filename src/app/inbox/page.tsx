@@ -223,15 +223,21 @@ export default function InboxPage() {
                               <code>{check.command}</code> {t.inbox.checkFailed}
                             </span>
                             {check.excerpt ? (
-                              <code className="block whitespace-pre-wrap break-words text-xs text-muted-foreground">
+                              <code className="block max-h-24 overflow-y-auto whitespace-pre-wrap break-words text-xs text-muted-foreground [scrollbar-width:thin]">
                                 {check.excerpt}
                               </code>
                             ) : null}
                           </span>
                         ))}
-                        {summary}
+                        {/* The card says why in three lines; the task opens with all of it. */}
+                        <span title={summary} className="line-clamp-3">
+                          {summary}
+                        </span>
                         {coordinatorReason ? (
-                          <span className="mt-0.5 block text-muted-foreground">
+                          <span
+                            title={coordinatorReason}
+                            className="mt-0.5 line-clamp-2 text-muted-foreground"
+                          >
                             {t.coordinator.escalatedBy(coordinatorReason)}
                           </span>
                         ) : null}

@@ -388,9 +388,7 @@ export function RequestCard({
   const retry = card.unpostedAnswer
   return (
     <li data-stalled={card.stalled || undefined}>
-      <div
-        className={`space-y-1.5 rounded-lg border bg-background px-3 py-2.5 text-sm ${card.stalled || card.notReviewedDays ? 'border-l-2 border-l-warning border-y-border border-r-border' : 'border-border'}`}
-      >
+      <div className="space-y-1.5 rounded-lg border border-border bg-background px-3 py-2.5 text-sm">
         <div className="flex items-baseline gap-2 font-mono text-[11px] text-muted-foreground">
           {!card.plan && card.issueNumber !== null ? (
             <ItemId
