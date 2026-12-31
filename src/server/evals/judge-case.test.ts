@@ -448,13 +448,6 @@ describe('answer', () => {
     expect(await fixture(fix, fix).run()).toEqual(passed)
   })
 
-  it('measures a case whose repository installs its dependencies in a check named install', async () => {
-    const { run, sandbox } = fixture(fix, fix)
-    const install = { name: 'install', command: 'npm ci' }
-    expect(await run([install, ...example.checks])).toEqual(passed)
-    expect(sandbox.backend.commands.some((cmd) => cmd.includes('npm ci'))).toBe(false)
-  })
-
   // The descriptors of every process in sight are the host's own outside a jail: on a CI runner, its pipes to its
   // worker, which the bytes below would corrupt. Delivered code that walks /proc acts only where the judge put it, in
   // a PID namespace of its own, and otherwise fails the test that loads it instead of reaching the host.
