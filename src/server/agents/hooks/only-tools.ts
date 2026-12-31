@@ -18,13 +18,17 @@ export function onlyTools(allowed: readonly string[], report?: ReportEnforcement
     pre_tool_call: (ctx) => {
       if (names.has(ctx.name)) return undefined
       refused += 1
-      report?.(
-        enforcementEvent(
-          'only_tools',
-          { sessionId: ctx.runId },
-          `${ctx.runId}/${ctx.toolUseId ?? `refusal-${refused}`}`,
-        ),
-      )
+      try {
+        report?.(
+          enforcementEvent(
+            'only_tools',
+            { sessionId: ctx.runId },
+            `${ctx.runId}/${ctx.toolUseId ?? `refusal-${refused}`}`,
+          ),
+        )
+      } catch {
+        // The refusal never depends on its report: a report that fails still blocks the call.
+      }
       return {
         block: true,
         message: `The tool "${ctx.name}" is not available to you. You can only use: ${allowed.join(', ')}.`,

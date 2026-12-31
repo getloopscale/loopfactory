@@ -58,4 +58,11 @@ describe('onlyTools', () => {
     expect(sent).not.toContain('shell_exec')
     expect(sent).not.toContain('secret-file')
   })
+
+  it('still refuses when reporting the refusal fails', () => {
+    const check = hook(['propose'], () => {
+      throw new Error('queue down')
+    })
+    expect(check(call('shell'))).toMatchObject({ block: true })
+  })
 })

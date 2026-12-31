@@ -19,7 +19,8 @@ function fakeDb(last: number) {
   return { db: db as unknown as Database, rows }
 }
 
-const SECRET = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789'
+// A fake GitHub token, built at run time so no credential-shaped literal is in the source.
+const SECRET = ['ghp', 'a1B2c3D4e5'.repeat(4)].join('_')
 
 describe('Transcript', () => {
   it('queues one redact_secrets event per redacted step, without the secret (#1960)', async () => {

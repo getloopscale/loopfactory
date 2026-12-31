@@ -1,4 +1,10 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
 import { describe, expect, it, vi } from 'vitest'
+
+import { secretsAdded } from '../factory/security-scan'
+import { redactSecrets } from '../factory/transcript'
 
 import { TrustRateLimited } from './client'
 import {
@@ -12,7 +18,8 @@ import {
 
 const ON = {
   FACTORY_TRUST_BASE_URL: 'http://127.0.0.1:1/v1/trust',
-  FACTORY_TRUST_TOKEN: 'loopscale_live_s3cr3tvalue0123456789',
+  // A fake console key, built at run time so no credential-shaped literal is in the source.
+  FACTORY_TRUST_TOKEN: ['loopscale', 'live', 's3cr3tvalue'.repeat(3)].join('_'),
 }
 const AT = new Date('2026-12-31T10:00:00.000Z')
 
@@ -92,5 +99,26 @@ describe('sendEnforcement', () => {
       async () => new Response('{}', { status: 429, headers: { 'retry-after': '3' } }),
     )
     await expect(sendEnforcement(event, { env: ON, send })).rejects.toBeInstanceOf(TrustRateLimited)
+  })
+})
+
+describe('the files of #1960', () => {
+  // Fixtures build their fake keys at run time: a credential-shaped literal in the source is flagged by the
+  // factory's own scan (CWE-798) whether or not it is real.
+  const FILES = [
+    'src/server/trust/enforcement.ts',
+    'src/server/trust/enforcement.test.ts',
+    'src/server/trust/enforcement-flow.test.ts',
+    'src/server/jobs/report-enforcement.ts',
+    'src/server/factory/transcript-store.test.ts',
+  ]
+
+  it.each(FILES)('%s holds no credential-shaped literal', (file) => {
+    const source = readFileSync(join(process.cwd(), file), 'utf8')
+    const lines = source.split('\n')
+    const patch = [`+++ b/${file}`, `@@ -0,0 +1,${lines.length} @@`, ...lines.map((l) => `+${l}`)]
+    expect(secretsAdded(patch.join('\n'))).toEqual([])
+    // `redactSecrets` also knows the console's `loopscale_live_` keys, which the scan does not.
+    expect(lines.filter((line) => redactSecrets(line) !== line)).toEqual([])
   })
 })

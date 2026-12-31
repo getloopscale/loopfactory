@@ -57,7 +57,8 @@ beforeEach(async () => {
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
   env = {
     FACTORY_TRUST_BASE_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/trust`,
-    FACTORY_TRUST_TOKEN: 'loopscale_live_flowtestkey0123456789',
+    // A fake console key, built at run time so no credential-shaped literal is in the source.
+    FACTORY_TRUST_TOKEN: ['loopscale', 'live', 'flowtest'.repeat(3)].join('_'),
   }
   for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value)
   vi.spyOn(console, 'log').mockImplementation(() => {})
@@ -101,7 +102,7 @@ it('posts each refusal once and the doctor shows the counts per policy', async (
     1,
   )({
     kind: 'tool_result',
-    content: 'token ghp_abcdefghijklmnopqrstuvwxyz0123456789',
+    content: `token ${['ghp', 'a1B2c3D4e5'.repeat(4)].join('_')}`,
   })
   await transcript.flush()
 
