@@ -43,3 +43,4 @@ packages:
 
 patchedDependencies:
   loopzero-agents@0.18.0: patches/loopzero-agents@0.18.0.patch
+  loopzero@0.22.5: patches/loopzero@0.22.5.patch
