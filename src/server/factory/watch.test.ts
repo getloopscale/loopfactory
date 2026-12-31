@@ -5,7 +5,15 @@ import { watch } from '../db/schema'
 import type { GithubApp } from '../github/app'
 import type { CommitChecks, GithubApi } from '../github/pulls'
 
-import { blameRelease, classify, pollWatches, releaseState, watchLog } from './watch'
+import {
+  blameRelease,
+  classify,
+  endRecoveredWatches,
+  pollWatches,
+  refreshRevertStates,
+  releaseState,
+  watchLog,
+} from './watch'
 
 const run = (name: string, status: string, conclusion: string | null) => ({
   name,
@@ -355,5 +363,148 @@ describe('watchLog', () => {
     for (const ended of ['green', 'red', 'silent'] as const) {
       expect(watchLog({ ...quiet, [ended]: [1] })).toContain('"watch_main"')
     }
+  })
+})
+
+type Row = typeof watch.$inferSelect
+
+const ended = (
+  id: number,
+  status: 'red' | 'green',
+  startedAt: string,
+  more: Partial<Row> = {},
+): Row => ({
+  id,
+  taskId: id,
+  repository: 'o/app',
+  sha: `sha${id}`,
+  pullRequestNumber: id,
+  tag: `v${id}`,
+  status,
+  revertUrl: null,
+  revertState: null,
+  detail: status === 'red' ? 'failing: check' : null,
+  startedAt: at(startedAt),
+  endedAt: at(startedAt),
+  acknowledgedAt: null,
+  ...more,
+})
+
+/** A database whose selects answer, in order, with `answers`, and whose updates record what they set. */
+function queueDb(answers: Row[][]) {
+  const updates: Record<string, unknown>[] = []
+  const queue = [...answers]
+  const db = {
+    select: () => ({ from: () => ({ where: async () => queue.shift() ?? [] }) }),
+    update: () => ({
+      set: (fields: Record<string, unknown>) => {
+        updates.push(fields)
+        const where = () => Object.assign(Promise.resolve(), { returning: async () => [{ id: 0 }] })
+        return { where }
+      },
+    }),
+  }
+  return { db: db as unknown as Database, updates }
+}
+
+describe('endRecoveredWatches (#1965)', () => {
+  const now = at('2026-12-31T14:51:00Z')
+
+  it('ends a red watch once a later release of the same branch passed its watch, saying which', async () => {
+    const red = ended(1, 'red', '2026-11-29T10:00:00Z')
+    const green = ended(2, 'green', '2026-12-31T14:20:00Z')
+    const { db, updates } = queueDb([[red], [green]])
+
+    expect(await endRecoveredWatches(db, now)).toEqual([1])
+    expect(updates).toEqual([
+      {
+        acknowledgedAt: now,
+        detail: 'failing: check; ended: v2 of the same branch passed its watch (watch 2)',
+      },
+    ])
+  })
+
+  it('leaves a red watch that only an earlier release, or another repository, passed', async () => {
+    const red = ended(2, 'red', '2026-12-01T10:00:00Z')
+    const earlier = ended(1, 'green', '2026-11-29T10:00:00Z')
+    const elsewhere = ended(3, 'green', '2026-12-31T10:00:00Z', { repository: 'o/other' })
+    const { db, updates } = queueDb([[red], [earlier, elsewhere]])
+
+    expect(await endRecoveredWatches(db, now)).toEqual([])
+    expect(updates).toEqual([])
+  })
+
+  it('reads nothing more when no watch is red', async () => {
+    const { db, updates } = queueDb([[]])
+    expect(await endRecoveredWatches(db, now)).toEqual([])
+    expect(updates).toEqual([])
+  })
+})
+
+describe('refreshRevertStates (#1965)', () => {
+  const url = (n: number) => `https://github.com/o/app/pull/${n}`
+  const github: GithubApp = {
+    installationToken: async () => ({ token: 't', expiresAt: new Date() }),
+  }
+  const prs = (states: Record<number, { state: 'open' | 'closed'; merged: boolean } | Error>) => {
+    const asked: number[] = []
+    const api = {
+      readPullRequest: async (_repo: string, _token: string, number: number) => {
+        asked.push(number)
+        const pr = states[number]
+        if (pr instanceof Error) throw pr
+        return pr
+      },
+    }
+    return { api: api as unknown as GithubApi, asked }
+  }
+
+  it('keeps the state GitHub reports: closed, merged, and open unchanged', async () => {
+    const { db, updates } = queueDb([
+      [
+        ended(1, 'red', '2026-11-29T10:00:00Z', { revertUrl: url(1018), revertState: 'open' }),
+        ended(2, 'red', '2026-11-30T10:00:00Z', { revertUrl: url(1080) }),
+        ended(3, 'red', '2026-12-01T10:00:00Z', { revertUrl: url(1394), revertState: 'open' }),
+      ],
+    ])
+    const { api } = prs({
+      1018: { state: 'closed', merged: false },
+      1080: { state: 'closed', merged: true },
+      1394: { state: 'open', merged: false },
+    })
+
+    expect(await refreshRevertStates({ db, github, api })).toEqual({ read: 3, errors: [] })
+    expect(updates).toEqual([{ revertState: 'closed' }, { revertState: 'merged' }])
+  })
+
+  it('does not read a revert already merged or closed, nor a watch with none', async () => {
+    const { db, updates } = queueDb([
+      [
+        ended(1, 'red', '2026-11-29T10:00:00Z', { revertUrl: url(5), revertState: 'closed' }),
+        ended(2, 'red', '2026-11-30T10:00:00Z', { revertUrl: url(6), revertState: 'merged' }),
+        ended(3, 'red', '2026-12-01T10:00:00Z'),
+      ],
+    ])
+    const { api, asked } = prs({})
+
+    expect(await refreshRevertStates({ db, github, api })).toEqual({ read: 0, errors: [] })
+    expect(asked).toEqual([])
+    expect(updates).toEqual([])
+  })
+
+  it('reports a read that fails, leaves its row, and goes on with the others', async () => {
+    const { db, updates } = queueDb([
+      [
+        ended(1, 'red', '2026-11-29T10:00:00Z', { revertUrl: url(7) }),
+        ended(2, 'red', '2026-11-30T10:00:00Z', { revertUrl: url(8) }),
+      ],
+    ])
+    const { api } = prs({ 7: new Error('Not Found'), 8: { state: 'closed', merged: false } })
+
+    expect(await refreshRevertStates({ db, github, api })).toEqual({
+      read: 1,
+      errors: [{ id: 1, repository: 'o/app', error: 'Not Found' }],
+    })
+    expect(updates).toEqual([{ revertState: 'closed' }])
   })
 })
