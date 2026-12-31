@@ -346,7 +346,15 @@ export const TRACE_ROUTES = {
   /** Whether LoopTrace is ready, read by the repository doctor (#1894); a 2xx is ready. */
   ready: { method: 'GET', path: '/health/ready' },
   /** LoopTrace's name, version, git sha and build time, read by the repository doctor (#1894). */
-  version: { method: 'GET', path: '/version' },
+  version: {
+    method: 'GET',
+    path: '/version',
+    reads: {
+      component: 'VersionResponse',
+      at: [],
+      fields: ['name', 'version', 'git_sha', 'built_at'],
+    },
+  },
 } as const satisfies Record<string, TraceRoute>
 
 /**
