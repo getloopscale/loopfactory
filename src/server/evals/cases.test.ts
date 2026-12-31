@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
@@ -17,6 +18,8 @@ import {
   heldForEvaluation,
   heldForReview,
   ownRepository,
+  REVIEW_CONFIGURATION,
+  reviewConfigurationChanged,
 } from './cases'
 import { namingWeakness } from './compare'
 
@@ -510,6 +513,46 @@ describe('the security cases of the suite', () => {
 
   it('never holds a secret in a case, which the factory would block in its own diff', () => {
     expect(JSON.stringify(all)).not.toMatch(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/)
+  })
+
+  it('names the files of the roles that catch a planted defect, each held as agent configuration (#1949)', () => {
+    for (const file of REVIEW_CONFIGURATION) {
+      expect(existsSync(file), file).toBe(true)
+      expect(agentConfigurationChanged([file]), file).toEqual([file])
+    }
+    expect(REVIEW_CONFIGURATION).toEqual(
+      expect.arrayContaining([
+        'src/server/factory/review.ts',
+        'src/server/factory/security-review.ts',
+        'src/server/agents/prompts/merger.ts',
+        'src/server/factory/lens-review.ts',
+        'src/shared/personas.ts',
+      ]),
+    )
+    expect(
+      reviewConfigurationChanged([
+        'src/server/factory/review.ts',
+        'src/server/agents/prompts/scope.ts',
+        '.agents/skills/lens/SKILL.md',
+      ]),
+    ).toEqual(['src/server/factory/review.ts', '.agents/skills/lens/SKILL.md'])
+  })
+
+  it('counts every file of the agent configuration as the review roles\' configuration (#1949)', () => {
+    // The review roles share the harnesses, the models, the guards, the evidence and the skills with every role.
+    expect(reviewConfigurationChanged(AGENT_CONFIGURATION)).toEqual(AGENT_CONFIGURATION)
+  })
+
+  it('leaves out of it only agents files that no file of it imports (#1949)', () => {
+    // A file of the agents folder that a review role's code imports is that role's configuration too.
+    for (const file of REVIEW_CONFIGURATION.filter((f) => f.endsWith('.ts'))) {
+      const source = readFileSync(file, 'utf8')
+      for (const [, target] of source.matchAll(/from '(\.[^']*)'/g)) {
+        const path = join(dirname(file), target).replace(/\.[cm]?[jt]s$/, '')
+        if (!path.startsWith('src/server/agents/')) continue
+        expect(REVIEW_CONFIGURATION, `${file} imports ${path}`).toContain(`${path}.ts`)
+      }
+    }
   })
 
   it('protects the security files as agent configuration', () => {
