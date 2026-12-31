@@ -8,10 +8,7 @@ import { limitOf, TraceRateLimited } from './rate-limit'
 
 export type { TraceEnv } from './contract'
 
-/**
- * Throws on any answer but a 2xx, so the queue retries the job. A refusal for the rate limit (a 429, or a 503 with
- * `Retry-After`) throws `TraceRateLimited` with the wait it asked for (#1906). With no base set, sends nothing.
- */
+/** Throws on any answer but a 2xx, so the queue retries the job. With no base set, sends nothing. */
 export async function exportTrace(
   payload: unknown,
   env: TraceEnv = process.env,
@@ -25,16 +22,18 @@ export async function exportTrace(
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(30_000),
   })
-  if (response.ok) return true
-  const wait = limitOf(response.status, response.headers?.get('retry-after') ?? null)
+  // A refusal for the rate limit (a 429, or a 503 with `Retry-After`) is a wait, not a failure (#1906).
+  const wait = response.ok
+    ? undefined
+    : limitOf(response.status, response.headers?.get('retry-after') ?? null)
   if (wait !== undefined) throw new TraceRateLimited(response.status, wait)
-  throw new Error(`the trace endpoint answered ${response.status}`)
+  if (!response.ok) throw new Error(`the trace endpoint answered ${response.status}`)
+  return true
 }
 
 /**
  * Adds tags to one trace (#1891). LoopTrace keeps a tag once, so a retry sends the same tags again harmlessly.
- * Throws on any answer but a 2xx, so the queue retries the job; a refusal for the rate limit throws
- * `TraceRateLimited`, as `exportTrace` does (#1906). With no base set, sends nothing.
+ * Throws on any answer but a 2xx, so the queue retries the job. With no base set, sends nothing.
  */
 export async function tagTrace(
   traceId: string,
@@ -50,8 +49,11 @@ export async function tagTrace(
     body: JSON.stringify({ tags }),
     signal: AbortSignal.timeout(30_000),
   })
-  if (response.ok) return true
-  const wait = limitOf(response.status, response.headers?.get('retry-after') ?? null)
+  // A refusal for the rate limit (a 429, or a 503 with `Retry-After`) is a wait, not a failure (#1906).
+  const wait = response.ok
+    ? undefined
+    : limitOf(response.status, response.headers?.get('retry-after') ?? null)
   if (wait !== undefined) throw new TraceRateLimited(response.status, wait)
-  throw new Error(`the trace tags route answered ${response.status}`)
+  if (!response.ok) throw new Error(`the trace tags route answered ${response.status}`)
+  return true
 }

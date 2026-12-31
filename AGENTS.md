@@ -816,6 +816,7 @@ reads that file, not a convention.
   destination's gate in `setting` (`trace.rate_limit`, `trace/rate-limit-store.ts`) and queues the same input again
   for after it, under a key of its own, with the attempts it spent in `spent`, so the wait spends none. Every export to
   that destination waits for the gate without sending; once it ends one probes and the others wait `PROBE_GAP_MS` more.
+  The job's `defineJob` is `defineTraceExportJob` (`trace/rate-limit-job.ts`), which runs its handler under that gate.
   What is queued is also recorded per destination, the host of the base (`traceDestination`), in `trace_sent`
   (`trace/sent-store.ts`, #1748). When the factory moves to another LoopTrace, the owner's `POST
 /api/panel/trace/resend` (`trace/resend.ts`) queues again a period of at most `CANDIDATE_DAYS`: its passes, then
