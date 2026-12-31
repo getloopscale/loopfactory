@@ -675,9 +675,18 @@ function LiveActions({
   const [error, setError] = useState<string>()
   const [reused, setReused] = useState<number>()
   const review = card.review
-  if (card.unrequested) return <p data-unrequested="">{copy.shippedUnrequested}</p>
+  if (card.unrequested)
+    return (
+      <p data-unrequested="" className="text-xs text-muted-foreground">
+        {copy.shippedUnrequested}
+      </p>
+    )
   if (review?.kind === 'accepted')
-    return <p>{copy.acceptedLive(review.actor, new Date(review.at).toLocaleString())}</p>
+    return (
+      <p className="text-xs text-muted-foreground">
+        {copy.acceptedLive(review.actor, new Date(review.at).toLocaleString())}
+      </p>
+    )
   const allowed =
     card.taskId !== null &&
     (role === 'pm' || role === 'owner' || (role === 'requester' && card.mine))
