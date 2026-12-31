@@ -556,7 +556,9 @@ export const ptBR: Copy = {
     recent: { heading: 'Últimas decisões', all: 'todas' },
     columns: { task: 'Task', now: 'O que acontece agora', cost: 'Custo' },
     filterBy: (lane: string) => `Mostrar só as tarefas em ${lane}`,
-    filteredEmpty: 'Nenhuma tarefa nesta estação.',
+    filteredEmpty: 'Nenhuma tarefa corresponde a este filtro.',
+    whoFilter: 'Mostrar as tarefas por quem age a seguir',
+    whoAll: 'Todos',
     lanesShort: {
       queue: 'Fila',
       build: 'Build',

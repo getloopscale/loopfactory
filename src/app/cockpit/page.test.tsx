@@ -283,6 +283,34 @@ describe('the floor', () => {
     expect(screen.getByText('Waiting in line')).toBeTruthy()
   })
 
+  it('keeps only the group of who acts next when it is picked from the column menu, kept in the address', async () => {
+    serve({
+      tasks: [
+        card({ id: 1, title: 'Waiting in line', stage: 'intake' }),
+        card({ id: 2, title: 'Under review', stage: 'review' }),
+      ],
+    })
+
+    show('/cockpit?who=queued')
+    await waitFor(() => expect(screen.queryByText(en.layout.loading)).toBeNull())
+
+    expect(screen.getByRole('button', { name: en.cockpit.whoFilter }).textContent).toContain(
+      en.cockpit.sections.queued.title,
+    )
+    expect(screen.getByText('Waiting in line')).toBeTruthy()
+    expect(screen.queryByText('Under review')).toBeNull()
+    expect(screen.queryByRole('region', { name: en.cockpit.sections.moving.title })).toBeNull()
+  })
+
+  it('combines who acts next with the station, and says when nothing matches', async () => {
+    serve({ tasks: [card({ id: 1, title: 'Waiting in line', stage: 'intake' })] })
+
+    show('/cockpit?who=queued&station=review')
+
+    expect(await screen.findByText(en.cockpit.filteredEmpty)).toBeTruthy()
+    expect(screen.queryByText('Waiting in line')).toBeNull()
+  })
+
   it('says no task is at a station when none is', async () => {
     serve({ tasks: [card({ id: 1, title: 'Waiting in line', stage: 'intake' })] })
 

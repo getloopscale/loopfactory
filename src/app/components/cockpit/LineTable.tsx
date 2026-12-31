@@ -1,4 +1,5 @@
-import { TriangleAlert } from 'lucide-react'
+import { DropdownMenu } from '@getloopscale/ui'
+import { ChevronDown, TriangleAlert } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { MetaLine } from 'loopzero-ui/meta-line'
@@ -44,7 +45,17 @@ const GLYPH: Record<CockpitState, string> = {
 export function LineHeader({
   lane,
   onLane,
-}: { lane?: Lane | null; onLane?: (lane: Lane | null) => void } = {}) {
+  who,
+  onWho,
+  groups,
+}: {
+  lane?: Lane | null
+  onLane?: (lane: Lane | null) => void
+  /** The group the line is filtered to, by who acts next; `onWho` makes the column's name a menu of them. */
+  who?: CockpitState | null
+  onWho?: (who: CockpitState | null) => void
+  groups?: readonly CockpitState[]
+} = {}) {
   const { t } = useCopy()
   return (
     <div
@@ -80,7 +91,35 @@ export function LineHeader({
           )
         })}
       </span>
-      <span>{t.cockpit.columns.now}</span>
+      {onWho && groups ? (
+        <DropdownMenu>
+          <DropdownMenu.Trigger asChild>
+            <button
+              type="button"
+              aria-label={t.cockpit.whoFilter}
+              className={`-mx-1 flex items-center gap-1 justify-self-start rounded-md px-1 py-0.5 uppercase transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${who ? 'bg-muted text-foreground' : ''}`}
+            >
+              {who ? t.cockpit.sections[who].title : t.cockpit.columns.now}
+              <ChevronDown aria-hidden className="size-3" />
+            </button>
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Content align="start" className="min-w-48">
+            <DropdownMenu.RadioGroup
+              value={who ?? ''}
+              onValueChange={(value) => onWho(groups.find((each) => each === value) ?? null)}
+            >
+              <DropdownMenu.RadioItem value="">{t.cockpit.whoAll}</DropdownMenu.RadioItem>
+              {groups.map((each) => (
+                <DropdownMenu.RadioItem key={each} value={each}>
+                  {t.cockpit.sections[each].title}
+                </DropdownMenu.RadioItem>
+              ))}
+            </DropdownMenu.RadioGroup>
+          </DropdownMenu.Content>
+        </DropdownMenu>
+      ) : (
+        <span>{t.cockpit.columns.now}</span>
+      )}
       <span className="text-right">{t.cockpit.columns.cost}</span>
     </div>
   )

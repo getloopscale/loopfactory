@@ -53,7 +53,8 @@ All notable changes to this project are documented here. The format follows
   side, which repeated the warning they already show. The Trust page, when the trust layer is off, names the two
   variables that turn it on. Secondary actions on the skills and configuration history pages are no longer filled.
   The cockpit's station names filter the line: pressing one keeps only the tasks at that station, kept in the
-  address, and pressing it again shows them all. A page beside an open guide lays out for the room it has left, so
+  address, and pressing it again shows them all. The "What happens now" column opens a menu that keeps only the
+  group of who acts next, and combines with the station. A page beside an open guide lays out for the room it has left, so
   the inbox no longer squeezes its list and the open task into one narrow column, and the cockpit no longer scrolls
   sideways on a phone. (#2002)
 - The Automations page fits the window in two columns. On the left, each automation has a readable name, says when it runs in words and shows its modes; a filter by mode, kept in the address, and a search narrow the list, and a row opens its settings and newest decision. On the right, the GitHub triggers are compact, and Save turns on only after a change. (#1992)

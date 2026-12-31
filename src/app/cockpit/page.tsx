@@ -89,6 +89,9 @@ export default function FloorPage() {
   // The station the line is filtered to, kept in the address where a reload or a shared link finds it.
   const lane = LANES.find((each) => each === params.get('station')) ?? null
   const setLane = useCallback((next: Lane | null) => setParam('station', next), [setParam])
+  // The group the line is filtered to, by who acts next, kept in the address beside the station.
+  const who = SECTIONS.find((each) => each === params.get('who')) ?? null
+  const setWho = useCallback((next: CockpitState | null) => setParam('who', next), [setParam])
   // With room for both, the task is docked beside the line, in the place of the day's column.
   const docked = useWidth() === 'expanded' && open !== undefined
 
@@ -184,13 +187,20 @@ export default function FloorPage() {
           >
             <div className={LINE_MIN_WIDTH}>
               <div className="sticky top-0 z-10 bg-card">
-                <LineHeader lane={lane} onLane={setLane} />
+                <LineHeader
+                  lane={lane}
+                  onLane={setLane}
+                  who={who}
+                  onWho={setWho}
+                  groups={SECTIONS}
+                />
               </div>
               {tasks.data ? (
                 SECTIONS.map((state) => {
                   const rows = groups[state]
                   // Filtered to one station, a group with nothing there is left out rather than shown empty.
-                  if (lane !== null && rows.length === 0) return null
+                  if (who !== null && state !== who) return null
+                  if ((lane !== null || who !== null) && rows.length === 0) return null
                   const shown = state === 'delivered' ? rows.slice(0, DELIVERIES) : rows
                   const count =
                     state === 'delivered' && lane === null
@@ -224,7 +234,11 @@ export default function FloorPage() {
               ) : (
                 <p className="px-4 py-6 text-sm text-muted-foreground">{t.layout.loading}</p>
               )}
-              {tasks.data && lane !== null && SECTIONS.every((state) => !groups[state].length) ? (
+              {tasks.data &&
+              (lane !== null || who !== null) &&
+              SECTIONS.every(
+                (state) => (who !== null && state !== who) || !groups[state].length,
+              ) ? (
                 <p className="px-4 py-6 text-sm text-muted-foreground">{t.cockpit.filteredEmpty}</p>
               ) : null}
             </div>
