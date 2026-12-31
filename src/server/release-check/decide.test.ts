@@ -17,6 +17,7 @@ import {
   quotaPauseUntil,
   roundExpired,
   roundState,
+  startedIssues,
   type FiledBefore,
   type ReproducedFinding,
   type RoundFacts,
@@ -417,4 +418,32 @@ it('files only in auto mode with one environment signature per step', () => {
   expect(environmentSignature('auto', 'setup')).toBe('release-check:environment:setup')
   expect(environmentSignature('trial', 'canary')).toBeUndefined()
   expect(environmentSignature('off', 'canary')).toBeUndefined()
+})
+
+describe('the issues a round started', () => {
+  const open = (number: number, minute: number, labels = ['factory']) => ({
+    number,
+    labels,
+    state: 'open' as const,
+    createdAt: at(minute),
+  })
+
+  it('are the open factory issues opened from the round’s start to its cleanup, bounds included', () => {
+    expect(startedIssues([open(1, 10), open(2, 30), open(3, 50)], at(10), at(50))).toEqual([
+      1, 2, 3,
+    ])
+  })
+
+  it('leave out what was opened outside the round, closed, unlabelled, or filed by release check', () => {
+    const issues = [
+      open(1, 9),
+      open(2, 51),
+      { ...open(3, 20), state: 'closed' as const },
+      { ...open(4, 20), state: undefined },
+      open(5, 20, ['bug']),
+      open(6, 20, ['release-check', 'bug', 'factory']),
+      open(7, 20, ['bug', 'factory']),
+    ]
+    expect(startedIssues(issues, at(10), at(50))).toEqual([7])
+  })
 })

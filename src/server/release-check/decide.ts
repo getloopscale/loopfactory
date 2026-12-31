@@ -321,3 +321,34 @@ export function decideVerifications(
   }
   return verdicts
 }
+
+/** An issue of a test repository as a round reads it back after it ended. */
+export type TestIssue = {
+  number: number
+  labels: readonly string[]
+  /** `listIssuesSince` always says it; an issue that does not is not known to be open. */
+  state?: 'open' | 'closed'
+  createdAt: Date
+}
+
+/**
+ * The issues a round started on a test repository and left open (#1927): open, labelled `factory`, opened between
+ * the round's start and `until` (when its cleanup began), and not an issue release check filed itself. Closing them
+ * cancels their tasks on staging (`ingest/withdraw.ts`), so no task stays waiting on a question nobody answers.
+ */
+export function startedIssues(
+  issues: readonly TestIssue[],
+  since: Date,
+  until: Date,
+): readonly number[] {
+  return issues
+    .filter(
+      (issue) =>
+        issue.state === 'open' &&
+        issue.labels.includes('factory') &&
+        !issue.labels.includes('release-check') &&
+        issue.createdAt.getTime() >= since.getTime() &&
+        issue.createdAt.getTime() <= until.getTime(),
+    )
+    .map((issue) => issue.number)
+}

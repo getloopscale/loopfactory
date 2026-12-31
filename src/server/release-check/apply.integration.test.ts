@@ -297,6 +297,69 @@ describe('a release check pass', () => {
     ])
   })
 
+  it('closes what a round it ends as incomplete started on the test repositories (#1927)', async () => {
+    await delivered('v1.1.0', 5)
+    await pass()
+    const [{ startedAt }] = await rounds()
+    const late = new Date(startedAt.getTime() + ROUND_LIMIT_MS + 1000)
+    const closed: string[] = []
+    const reads: string[] = []
+    const issue = (number: number, labels: string[], at: Date, state: 'open' | 'closed') => ({
+      number,
+      labels,
+      state,
+      createdAt: at,
+    })
+    const during = new Date(startedAt.getTime() + 60_000)
+
+    await pass({
+      ...STAGING,
+      now: late,
+      cleanup: {
+        now: () => late,
+        repositories: ['o/playground'],
+        testIssuesSince: async (repository, since) => {
+          reads.push(`${repository}@${since.toISOString()}`)
+          return [
+            issue(7, ['factory'], during, 'open'),
+            issue(8, ['factory'], during, 'closed'),
+            issue(9, ['factory', 'release-check', 'bug'], during, 'open'),
+            issue(10, ['factory'], new Date(startedAt.getTime() - 60_000), 'open'),
+          ]
+        },
+        closeIssue: async (repository, number) => {
+          closed.push(`${repository}#${number}`)
+        },
+      },
+    })
+
+    expect((await rounds())[0].state).toBe('incomplete')
+    expect(reads).toEqual([`o/playground@${startedAt.toISOString()}`])
+    expect(closed).toEqual(['o/playground#7'])
+  })
+
+  it('closes nothing when no round ended in the pass', async () => {
+    await delivered('v1.1.0', 5)
+    await pass()
+    const calls: string[] = []
+
+    await pass({
+      ...STAGING,
+      cleanup: {
+        repositories: ['o/playground'],
+        testIssuesSince: async (repository) => {
+          calls.push(`read ${repository}`)
+          return []
+        },
+        closeIssue: async (repository, number) => {
+          calls.push(`close ${repository}#${number}`)
+        },
+      },
+    })
+
+    expect(calls).toEqual([])
+  })
+
   it.each(['found', 'passed', 'incomplete'] as const)('never retries a %s round', async (state) => {
     await delivered('v1.1.0', 5)
     await pass()
