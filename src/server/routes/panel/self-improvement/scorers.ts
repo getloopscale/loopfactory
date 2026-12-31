@@ -1,7 +1,7 @@
 import { route } from 'loopzero/server/define'
 
 import { getDb } from '../../../db'
-import { FACTORY_REPOSITORY } from '../../../evals/cases'
+import { ownRepository } from '../../../evals/cases'
 import { integrationBranch } from '../../../factory/branches'
 import { githubAppFromEnv } from '../../../factory/deps'
 import { errorMessage } from '../../../factory/error-message'
@@ -17,9 +17,9 @@ import { ScorerBaseChanged, ScorerForm, ScorerFormRefused } from '../../../scori
 
 const deps = (): ScorerDraftDeps => ({
   api: createGithubApi(),
-  repository: FACTORY_REPOSITORY,
-  base: async () => integrationBranch(await loadRepoConfig(getDb(), FACTORY_REPOSITORY)),
-  token: async () => (await githubAppFromEnv().installationToken(FACTORY_REPOSITORY)).token,
+  repository: ownRepository(),
+  base: async () => integrationBranch(await loadRepoConfig(getDb(), ownRepository())),
+  token: async () => (await githubAppFromEnv().installationToken(ownRepository())).token,
 })
 
 /**

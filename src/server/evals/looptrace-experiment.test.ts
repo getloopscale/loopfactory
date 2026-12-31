@@ -97,7 +97,9 @@ const component = (name: string): Schema => ({ $ref: `#/components/schemas/${nam
 
 const BASE = 'http://127.0.0.1:4320/v1/lens'
 const TOKEN = 'loopscale_live_test'
-const env = { FACTORY_TRACE_BASE_URL: BASE, FACTORY_TRACE_TOKEN: TOKEN }
+/** The key that holds only `observability:delete` (#1925). */
+const DELETE_TOKEN = 'loopscale_live_delete'
+const env = { FACTORY_TRACE_BASE_URL: BASE, FACTORY_TRACE_TOKEN: TOKEN, FACTORY_TRACE_DELETE_TOKEN: DELETE_TOKEN }
 
 type Verdict = 'non_inferior' | 'inferior' | 'inconclusive'
 type StubItem = { traceId: string; split: string; metadata?: Record<string, unknown>; inputSnapshot?: string; createdAt: string }
@@ -138,7 +140,9 @@ function stubLooptrace(
   const send = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = new URL(String(input))
     const method = init?.method ?? 'GET'
-    if (new Headers(init?.headers).get('authorization') !== `Bearer ${TOKEN}`) return refuse(401, 'UNAUTHENTICATED')
+    // As the Console checks a scope by method (#1925): a delete goes with the delete key, anything else with the main one.
+    const key = method === 'DELETE' ? DELETE_TOKEN : TOKEN
+    if (new Headers(init?.headers).get('authorization') !== `Bearer ${key}`) return refuse(403, 'FORBIDDEN')
     if (!url.pathname.startsWith('/v1/lens/')) return refuse(404, 'NOT_FOUND')
     const path = url.pathname.slice('/v1/lens'.length)
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined
@@ -808,6 +812,54 @@ describe('the dataset holds only the cases the suite has (#1896)', () => {
     } finally {
       warn.mockRestore()
     }
+  })
+
+  it('sends no delete without FACTORY_TRACE_DELETE_TOKEN, logs it by name and goes on (#1925)', async () => {
+    const looptrace = stubLooptrace()
+    const methods: string[] = []
+    const send = ((input: string | URL | Request, init?: RequestInit) => {
+      methods.push(init?.method ?? 'GET')
+      return looptrace.send(input, init)
+    }) as typeof fetch
+    await check({ send, suite: fixed })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const remaining = fixed.slice(0, 3)
+      const mainOnly = { FACTORY_TRACE_BASE_URL: BASE, FACTORY_TRACE_TOKEN: TOKEN }
+      const next = await check({ send, env: mainOnly, fixed: remaining, suite: remaining })
+      expect(next.checked.looptrace?.status).toBe('reached')
+      expect(methods).not.toContain('DELETE')
+      expect(looptrace.deleted).toEqual([])
+      expect(caseIds(looptrace, 'fixed')).toEqual(['o/app#1', 'o/app#2', 'o/app#3', 'o/app#4'])
+      const events = warn.mock.calls.map(([line]) => JSON.parse(String(line)) as { event: string; reason: string })
+      const skipped = expect.objectContaining({
+        event: 'eval_looptrace_prune_failed',
+        reason: expect.stringContaining('FACTORY_TRACE_DELETE_TOKEN'),
+      })
+      expect(events).toEqual([skipped, skipped])
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('sends a delete with the delete key and every other call with the main key (#1925)', async () => {
+    const looptrace = stubLooptrace()
+    const keys: string[] = []
+    const send = ((input: string | URL | Request, init?: RequestInit) => {
+      keys.push(`${init?.method ?? 'GET'} ${new Headers(init?.headers).get('authorization')}`)
+      return looptrace.send(input, init)
+    }) as typeof fetch
+    await check({ send, suite: fixed })
+    const remaining = fixed.slice(0, 3)
+    await check({ send, fixed: remaining, suite: remaining })
+    expect(looptrace.deleted).toHaveLength(1)
+    expect(new Set(keys)).toEqual(
+      new Set([
+        `GET Bearer ${TOKEN}`,
+        `POST Bearer ${TOKEN}`,
+        `DELETE Bearer ${DELETE_TOKEN}`,
+      ]),
+    )
   })
 })
 

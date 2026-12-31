@@ -124,7 +124,7 @@ async function readPage(
   try {
     response = await send(`${traceUrl(base, TRACE_ROUTES.list)}?${params}`, {
       method: TRACE_ROUTES.list.method,
-      headers: traceHeaders(env),
+      headers: traceHeaders(env, TRACE_ROUTES.list),
       signal: AbortSignal.timeout(15_000),
     })
   } catch (error) {
@@ -258,7 +258,7 @@ export async function fetchTrace(
   if (!base) return undefined
   const response = await send(traceUrl(base, TRACE_ROUTES.detail, { traceId }), {
     method: TRACE_ROUTES.detail.method,
-    headers: traceHeaders(env),
+    headers: traceHeaders(env, TRACE_ROUTES.detail),
     signal: AbortSignal.timeout(15_000),
   })
   if (response.status === 404) return undefined

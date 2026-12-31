@@ -79,10 +79,14 @@ export async function sendAnnotation(
   const response = await send(
     annotationUrl(base, annotation),
     annotation.remove
-      ? { method: route.method, headers: traceHeaders(env), signal: AbortSignal.timeout(30_000) }
+      ? {
+          method: route.method,
+          headers: traceHeaders(env, route),
+          signal: AbortSignal.timeout(30_000),
+        }
       : {
           method: route.method,
-          headers: { 'content-type': 'application/json', ...traceHeaders(env) },
+          headers: { 'content-type': 'application/json', ...traceHeaders(env, route) },
           body: JSON.stringify(annotation.body),
           signal: AbortSignal.timeout(30_000),
         },

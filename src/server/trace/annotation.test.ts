@@ -2,10 +2,15 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { AnnotationRateLimited, annotationOf, HUMAN_ANNOTATOR, sendAnnotation } from './annotation'
 import { LoopTraceRateLimited } from './evaluators'
+import { TraceDeleteKeyMissing } from './contract'
 import { spanIdOf, traceIdOf } from './spans'
 
 const BASE = 'https://app.staging.getloopscale.com/v1/lens'
-const env = { FACTORY_TRACE_BASE_URL: BASE, FACTORY_TRACE_TOKEN: 't' }
+const env = {
+  FACTORY_TRACE_BASE_URL: BASE,
+  FACTORY_TRACE_TOKEN: 't',
+  FACTORY_TRACE_DELETE_TOKEN: 'd',
+}
 
 describe("a person's label as a human annotation (#1890)", () => {
   it("is a HUMAN annotation named for the scorer's truth on the pass's root span", () => {
@@ -66,7 +71,26 @@ describe("a person's label as a human annotation (#1890)", () => {
     })
     expect(init.method).toBe('DELETE')
     expect(init.body).toBeUndefined()
-    expect(init.headers.authorization).toBe('Bearer t')
+    // A delete goes with the delete key, never the main one (#1925).
+    expect(init.headers.authorization).toBe('Bearer d')
+  })
+
+  it('sends no delete without FACTORY_TRACE_DELETE_TOKEN, and throws naming it (#1925)', async () => {
+    const send = vi.fn().mockResolvedValue({ ok: true, status: 204 })
+    const mainOnly = { FACTORY_TRACE_BASE_URL: BASE, FACTORY_TRACE_TOKEN: 't' }
+    const error = await sendAnnotation(
+      annotationOf(7, 'efficiency', null),
+      mainOnly,
+      send as never,
+    ).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(TraceDeleteKeyMissing)
+    expect(String(error)).toContain('FACTORY_TRACE_DELETE_TOKEN')
+    expect(send).not.toHaveBeenCalled()
+    // A post still goes with the main key.
+    expect(
+      await sendAnnotation(annotationOf(7, 'efficiency', 'efficient'), mainOnly, send as never),
+    ).toBe(true)
+    expect(send.mock.calls[0]![1].headers.authorization).toBe('Bearer t')
   })
 
   it("a 429 throws LoopTrace's rate limit, with its Retry-After as the runner's wait", async () => {

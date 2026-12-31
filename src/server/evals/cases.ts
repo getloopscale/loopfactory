@@ -366,11 +366,24 @@ export function reviewConfigurationChanged(changed: string[]): string[] {
 export const FACTORY_REPOSITORY = 'getloopscale/loopfactory'
 
 /**
- * Whether `repository` is the factory's own. A fork names its `own`, and then only that one
- * counts. GitHub compares names without case, and so does this.
+ * The factory's own repository: the one `FACTORY_OWN_REPOSITORY` names, so a fork or a second instance holds its own
+ * agent configuration and gates, and `FACTORY_REPOSITORY` when it is unset. A value that is not `owner/name` throws.
+ */
+export function ownRepository(env: NodeJS.ProcessEnv = process.env): string {
+  const named = env.FACTORY_OWN_REPOSITORY?.trim()
+  if (!named) return FACTORY_REPOSITORY
+  if (!/^[\w.-]+\/[\w.-]+$/.test(named)) {
+    throw new Error(`FACTORY_OWN_REPOSITORY must be owner/name, got "${named}"`)
+  }
+  return named
+}
+
+/**
+ * Whether `repository` is the factory's own (`ownRepository` unless `own` names another). Only that one counts.
+ * GitHub compares names without case, and so does this.
  */
 export function isFactoryRepository(repository: string, own?: string): boolean {
-  return repository.toLowerCase() === (own ?? FACTORY_REPOSITORY).toLowerCase()
+  return repository.toLowerCase() === (own ?? ownRepository()).toLowerCase()
 }
 
 /**

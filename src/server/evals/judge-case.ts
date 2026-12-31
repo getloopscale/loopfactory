@@ -759,7 +759,10 @@ async function measureCase(
   const merge = c.original.mergedSha
   if (/^0{40}$/.test(merge))
     return { status: 'unverified', reason: 'No reference merge for this case' }
-  if (!c.checks.length) return { status: 'unverified', reason: 'No recorded check commands' }
+  // The factory runs a check named `install` before the others to fetch the dependencies (`prepareInstall`). It
+  // tests nothing, and the judge brings its own runner, so it is never one of the commands that are judged (#1949).
+  const checks = c.checks.filter((check) => check.name !== 'install')
+  if (!checks.length) return { status: 'unverified', reason: 'No recorded check commands' }
   if (
     ![c.baseSha, merge, delivery.sha].every((sha) => /^[a-f0-9]{40}$/.test(sha)) ||
     !/^[\w.-]+\/[\w.-]+$/.test(c.repository)
@@ -783,7 +786,7 @@ async function measureCase(
         timeoutMs: Math.min(
           deps.sandbox.maxSessionMs ?? Infinity,
           deps.allowanceMs ?? Infinity,
-          360_000 + 2 * timeoutMs * c.checks.length,
+          360_000 + 2 * timeoutMs * checks.length,
         ),
       },
       { signal: deps.signal },
@@ -817,7 +820,7 @@ async function measureCase(
       if (!/^[a-f0-9]{40}$/.test(result.head)) throw new Error('Incomplete judge checkout')
       const tests: string[] = result.tests
       const steps: Step[] = []
-      for (const { command } of c.checks) {
+      for (const { command } of checks) {
         const step = stepOf(command, result.scripts)
         if ('reason' in step) return { status: 'unmeasured', command, reason: step.reason }
         // The install reaches the registry: it must come before any step that runs delivered code, which could

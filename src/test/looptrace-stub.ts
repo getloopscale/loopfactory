@@ -84,7 +84,16 @@ export type StubDelivery = {
  * status instead. `breaches` answers `{traceIds}` and `breach-window` the counts LoopTrace's handler answers, with
  * the 400 `INVALID_WINDOW` it gives a `window` that is not a positive integer of seconds (loop-trace#120).
  */
-export function stubLoopTrace(options: { evaluators?: { id: string; name: string }[] } = {}) {
+export function stubLoopTrace(
+  options: {
+    evaluators?: { id: string; name: string }[]
+    /**
+     * The workspace's two keys, checked by method as the Console checks them (#1925): a `DELETE` is answered 403
+     * unless it carries `delete`, and any other method unless it carries `main`. Unset, no key is checked.
+     */
+    keys?: { main: string; delete: string }
+  } = {},
+) {
   const calls: StubCall[] = []
   const evaluators = [...(options.evaluators ?? [])]
   const monitors: { id: string; request: Record<string, unknown> }[] = []
@@ -120,6 +129,15 @@ export function stubLoopTrace(options: { evaluators?: { id: string; name: string
       authorization: new Headers(init?.headers).get('authorization'),
     })
     if (!url.pathname.startsWith('/v1/lens/')) return new Response('not found', { status: 404 })
+    if (options.keys) {
+      const key = method === 'DELETE' ? options.keys.delete : options.keys.main
+      if (calls.at(-1)!.authorization !== `Bearer ${key}`) {
+        return Response.json(
+          { code: 'FORBIDDEN', message: 'the key lacks the scope' },
+          { status: 403 },
+        )
+      }
+    }
     const refused = refuse.find((r) => r.method === method && r.path.test(path))
     if (refused) {
       return Response.json({ code: 'REFUSED', message: 'refused' }, { status: refused.status })

@@ -37,7 +37,10 @@ const SEAL_KEY = 'a sealing key of at least thirty-two characters'
 const WEBHOOK = 'http://127.0.0.1:3000/api/webhooks/looptrace'
 
 let api = new FakeGithub()
-let stub = stubLoopTrace()
+/** The workspace's two keys (#1925): read and write, and one that only deletes. */
+const KEYS = { main: 'loopscale_live_main', delete: 'loopscale_live_delete' }
+const ENV = { FACTORY_TRACE_TOKEN: KEYS.main, FACTORY_TRACE_DELETE_TOKEN: KEYS.delete }
+let stub = stubLoopTrace({ keys: KEYS })
 let seeded = 0
 const github: GithubApp = { installationToken: async () => ({ token: 't', expiresAt: new Date() }) }
 
@@ -54,7 +57,7 @@ beforeEach(async () => {
     merged: true,
     mergeCommitSha: MERGE,
   })
-  stub = stubLoopTrace()
+  stub = stubLoopTrace({ keys: KEYS })
 })
 
 /** A watch of the factory's own integration of pull request 12, as `startConfigurationWatches` writes it. */
@@ -117,7 +120,7 @@ async function passes(count: number, at: Date): Promise<string[]> {
 const ensure = () =>
   ensureWatchMonitors({
     db: getDb(),
-    looptrace: looptraceMonitors(STUB_BASE, {}, stub.fetch),
+    looptrace: looptraceMonitors(STUB_BASE, ENV, stub.fetch),
     settings: { webhookUrl: WEBHOOK, sealKey: SEAL_KEY },
   })
 
@@ -405,7 +408,7 @@ describe('handleMonitorDelivery', () => {
 })
 
 describe('sweepWatchMonitors', () => {
-  const client = () => looptraceMonitors(STUB_BASE, {}, stub.fetch)
+  const client = () => looptraceMonitors(STUB_BASE, ENV, stub.fetch)
   const sweep = () =>
     sweepWatchMonitors({
       db: getDb(),
@@ -433,6 +436,13 @@ describe('sweepWatchMonitors', () => {
 
     expect(result.deleted).toEqual([{ watchId: first, monitorId }])
     expect(deletes().map((c) => c.path)).toEqual([`/monitors/${monitorId}`])
+    // The delete goes with the delete-only key, every other call with the main one (#1925).
+    expect(deletes().map((c) => c.authorization)).toEqual([`Bearer ${KEYS.delete}`])
+    expect(
+      stub.calls
+        .filter((c) => c.method !== 'DELETE')
+        .every((c) => c.authorization === `Bearer ${KEYS.main}`),
+    ).toBe(true)
     expect(await client().listMonitors()).toEqual(['mon_2'])
     const rows = await monitorRows()
     expect(rows.find((r) => r.watchId === first)).toMatchObject({ monitorId: null, error: null })

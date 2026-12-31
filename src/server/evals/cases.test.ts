@@ -16,6 +16,7 @@ import {
   isFactoryRepository,
   heldForEvaluation,
   heldForReview,
+  ownRepository,
 } from './cases'
 import { namingWeakness } from './compare'
 
@@ -546,6 +547,25 @@ describe('the repository of the factory', () => {
     expect(isFactoryRepository(FACTORY_REPOSITORY, 'paulo/app')).toBe(false)
     expect(heldForEvaluation(FACTORY_REPOSITORY, [agent], 'paulo/app')).toEqual([])
     expect(heldForReview(FACTORY_REPOSITORY, [gate], 'paulo/app')).toEqual([])
+  })
+
+  it('is the repository a fork names in FACTORY_OWN_REPOSITORY, and getloopscale/loopfactory without it', () => {
+    expect(ownRepository({})).toBe(FACTORY_REPOSITORY)
+    expect(ownRepository({ FACTORY_OWN_REPOSITORY: ' paulo/app ' })).toBe('paulo/app')
+    expect(() => ownRepository({ FACTORY_OWN_REPOSITORY: 'paulo' })).toThrow('FACTORY_OWN_REPOSITORY')
+  })
+
+  it("holds a fork's own agent configuration, not the factory's, when the process names the fork", () => {
+    const before = process.env.FACTORY_OWN_REPOSITORY
+    process.env.FACTORY_OWN_REPOSITORY = 'paulo/app'
+    try {
+      expect(heldForEvaluation('paulo/app', [agent])).toEqual([agent])
+      expect(heldForEvaluation(FACTORY_REPOSITORY, [agent])).toEqual([])
+      expect(isFactoryRepository('paulo/app')).toBe(true)
+    } finally {
+      if (before === undefined) delete process.env.FACTORY_OWN_REPOSITORY
+      else process.env.FACTORY_OWN_REPOSITORY = before
+    }
   })
 })
 
