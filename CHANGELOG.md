@@ -45,6 +45,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The panel no longer opens a screen blank while its code loads: every page shows the same quiet outline of a page
+  until it is ready (getloopscale/loopzero#274). A page that fails to draw says what failed and offers to reload it or
+  open Health. The cockpit's line keeps every station on screen at 1440 pixels, with its side panel below it until the
+  window is wide enough. The inbox shows a reason in three lines and a failed check's output in a short scrolling
+  block. The projects table names its indicators in one line each. Cards no longer carry a coloured bar on their
+  side, which repeated the warning they already show. The Trust page, when the trust layer is off, names the two
+  variables that turn it on. Secondary actions on the skills and configuration history pages are no longer filled.
 - The Automations page fits the window in two columns. On the left, each automation has a readable name, says when it runs in words and shows its modes; a filter by mode, kept in the address, and a search narrow the list, and a row opens its settings and newest decision. On the right, the GitHub triggers are compact, and Save turns on only after a change. (#1992)
 - The Requests page is laid out like Engineering, from the same parts: a metrics strip that shows the main figures on one line and opens on demand, a search and repository filter, eight lanes of the same width that fit a 1920 pixel screen, boxed cards with lighter buttons, and the page's trail in the top bar. Accepted still offers the older requests when no recent one is in it (#1990)
 - The LoopTrace dataset `loopfactory evals` holds only the cases the suite has. Each `pnpm evals:check` deletes the item of a case taken out of `evals/cases.json` and the held-out item of a case that became one of its cases, so a fixed case is never drawn as held out. A held-out item LoopTrace draws that the check holds no case for now fails the check with its id, instead of being left unmeasured. The factory's console key needs `observability:delete` for the deletes; without it they are logged as `eval_looptrace_prune_failed` and the check goes on (#1896)

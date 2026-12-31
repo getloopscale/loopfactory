@@ -135,7 +135,7 @@ export default function FloorPage() {
         className={
           docked
             ? 'flex min-h-0 min-w-0 flex-1 flex-col'
-            : 'xl:flex xl:h-[calc(100vh-8.75rem)] xl:flex-col'
+            : 'min-[1760px]:flex min-[1760px]:h-[calc(100vh-8.75rem)] min-[1760px]:flex-col'
         }
       >
         <CockpitHeading title={t.cockpit.heading} lede={t.cockpit.lede} waiting={asked.size} />
@@ -150,11 +150,11 @@ export default function FloorPage() {
           className={
             docked
               ? 'flex min-h-0 flex-1 flex-col'
-              : 'grid items-start gap-4 xl:min-h-0 xl:flex-1 xl:grid-cols-[minmax(0,1fr)_21rem] xl:grid-rows-[minmax(0,1fr)] xl:items-stretch'
+              : 'grid items-start gap-4 min-[1760px]:min-h-0 min-[1760px]:flex-1 min-[1760px]:grid-cols-[minmax(0,1fr)_21rem] min-[1760px]:grid-rows-[minmax(0,1fr)] min-[1760px]:items-stretch'
           }
         >
           <div
-            className={`overflow-auto rounded-xl border border-border bg-card ${docked ? 'min-h-0 flex-1' : 'xl:min-h-0'}`}
+            className={`overflow-auto rounded-xl border border-border bg-card ${docked ? 'min-h-0 flex-1' : 'min-[1760px]:min-h-0'}`}
           >
             <div className={LINE_MIN_WIDTH}>
               <div className="sticky top-0 z-10 bg-card">
@@ -199,7 +199,13 @@ export default function FloorPage() {
             </div>
           </div>
 
-          <aside className={docked ? 'hidden' : 'space-y-4 xl:min-h-0 xl:overflow-y-auto'}>
+          <aside
+            className={
+              docked
+                ? 'hidden'
+                : 'grid items-start gap-4 lg:grid-cols-3 min-[1760px]:block min-[1760px]:min-h-0 min-[1760px]:space-y-4 min-[1760px]:overflow-y-auto'
+            }
+          >
             <section className="rounded-xl border border-border bg-card">
               <h2 className="border-b border-border px-4 py-2.5 text-sm font-semibold">
                 {t.cockpit.today}

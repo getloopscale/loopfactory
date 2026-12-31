@@ -60,18 +60,20 @@ describe('the lead time on a card', () => {
     expect(container.innerHTML).not.toMatch(/border-warning|border-destructive/)
   })
 
-  it('turns the border amber while the task is at risk', () => {
+  it('marks the lead time with an amber dot, and no side bar, while the task is at risk', () => {
     const { container } = show(task({ minutes: 190, status: 'at_risk', running: true }))
 
     expect(screen.getByText('Lead time 3h 10m, At risk')).toBeTruthy()
-    expect(container.innerHTML).toMatch(/border-warning/)
+    expect(container.innerHTML).toMatch(/bg-warning/)
+    expect(container.innerHTML).not.toMatch(/border-l-2/)
   })
 
-  it('turns the border red while the task is overdue', () => {
+  it('marks the lead time with a red dot, and no side bar, while the task is overdue', () => {
     const { container } = show(task({ minutes: 600, status: 'overdue', running: true }))
 
     expect(screen.getByText('Lead time 10h, Overdue')).toBeTruthy()
-    expect(container.innerHTML).toMatch(/border-destructive/)
+    expect(container.innerHTML).toMatch(/bg-destructive/)
+    expect(container.innerHTML).not.toMatch(/border-l-2/)
   })
 
   it('keeps the time it was delivered in, with no colored border, once the clock stopped', () => {

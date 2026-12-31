@@ -112,7 +112,7 @@ export default function FloorProjectsPage() {
 
   return (
     <Workbench
-      columns="grid-cols-[minmax(0,7fr)_minmax(360px,5fr)]"
+      columns="grid-cols-[minmax(0,2fr)_minmax(340px,1fr)]"
       header={
         <>
           <CockpitHeading
@@ -137,8 +137,11 @@ export default function FloorProjectsPage() {
                   <Table.Row>
                     <Table.HeaderCell>{t.cockpit.projects.heading}</Table.HeaderCell>
                     {columns.map((column) => (
-                      <Table.HeaderCell key={column.name} align="right">
-                        {column.label}
+                      <Table.HeaderCell key={column.name} align="right" aria-label={column.label}>
+                        {/* A short name keeps the header to one line; the indicator's own name is its tooltip. */}
+                        <abbr title={column.label} className="whitespace-nowrap no-underline">
+                          {t.cockpit.projects.columns[column.name] ?? column.label}
+                        </abbr>
                       </Table.HeaderCell>
                     ))}
                   </Table.Row>
