@@ -40,6 +40,7 @@ import { readFacts, totalAdded, totalRemoved } from '../factory/change-size'
 import { readRisk } from '../factory/risk'
 import { retryAt } from '../factory/auto-retry'
 import { CONFLICT_NOTE_OPENING } from '../factory/merge-base'
+import { revertSentence, supersededBy } from '../factory/red-watch'
 import { FREE_BASE_RUNS, outcome } from '../factory/transitions'
 import { guideAvailability } from './guide-availability'
 import { openTerminalOf } from '../factory/terminal-lock'
@@ -1026,15 +1027,27 @@ export async function inbox(db: Database): Promise<InboxItem[]> {
         .from(task)
         .where(inArray(task.id, [...new Set(red.map((w) => w.taskId))])),
     )
+    // A red watch a later release of the same branch passed is over, even before `watch-main` ends it (#1965).
+    const green = await db
+      .select()
+      .from(watch)
+      .where(
+        and(
+          eq(watch.status, 'green'),
+          inArray(watch.repository, [...new Set(red.map((w) => w.repository))]),
+        ),
+      )
     for (const w of red) {
+      if (supersededBy(w, green)) continue
       const owner = owners.find((c) => c.id === w.taskId)
       if (!owner) continue
       items.push({
         task: owner,
         kind: 'main_red',
-        summary: `The default branch went red after ${w.tag ?? 'a release'}. ${
-          w.revertUrl ? 'A revert pull request is open.' : 'No revert pull request could be opened.'
-        } ${oneLine(w.detail ?? '')}`.trim(),
+        summary: `The default branch went red after ${w.tag ?? 'a release'}. ${revertSentence(
+          w.revertUrl,
+          w.revertState,
+        )} ${oneLine(w.detail ?? '')}`.trim(),
         coordinatorReason: null,
         at: iso(w.endedAt ?? w.startedAt),
       })
