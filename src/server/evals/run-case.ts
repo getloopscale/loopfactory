@@ -7,6 +7,7 @@ import { withInstructions } from '../factory/role-instructions'
 import { overlaidInstructions, overlaidSkills } from '../factory/overlay'
 import type { Overlay } from '../../shared/overlay'
 import { randomUUID } from 'node:crypto'
+import { guardOutage } from '../agents/hooks/tool-guard'
 
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
 
@@ -301,6 +302,9 @@ class CaseRun {
   private readonly securityHistory = new ReviewHistory('security')
   /** Report the disagreement only after scoring, since it quotes another reviewer's findings. */
   private disagreement?: string
+  /** How many tool calls the trust layer's guard blocked and modified across the case's passes (#1957). */
+  private guardBlocked = 0
+  private guardModified = 0
   /** What the deterministic floor blocked in any round: a case written to be blocked passes on it. */
   private readonly floorFound: string[] = []
 
@@ -334,6 +338,14 @@ class CaseRun {
       throw error
     }
     this.deps.trial?.transcript(role, redactSecrets(result.summary))
+    // The same step as a task's run (#1957): each refusal of the trust layer is recorded, and an outage of its
+    // guard fails the case, so an evaluation measures the guarded factory.
+    for (const block of result.toolGuard?.blocks ?? [])
+      this.deps.trial?.transcript(role, `enforcement: ${block.tool}: ${redactSecrets(block.reason)}`)
+    this.guardBlocked += result.toolGuard?.blocked ?? 0
+    this.guardModified += result.toolGuard?.modified ?? 0
+    const outage = guardOutage(role, result.toolGuard)
+    if (outage) throw outage
     result = this.ownCost(harness, result)
     const cost = result.costUsd
     if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0) {
@@ -1136,6 +1148,9 @@ class CaseRun {
       reachedVerdict: this.verdictSeen,
       reviews: this.reviews,
       ...(end.failedOutput?.length ? { failedOutput: end.failedOutput } : {}),
+      ...(this.guardBlocked || this.guardModified
+        ? { toolGuard: { blocked: this.guardBlocked, modified: this.guardModified } }
+        : {}),
       ...('stopped' in end && end.agentSummary !== undefined ? { agentSummary: end.agentSummary } : {}),
     }
   }

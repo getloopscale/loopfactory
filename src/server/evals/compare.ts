@@ -57,6 +57,8 @@ export type CaseResult = {
    * nothing else tells why it decided there was nothing to do. Absent from every other case.
    */
   agentSummary?: string
+  /** How many tool calls the trust layer's guard blocked and modified in the case (#1957); absent when none. */
+  toolGuard?: { blocked: number; modified: number }
 }
 
 /** A check that failed and the redacted end of what it printed. */

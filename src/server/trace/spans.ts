@@ -38,7 +38,7 @@ export type PassTask = { id: number; repository: string; issueNumber: number; is
 
 export type PassEvent = {
   seq: number
-  kind: 'message' | 'tool_use' | 'tool_result' | 'cost' | 'error'
+  kind: 'message' | 'tool_use' | 'tool_result' | 'cost' | 'error' | 'enforcement'
   tool: string | null
   content: string
   at: Date
@@ -248,8 +248,11 @@ export function passToOtlp(run: PassRun, task: PassTask, events: PassEvent[]) {
     const to = Math.max(from, second ? second.at.getTime() : Math.min(next, Math.max(from, end)))
     const isError = first.kind === 'error'
     const failed = isError ? first : second?.kind === 'error' ? second : undefined
-    const name = first.kind === 'message' || isError ? first.kind : (first.tool ?? first.kind)
-    const isTool = first.kind !== 'message' && first.tool !== null
+    // A refusal of the trust layer is a span of its own, named for what it is, not for the tool it refused.
+    const enforced = first.kind === 'enforcement'
+    const name =
+      first.kind === 'message' || isError || enforced ? first.kind : (first.tool ?? first.kind)
+    const isTool = first.kind !== 'message' && !enforced && first.tool !== null
     return {
       traceId,
       spanId: spanIdOf(run.id, first.seq),

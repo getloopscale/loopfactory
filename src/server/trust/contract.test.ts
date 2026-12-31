@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
 
-import { TRUST_ROUTES, trustBase, trustCheck, trustHeaders, trustUrl } from './contract'
+import {
+  TRUST_ROUTES,
+  trustBase,
+  trustCheck,
+  trustEgress,
+  trustGuardUrl,
+  trustHeaders,
+  trustUrl,
+} from './contract'
 
 const TOKEN = 'loopscale_live_abc123'
 const env = (base?: string, token?: string) => ({
@@ -62,6 +70,7 @@ describe('TRUST_ROUTES', () => {
     const base = 'https://app.getloopscale.com/v1/trust'
     expect(trustUrl(base, TRUST_ROUTES.version)).toBe(`${base}/version`)
     expect(trustUrl(base, TRUST_ROUTES.validators)).toBe(`${base}/validators`)
+    expect(trustUrl(base, TRUST_ROUTES.guard)).toBe(`${base}/guard`)
     for (const route of Object.values(TRUST_ROUTES)) {
       expect(route.path.startsWith('/')).toBe(true)
       expect(route.path.startsWith('/v1')).toBe(false)
@@ -72,5 +81,27 @@ describe('TRUST_ROUTES', () => {
   it('sends the key only as a bearer token', () => {
     expect(trustHeaders(env(undefined, TOKEN))).toEqual({ authorization: `Bearer ${TOKEN}` })
     expect(trustHeaders({})).toEqual({})
+  })
+})
+
+describe('the guard from the sandbox', () => {
+  it('signs the trust host on the firewall and keeps the key out of the guard URL', () => {
+    const e = env('https://app.getloopscale.com/v1/trust', TOKEN)
+    expect(trustEgress(e)).toEqual([
+      { domain: 'app.getloopscale.com', headers: { authorization: `Bearer ${TOKEN}` } },
+    ])
+    expect(trustGuardUrl(e)).toBe('https://app.getloopscale.com/v1/trust/guard')
+    expect(trustGuardUrl(e)).not.toContain('loopscale_live_')
+  })
+
+  it('is nothing with the trust layer off', () => {
+    expect(trustEgress({})).toEqual([])
+    expect(trustGuardUrl({})).toBeUndefined()
+  })
+
+  it('refuses a base the firewall cannot sign, naming the trust layer', () => {
+    expect(() => trustEgress(env('http://127.0.0.1:8080/v1/trust', TOKEN))).toThrow(
+      /trust layer's guard needs an https/,
+    )
   })
 })

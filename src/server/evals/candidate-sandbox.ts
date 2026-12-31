@@ -6,11 +6,20 @@ import { createIsolatedSandbox, type IsolatedSandboxProvider } from '../factory/
 import { sandboxProviderFromEnv } from '../factory/sandbox-provider'
 import type { EvalCase } from './cases'
 import { readBounded } from './judge-case'
+import { trustEgress, trustGuardUrl } from '../trust/contract'
+
+/** Where the evaluation VM finds the guard's URL; `candidate-runner.ts` reads it. Never a key. */
+export const TRUST_GUARD_FILE = '/tmp/trust-guard.json'
 
 export type EvaluationAccess = {
   sandbox: IsolatedSandboxProvider
   github: string
   login: string
+  /**
+   * The trust layer's inline guard (#1957), when it is on: its URL, which the VM's Claude Code hook calls, and the
+   * rule that signs it on the VM's firewall, so an evaluation measures the guarded factory and the key stays out.
+   */
+  trust?: { url: string; egress: { domain: string; headers: Record<string, string> }[] }
 }
 
 export function evaluationAccess(env: NodeJS.ProcessEnv): EvaluationAccess {
@@ -20,7 +29,9 @@ export function evaluationAccess(env: NodeJS.ProcessEnv): EvaluationAccess {
     FACTORY_EVALUATION_CLAUDE_TOKEN: login,
   } = env
   if (!key || !github || !login) throw new Error('Missing evaluation credentials')
+  const url = trustGuardUrl(env)
   return {
+    ...(url ? { trust: { url, egress: trustEgress(env) } } : {}),
     sandbox: sandboxProviderFromEnv({
       FACTORY_SANDBOX: 'e2b',
       E2B_API_KEY: key,
@@ -55,6 +66,7 @@ export async function runCandidate(
   const egress = [
     githubEgress(access.github),
     anthropicEgress({ kind: 'subscription', secret: access.login }),
+    ...(access.trust?.egress ?? []),
     ...['registry.npmjs.org', ...c.egress].map((domain) => ({ domain })),
   ]
   const vm = await createIsolatedSandbox(
@@ -81,6 +93,8 @@ export async function runCandidate(
     await execute(fetch.join(' && '), 180_000)
     await dropGithubCredential(vm, egress)
     await backend.uploadFile('/tmp/case.json', JSON.stringify(c))
+    if (access.trust)
+      await backend.uploadFile(TRUST_GUARD_FILE, JSON.stringify({ url: access.trust.url }))
     // Fetching a SHA alone leaves no origin/<branch> for checks such as changeset status.
     const baseRef = shellEscapePosix('refs/remotes/origin/' + c.integrationBranch)
     await execute(

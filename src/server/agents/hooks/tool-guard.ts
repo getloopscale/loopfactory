@@ -1,0 +1,215 @@
+/**
+ * The trust layer's inline guard on an agent's tool calls in the sandbox (#1957): a Claude Code plugin whose
+ * `PreToolUse` and `PostToolUse` hooks send the tool's input before it runs (`direction: "tool_input"`) and its output
+ * before the agent reads it (`direction: "tool_output"`) to the guard. The hook calls the guard with no key: the
+ * sandbox's firewall attaches it (`trustEgress` in `trust/contract.ts`), so nothing in the sandbox can read it.
+ *
+ * - `block` refuses the call with the guard's reason, which the agent reads; on an output it withholds the output.
+ * - `modify` replaces the output the agent sees, in the tool's own shape: Claude Code drops a replacement whose shape
+ *   is not the tool's and uses the original, so a replacement that cannot keep the shape withholds every text
+ *   instead. A `modify` of an input refuses the call: the guard changed what the agent asked to run.
+ * - A guard that cannot be reached, or answers in another shape, refuses the call (fail closed), and the reason
+ *   names the trust layer.
+ *
+ * Every decision that is not `allow` is a line of the decision log, which the harness reads after the pass
+ * (`readToolGuardLog`). The hook lives in the sandbox, so the log is a record, not a boundary.
+ */
+
+/** Where the plugin is in the sandbox. `resetSkills` removes it with the other plugins before each pass. */
+export const TOOL_GUARD_DIR = '/tmp/factory-plugin-trust'
+
+/** How long the hook waits for the guard, in milliseconds, and how long Claude Code waits for the hook, in seconds. */
+export const TOOL_GUARD_TIMEOUT_MS = 15_000
+const HOOK_TIMEOUT_S = 30
+
+/** What the hook needs: the guard's URL, never a key, and the file it logs its decisions to. */
+export type ToolGuardConfig = { url: string; log: string; timeoutMs?: number }
+
+/** Plain JavaScript, so the sandbox needs nothing but Node 18 or later (global `fetch`). */
+export const TOOL_GUARD_SCRIPT = String.raw`#!/usr/bin/env node
+import fs from 'node:fs'
+const config = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))
+
+function log(entry) {
+  try { fs.appendFileSync(config.log, JSON.stringify(entry) + '\n') } catch { /* the decision still holds */ }
+}
+
+function sameShape(a, b) {
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((v, i) => sameShape(v, b[i]))
+  if (a !== null && typeof a === 'object') {
+    if (b === null || typeof b !== 'object' || Array.isArray(b)) return false
+    const keys = Object.keys(a)
+    return keys.length === Object.keys(b).length && keys.every((k) => Object.hasOwn(b, k) && sameShape(a[k], b[k]))
+  }
+  return a === null ? b === null : typeof a === typeof b
+}
+
+function withhold(value, note) {
+  if (typeof value === 'string') return note
+  if (Array.isArray(value)) return value.map((v) => withhold(v, note))
+  if (value !== null && typeof value === 'object') {
+    const out = {}
+    for (const [k, v] of Object.entries(value)) out[k] = withhold(v, note)
+    return out
+  }
+  return value
+}
+
+function replaced(original, text) {
+  if (typeof original === 'string') return text
+  try {
+    const parsed = JSON.parse(text)
+    if (sameShape(original, parsed)) return parsed
+  } catch { /* not the shape: withheld below */ }
+  return withhold(original, '[changed by the trust layer]')
+}
+
+async function ask(direction, tool, content) {
+  let response
+  try {
+    response = await fetch(config.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ direction, content, tool }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(config.timeoutMs || ${TOOL_GUARD_TIMEOUT_MS}),
+    })
+  } catch (error) {
+    return { down: 'it was not answered (' + (error && error.message ? error.message : String(error)) + ')' }
+  }
+  if (!response.ok) return { down: 'it answered ' + response.status }
+  let answer
+  try { answer = await response.json() } catch { return { down: 'it answered something that is not JSON' } }
+  const action = answer && answer.action
+  if (action !== 'allow' && action !== 'block' && action !== 'modify') return { down: 'it answered no action' }
+  if (action === 'modify' && typeof answer.content !== 'string') return { down: 'it answered a modify with no content' }
+  return { action, reason: typeof answer.reason === 'string' && answer.reason ? answer.reason : 'no reason given', content: answer.content }
+}
+
+function deny(reason) {
+  return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }
+}
+
+function output(value, context) {
+  return { hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: value, ...(context ? { additionalContext: context } : {}) } }
+}
+
+async function decide(call) {
+  const pre = call.hook_event_name !== 'PostToolUse'
+  const direction = pre ? 'tool_input' : 'tool_output'
+  const tool = String(call.tool_name || '')
+  const value = pre ? call.tool_input : call.tool_response
+  const content = typeof value === 'string' ? value : JSON.stringify(value === undefined ? null : value)
+  const verdict = await ask(direction, tool, content)
+  if (verdict.down) {
+    const reason = 'The trust layer could not be reached, so this tool call is refused: ' + verdict.down + '.'
+    log({ direction, tool, decision: 'unreachable', reason })
+    return pre ? deny(reason) : output(withhold(value, '[withheld: the trust layer could not be reached]'), reason)
+  }
+  if (verdict.action === 'allow') return undefined
+  if (verdict.action === 'block' || pre) {
+    const reason = verdict.action === 'block'
+      ? 'Blocked by the trust layer: ' + verdict.reason
+      : 'Blocked by the trust layer, which changed this input: ' + verdict.reason
+    log({ direction, tool, decision: 'blocked', reason })
+    return pre ? deny(reason) : output(withhold(value, '[withheld by the trust layer]'), reason)
+  }
+  log({ direction, tool, decision: 'modified', reason: verdict.reason })
+  return output(replaced(value, verdict.content))
+}
+
+let raw = ''
+process.stdin.on('data', (chunk) => { raw += chunk })
+process.stdin.on('end', async () => {
+  let call
+  try { call = JSON.parse(raw) } catch {
+    const reason = 'The trust layer could not judge this tool call: the hook could not read it.'
+    log({ direction: 'tool_input', tool: '', decision: 'unreachable', reason })
+    process.stdout.write(JSON.stringify(deny(reason)))
+    return
+  }
+  const answer = await decide(call)
+  if (answer) process.stdout.write(JSON.stringify(answer))
+})
+`
+
+/** The plugin's files, by path relative to `TOOL_GUARD_DIR`. The config holds the URL and the log, never a key. */
+export function toolGuardPluginFiles(config: ToolGuardConfig): Record<string, string> {
+  const command = `node "\${CLAUDE_PLUGIN_ROOT}/hooks/tool-guard.mjs" "\${CLAUDE_PLUGIN_ROOT}/guard.json"`
+  const hook = [{ matcher: '*', hooks: [{ type: 'command', command, timeout: HOOK_TIMEOUT_S }] }]
+  return {
+    '.claude-plugin/plugin.json': JSON.stringify({
+      name: 'factory-trust',
+      version: '1.0.0',
+      description: "The LoopScale trust layer's inline guard on the agent's tool calls",
+    }),
+    'hooks/hooks.json': JSON.stringify({ hooks: { PreToolUse: hook, PostToolUse: hook } }),
+    'hooks/tool-guard.mjs': TOOL_GUARD_SCRIPT,
+    'guard.json': JSON.stringify(config),
+  }
+}
+
+/** One call the guard refused. */
+export type ToolGuardBlock = { tool: string; reason: string }
+
+/** What the guard did during a pass, read from the hook's decision log. */
+export type ToolGuardCounts = {
+  blocked: number
+  modified: number
+  /** Calls refused because the guard could not be reached: the pass ran without it. */
+  unreachable: number
+  /** The refusals, each one an enforcement event. An outage is one too. */
+  blocks: ToolGuardBlock[]
+}
+
+/** Reads the decision log. A line that is not a decision is skipped. */
+export function readToolGuardLog(text: string): ToolGuardCounts {
+  const counts: ToolGuardCounts = { blocked: 0, modified: 0, unreachable: 0, blocks: [] }
+  for (const line of text.split('\n')) {
+    let entry: { decision?: unknown; tool?: unknown; reason?: unknown }
+    try {
+      entry = JSON.parse(line) as typeof entry
+    } catch {
+      continue
+    }
+    const tool = typeof entry?.tool === 'string' ? entry.tool : ''
+    const reason = typeof entry?.reason === 'string' ? entry.reason : ''
+    if (entry?.decision === 'blocked') {
+      counts.blocked += 1
+      counts.blocks.push({ tool, reason })
+    } else if (entry?.decision === 'unreachable') {
+      counts.unreachable += 1
+      counts.blocks.push({ tool, reason })
+    } else if (entry?.decision === 'modified') counts.modified += 1
+  }
+  return counts
+}
+
+/**
+ * A pass whose tool calls were refused because the trust layer's guard could not be reached (fail closed): the run
+ * fails with this, so a trust outage shows up as a failed run that names the trust layer, not as unguarded work.
+ */
+export class TrustGuardUnreached extends Error {
+  constructor(
+    readonly role: string,
+    readonly refused: number,
+    reason?: string,
+  ) {
+    super(
+      `the trust layer's guard could not be reached, so ${refused} tool call${refused === 1 ? '' : 's'} of the ${role} ${refused === 1 ? 'was' : 'were'} refused${reason ? `: ${reason}` : ''}`,
+    )
+    this.name = 'TrustGuardUnreached'
+  }
+}
+
+/** The outage a pass's counts report, as the error that fails its run, or undefined when the guard answered. */
+export function guardOutage(
+  role: string,
+  counts: ToolGuardCounts | undefined,
+): TrustGuardUnreached | undefined {
+  if (!counts || counts.unreachable === 0) return undefined
+  const reason = counts.blocks.find((b) =>
+    /could not be reached|could not judge/.test(b.reason),
+  )?.reason
+  return new TrustGuardUnreached(role, counts.unreachable, reason)
+}

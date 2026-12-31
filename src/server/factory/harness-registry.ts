@@ -1,9 +1,10 @@
 import { withProviderKeys } from './provider-keys'
-import { claudeCodeHarness, claudeCredentialFromEnv } from './harness-claude'
+import { claudeCodeHarness, claudeCredentialFromEnv, type ClaudeToolGuard } from './harness-claude'
 import { codexCredentialFromEnv, codexHarness } from './harness-codex'
 import { loopcodeCredentialFromEnv, loopcodeHarness } from './harness-loopcode'
 import type { HarnessOptions } from './engine-models'
 import type { CodingHarness } from './harness'
+import { trustEgress, trustGuardUrl } from '../trust/contract'
 
 /**
  * Every agent the factory can run, by name. Each is built on demand, so a missing credential only
@@ -52,10 +53,20 @@ export function defaultReviewerName(builder: string, ready: (name: string) => bo
   return REVIEWER_PREFERENCE.find((name) => name !== builder && ready(name)) ?? builder
 }
 
+/**
+ * The trust layer's inline guard for Claude Code (#1957), or nothing with the trust layer off. Codex and LoopCode
+ * get none: Codex's `PostToolUse` replaces only an MCP tool's output, and LoopCode runs a hook only once a person
+ * approved its fingerprint, so neither can mask a built-in tool's output; the run records them as unguarded.
+ */
+export function toolGuardOf(env: NodeJS.ProcessEnv): ClaudeToolGuard | undefined {
+  const url = trustGuardUrl(env)
+  return url ? { url, egress: trustEgress(env) } : undefined
+}
+
 export function harnessRegistry(env: NodeJS.ProcessEnv = process.env): HarnessRegistry {
   return {
     'claude-code': (options) =>
-      claudeCodeHarness(claudeCredentialFromEnv(withProviderKeys(env)), options),
+      claudeCodeHarness(claudeCredentialFromEnv(withProviderKeys(env)), options, toolGuardOf(env)),
     codex: (options) => codexHarness(codexCredentialFromEnv(withProviderKeys(env)), {}, options),
     loopcode: (options) =>
       loopcodeHarness(loopcodeCredentialFromEnv(withProviderKeys(env)), options),

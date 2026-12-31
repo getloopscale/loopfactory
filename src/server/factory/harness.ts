@@ -9,6 +9,7 @@ import { streams, type EgressRule, type ExecuteResult } from './sandbox'
 import type { CodingRole } from './agent-plugin'
 import type { CheckSpec } from './evidence'
 import type { AgentEvent } from './transcript'
+import type { ToolGuardCounts } from '../agents/hooks/tool-guard'
 
 /** What the builder may not touch. The review prompt reads the same list, so the two cannot drift apart. */
 export const FORBIDDEN_PATHS = ['.github/']
@@ -129,6 +130,11 @@ export type HarnessResult = {
   transient?: boolean
   /** The pass was cut at its time limit: what it wrote in the checkout is still there. */
   timedOut?: boolean
+  /**
+   * What the trust layer's inline guard did to the pass's tool calls (#1957), for a harness whose calls it guards.
+   * Absent when the guard was off.
+   */
+  toolGuard?: ToolGuardCounts
 }
 
 /** Why the provider, not the work, ended a pass: the one reading of `quota`, `unauthorized` and `transient`. */
@@ -181,6 +187,11 @@ export interface CodingHarness {
    * and the sandbox only ever gets a placeholder, so this is the one place a credential is read.
    */
   egress(): Promise<EgressRule[]>
+  /**
+   * Whether the trust layer's inline guard checks this agent's tool calls (#1957). Absent or false while the trust
+   * layer is on is an agent that runs unguarded, which the run records on its stage.
+   */
+  readonly toolGuarded?: boolean
   /**
    * Where the agent's CLI keeps its sessions, relative to `$HOME`, and nothing else: never the login. Only this
    * folder is archived. A session is found again only from the same working directory it was recorded in.

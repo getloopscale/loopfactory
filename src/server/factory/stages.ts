@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, desc, eq, inArray } from 'drizzle-orm'
 
 import type { Database } from '../db'
 import { stageEvent, task, type TaskStage } from '../db/schema'
@@ -141,5 +141,68 @@ export async function enterRunStage(
   await db.transaction(async (tx) => {
     await refuseUnlessRunMayRecord(tx as never, taskId)
     await enterStage(tx as never, taskId, stage, detail, patch)
+  })
+}
+
+/** What the trust layer's inline guard did on a stage, by the role of the passes it guarded (#1957). */
+export type ToolGuardTally = {
+  blocked: number
+  modified: number
+  /** The pass ran on an agent the guard cannot check while the trust layer is on. */
+  unguarded?: boolean
+}
+
+/**
+ * A stage's detail with a pass's guard counts added under `toolGuard`, by role. Counts already there for the role
+ * (an earlier pass of the same stage) are summed; nothing else of the detail changes.
+ */
+export function withToolGuard(
+  detail: unknown,
+  role: string,
+  counts: ToolGuardTally,
+): Record<string, unknown> {
+  const base =
+    detail && typeof detail === 'object' && !Array.isArray(detail)
+      ? (detail as Record<string, unknown>)
+      : {}
+  const recorded = (base.toolGuard ?? {}) as Record<string, Partial<ToolGuardTally>>
+  const before = recorded[role] ?? {}
+  return {
+    ...base,
+    toolGuard: {
+      ...recorded,
+      [role]: {
+        blocked: (before.blocked ?? 0) + counts.blocked,
+        modified: (before.modified ?? 0) + counts.modified,
+        ...(counts.unguarded || before.unguarded ? { unguarded: true } : {}),
+      },
+    },
+  }
+}
+
+/**
+ * Records on the task's current stage how many of a pass's tool calls the trust layer blocked and modified: the
+ * stage's latest event gets the counts in its detail (`withToolGuard`), so no new event changes the history.
+ */
+export async function addToolGuardCounts(
+  db: Pick<Database, 'transaction'>,
+  taskId: number,
+  role: string,
+  counts: ToolGuardTally,
+): Promise<void> {
+  if (counts.blocked === 0 && counts.modified === 0 && !counts.unguarded) return
+  await db.transaction(async (tx) => {
+    const [latest] = await tx
+      .select({ id: stageEvent.id, detail: stageEvent.detail })
+      .from(stageEvent)
+      .where(eq(stageEvent.taskId, taskId))
+      .orderBy(desc(stageEvent.id))
+      .limit(1)
+      .for('update')
+    if (!latest) return
+    await tx
+      .update(stageEvent)
+      .set({ detail: withToolGuard(latest.detail, role, counts) })
+      .where(eq(stageEvent.id, latest.id))
   })
 }

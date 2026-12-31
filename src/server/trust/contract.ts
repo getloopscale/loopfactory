@@ -47,6 +47,17 @@ export const TRUST_ROUTES = {
     scope: 'trust:read',
     reads: ['catalogVersion', 'validators'],
   },
+  /**
+   * The inline guard (#1957): an agent's tool input before it runs and its output before the agent reads it. Called
+   * from the sandbox by the factory's hook, never with the key: the firewall attaches it (`trustEgress`).
+   */
+  guard: {
+    method: 'POST',
+    path: '/guard',
+    scope: 'trust:read',
+    sends: ['direction', 'content', 'tool'],
+    reads: ['action', 'reason', 'content'],
+  },
 } as const satisfies Record<string, TrustRoute>
 
 function parse(value: string): URL {
@@ -122,4 +133,30 @@ export function trustUrl(
 export function trustHeaders(env: TrustEnv): Record<string, string> {
   const token = valueOf(env, TRUST_TOKEN_VARIABLE)
   return token ? { authorization: `Bearer ${token}` } : {}
+}
+
+/**
+ * The firewall rule that signs the sandbox's calls to the trust layer (#1957): the host of the base with the console
+ * key as a bearer token, attached outside the sandbox. None when the trust layer is off. Only an https base can be
+ * signed (the firewall attaches nothing over plain HTTP) and reached as a domain, so another one throws, naming the
+ * trust layer.
+ */
+export function trustEgress(
+  env: TrustEnv = process.env,
+): { domain: string; headers: Record<string, string> }[] {
+  const base = trustBase(env)
+  if (!base) return []
+  const url = new URL(base)
+  if (url.protocol !== 'https:') {
+    throw new Error(
+      `the trust layer's guard needs an https ${TRUST_BASE_VARIABLE}: the sandbox's firewall signs only https`,
+    )
+  }
+  return [{ domain: url.hostname, headers: trustHeaders(env) }]
+}
+
+/** The URL of the inline guard, with no key in it, or undefined when the trust layer is off. */
+export function trustGuardUrl(env: TrustEnv = process.env): string | undefined {
+  const base = trustBase(env)
+  return base ? trustUrl(base, TRUST_ROUTES.guard) : undefined
 }

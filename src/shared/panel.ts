@@ -887,7 +887,8 @@ export type TranscriptEvent = {
   seq: number
   role: 'builder' | 'reviewer' | 'merger'
   attempt: number
-  kind: 'message' | 'tool_use' | 'tool_result' | 'cost' | 'error'
+  /** `enforcement`: a tool call the trust layer refused, shown as a note of its own. */
+  kind: 'message' | 'tool_use' | 'tool_result' | 'cost' | 'error' | 'enforcement'
   tool: string | null
   content: string
   at: string

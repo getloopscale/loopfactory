@@ -29,6 +29,9 @@ import { Preparation } from './sandbox-prepared'
 import type { EgressRule } from './sandbox'
 import { setting } from '../db/schema'
 import type { PassCall } from './live-conversation'
+import type { CodingHarness, HarnessResult } from './harness'
+import type { AgentEvent } from './transcript'
+import { TrustGuardUnreached } from '../agents/hooks/tool-guard'
 
 const enterMerge = vi.hoisted(() => vi.fn(async () => {}))
 vi.mock('./merge-task', async (original) => ({
@@ -38,6 +41,7 @@ vi.mock('./merge-task', async (original) => ({
 
 const stages = vi.hoisted(() => ({
   entered: [] as { stage: string; detail?: object; patch?: object }[],
+  guarded: [] as { role: string; counts: object }[],
 }))
 vi.mock('./stages', async (original) => ({
   ...(await original<typeof import('./stages')>()),
@@ -48,6 +52,8 @@ vi.mock('./stages', async (original) => ({
     detail?: object,
     patch?: object,
   ) => void stages.entered.push({ stage, detail, ...(patch ? { patch } : {}) }),
+  addToolGuardCounts: async (_db: unknown, _task: number, role: string, counts: object) =>
+    void stages.guarded.push({ role, counts }),
 }))
 
 const NOW = 1_800_000_000_000
@@ -2011,5 +2017,125 @@ describe('a push to an open pull request of a repository that keeps its merge', 
     const { draft, held } = pushing(delivery, url)
     await draft()
     expect(held()).toBe(0)
+  })
+})
+
+/** A Run with only what `settle` touches, and an agent whose pass ends with `result`. */
+function guardedRun(result: HarnessResult, toolGuarded = true) {
+  const chain: Record<string, unknown> = {
+    values: () => Object.assign(Promise.resolve(), { returning: async () => [{ id: 1 }] }),
+    set: () => chain,
+    where: async () => undefined,
+  }
+  const run = runWithBuiltinSkills()
+  run.c = {
+    deps: {
+      db: {
+        insert: () => chain,
+        update: () => chain,
+        select: () => ({ from: () => ({ where: async () => [] }) }),
+      },
+    },
+    row: { repository: 'o/r' },
+    taskId: 1,
+    state: { current: 'build' },
+    token: 'github-1',
+  }
+  run.cost = 0
+  const events: AgentEvent[] = []
+  run.transcript = {
+    sink: () => (event: AgentEvent) => void events.push(event),
+    drain: async () => {},
+    flush: async () => {},
+    last: 0,
+  }
+  const agent = {
+    name: 'claude-code',
+    toolGuarded,
+    egress: async () => [],
+    run: async () => result,
+  } as unknown as CodingHarness
+  const settle = () =>
+    (
+      run as unknown as {
+        settle: (
+          who: CodingHarness,
+          role: 'builder',
+          attempt: number,
+          call: PassCall,
+        ) => Promise<HarnessResult>
+      }
+    ).settle(agent, 'builder', 1, () => agent.run(new FakeBackend(() => undefined), {} as never))
+  return { settle, events }
+}
+
+describe('the trust layer guard on a pass (#1957)', () => {
+  beforeEach(() => {
+    stages.guarded.length = 0
+  })
+
+  it('records each block as an enforcement event and the counts on the stage', async () => {
+    const { settle, events } = guardedRun({
+      ok: true,
+      summary: 'done',
+      toolGuard: {
+        blocked: 1,
+        modified: 2,
+        unreachable: 0,
+        blocks: [
+          { tool: 'Bash', reason: 'Blocked by the trust layer: a destructive shell command' },
+        ],
+      },
+    })
+    expect(await settle()).toMatchObject({ ok: true })
+    expect(events).toEqual([
+      {
+        kind: 'enforcement',
+        tool: 'Bash',
+        content: 'Blocked by the trust layer: a destructive shell command',
+      },
+    ])
+    expect(stages.guarded).toEqual([{ role: 'builder', counts: { blocked: 1, modified: 2 } }])
+  })
+
+  it('fails the run naming the trust layer when the guard was down', async () => {
+    const reason =
+      'The trust layer could not be reached, so this tool call is refused: it answered 503.'
+    const { settle, events } = guardedRun({
+      ok: true,
+      summary: 'done',
+      toolGuard: {
+        blocked: 0,
+        modified: 0,
+        unreachable: 2,
+        blocks: [
+          { tool: 'Bash', reason },
+          { tool: 'Read', reason },
+        ],
+      },
+    })
+    const failure = await settle().catch((e: unknown) => e)
+    expect(failure).toBeInstanceOf(TrustGuardUnreached)
+    expect(String(failure)).toMatch(
+      /trust layer's guard could not be reached, so 2 tool calls of the builder were refused/,
+    )
+    expect(events.map((e) => e.kind)).toEqual(['enforcement', 'enforcement'])
+  })
+
+  it('records nothing for an unguarded pass with the trust layer off, and marks one with it on', async () => {
+    expect(await guardedRun({ ok: true, summary: 'done' }, false).settle()).toMatchObject({
+      ok: true,
+    })
+    expect(stages.guarded).toEqual([])
+    vi.stubEnv('FACTORY_TRUST_BASE_URL', 'https://app.getloopscale.com/v1/trust')
+    vi.stubEnv('FACTORY_TRUST_TOKEN', 'loopscale_live_abc123')
+    try {
+      await guardedRun({ ok: true, summary: 'done' }, false).settle()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+    expect(stages.guarded).toEqual([
+      { role: 'builder', counts: { blocked: 0, modified: 0, unguarded: true } },
+    ])
   })
 })

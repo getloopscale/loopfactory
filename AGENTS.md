@@ -815,6 +815,20 @@ reads that file, not a convention.
   (`trustCheck` in `trust/contract.ts`); with neither set nothing calls it. Every call is an entry of `TRUST_ROUTES`
   and goes through `trust/client.ts`: the key only as a bearer token, no key in any error, and a 429 or a 503 with
   `Retry-After` is `TrustRateLimited`, a wait. The doctor's `trust` item names the build `GET version` answered.
+- **An agent's tool calls in the sandbox pass the trust layer's inline guard (#1957).** With the trust layer on,
+  `harnessRegistry` builds Claude Code with `toolGuardOf(env)`: `installClaude` writes the `factory-trust` plugin
+  (`agents/hooks/tool-guard.ts`) on every pass, whose `PreToolUse` and `PostToolUse` hooks POST the tool's input
+  (`tool_input`) and output (`tool_output`) to `TRUST_ROUTES.guard` with no key: the trust host is on the
+  sandbox's allowlist and the firewall attaches `Authorization: Bearer` (`trustEgress`), so only an https base works.
+  A `block` refuses the call with the guard's reason; a `modify` of an output replaces it through
+  `updatedToolOutput`, which must keep the tool's shape (Claude Code uses the original otherwise), so a replacement
+  that cannot is withheld; a `modify` of an input refuses the call. A guard that cannot be reached refuses the call
+  (fail closed). The hook logs each decision; `Run.settle` turns each refusal into an `enforcement` transcript event,
+  adds the counts to the current stage's detail (`toolGuard` by role, `addToolGuardCounts`), and fails the run with
+  `TrustGuardUnreached` after an outage. `run-case.ts` takes the same step, and the evaluation VM's firewall signs the
+  guard (`candidate-sandbox.ts`). Codex and LoopCode run unguarded, recorded as `unguarded` on the stage: Codex's
+  `PostToolUse` replaces only an MCP tool's output, and LoopCode runs a hook only once a person approved its
+  fingerprint.
 - **A finished agent pass is exported to Looptrace by the `export-trace` job, never by the run.** `recordPass`
   (`trace/record.ts`) stores the `agent_run` row and, only when `FACTORY_TRACE_BASE_URL` is set, queues the job under
   `trace-<run id>`; `trace/spans.ts` turns the stored, redacted steps into OTLP JSON with ids derived from the run and

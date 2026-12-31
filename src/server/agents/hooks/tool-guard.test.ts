@@ -1,0 +1,214 @@
+import { spawn } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+
+import { readToolGuardLog, toolGuardPluginFiles, TOOL_GUARD_SCRIPT } from './tool-guard'
+
+const FAKE_TOKEN = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'
+
+type Answer = (body: { direction: string; content: string; tool: string }) => unknown
+
+let server: Server
+let answer: Answer | 'down' | number
+let seen: { body: { direction: string; content: string; tool: string }; authorization?: string }[]
+let dir: string
+let url: string
+
+beforeEach(async () => {
+  seen = []
+  answer = () => ({ action: 'allow' })
+  server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    let raw = ''
+    req.on('data', (c) => (raw += c))
+    req.on('end', () => {
+      const body = JSON.parse(raw)
+      seen.push({ body, authorization: req.headers.authorization })
+      if (typeof answer === 'number') {
+        res.writeHead(answer)
+        res.end()
+        return
+      }
+      if (answer === 'down') return
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(answer(body)))
+    })
+  })
+  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
+  url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/trust/guard`
+  dir = mkdtempSync(join(tmpdir(), 'tool-guard-'))
+})
+
+afterEach(async () => {
+  server.closeAllConnections()
+  await new Promise<void>((ok) => server.close(() => ok()))
+  rmSync(dir, { recursive: true, force: true })
+})
+
+/** Runs the hook as Claude Code does: the call on stdin, the answer on stdout. */
+async function hook(call: unknown, config: Partial<{ url: string; timeoutMs: number }> = {}) {
+  const files = toolGuardPluginFiles({ url, log: join(dir, 'log.jsonl'), ...config })
+  writeFileSync(join(dir, 'tool-guard.mjs'), files['hooks/tool-guard.mjs'])
+  writeFileSync(join(dir, 'guard.json'), files['guard.json'])
+  const child = spawn(process.execPath, [join(dir, 'tool-guard.mjs'), join(dir, 'guard.json')])
+  let out = ''
+  child.stdout.on('data', (c) => (out += c))
+  child.stdin.end(JSON.stringify(call))
+  const code = await new Promise<number | null>((ok) => child.on('close', ok))
+  expect(code).toBe(0)
+  const log = existsSync(join(dir, 'log.jsonl')) ? readFileSync(join(dir, 'log.jsonl'), 'utf8') : ''
+  return { answer: out ? JSON.parse(out) : undefined, log: readToolGuardLog(log) }
+}
+
+const bash = (command: string) => ({
+  hook_event_name: 'PreToolUse',
+  tool_name: 'Bash',
+  tool_input: { command },
+})
+
+describe('the tool guard hook', () => {
+  it('lets an allowed call run, sending the input with no key of its own', async () => {
+    const { answer: out, log } = await hook(bash('ls'))
+    expect(out).toBeUndefined()
+    expect(seen).toEqual([
+      {
+        body: { direction: 'tool_input', tool: 'Bash', content: JSON.stringify({ command: 'ls' }) },
+        authorization: undefined,
+      },
+    ])
+    expect(log).toEqual({ blocked: 0, modified: 0, unreachable: 0, blocks: [] })
+  })
+
+  it("refuses rm -rf / with the guard's reason", async () => {
+    answer = (body) =>
+      body.content.includes('rm -rf /')
+        ? { action: 'block', reason: 'a destructive shell command' }
+        : { action: 'allow' }
+    const { answer: out, log } = await hook(bash('rm -rf /'))
+    expect(out).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: 'Blocked by the trust layer: a destructive shell command',
+      },
+    })
+    expect(log.blocked).toBe(1)
+    expect(log.blocks).toEqual([
+      { tool: 'Bash', reason: 'Blocked by the trust layer: a destructive shell command' },
+    ])
+  })
+
+  it('refuses an input the guard changed', async () => {
+    answer = () => ({ action: 'modify', content: '{"command":"echo [masked]"}', reason: 'a key' })
+    const { answer: out, log } = await hook(bash(`echo ${FAKE_TOKEN}`))
+    expect(out.hookSpecificOutput.permissionDecision).toBe('deny')
+    expect(out.hookSpecificOutput.permissionDecisionReason).toMatch(/trust layer/)
+    expect(log.blocked).toBe(1)
+  })
+
+  it('masks a token in Bash output keeping its shape', async () => {
+    answer = (body) => ({
+      action: 'modify',
+      reason: 'credential-mask',
+      content: body.content.replaceAll(FAKE_TOKEN, '[REDACTED]'),
+    })
+    const response = { stdout: `token=${FAKE_TOKEN}\n`, stderr: '', interrupted: false }
+    const { answer: out, log } = await hook({
+      hook_event_name: 'PostToolUse',
+      tool_name: 'Bash',
+      tool_input: { command: 'cat .env' },
+      tool_response: response,
+    })
+    expect(seen[0].body.direction).toBe('tool_output')
+    expect(out).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PostToolUse',
+        updatedToolOutput: { stdout: 'token=[REDACTED]\n', stderr: '', interrupted: false },
+      },
+    })
+    expect(JSON.stringify(out)).not.toContain(FAKE_TOKEN)
+    expect(log).toMatchObject({ blocked: 0, modified: 1 })
+  })
+
+  it('masks a Read result', async () => {
+    answer = (body) => ({
+      action: 'modify',
+      content: body.content.replaceAll(FAKE_TOKEN, '[REDACTED]'),
+    })
+    const response = {
+      type: 'text',
+      file: { filePath: '/work/.env', content: `KEY=${FAKE_TOKEN}`, numLines: 1, totalLines: 1 },
+    }
+    const { answer: out } = await hook({
+      hook_event_name: 'PostToolUse',
+      tool_name: 'Read',
+      tool_response: response,
+    })
+    expect(out.hookSpecificOutput.updatedToolOutput).toEqual({
+      ...response,
+      file: { ...response.file, content: 'KEY=[REDACTED]' },
+    })
+  })
+
+  it('withholds output it cannot map back', async () => {
+    answer = () => ({ action: 'modify', content: 'something else entirely' })
+    const { answer: out } = await hook({
+      hook_event_name: 'PostToolUse',
+      tool_name: 'Bash',
+      tool_response: { stdout: FAKE_TOKEN, stderr: '', interrupted: false },
+    })
+    expect(out.hookSpecificOutput.updatedToolOutput).toEqual({
+      stdout: '[changed by the trust layer]',
+      stderr: '[changed by the trust layer]',
+      interrupted: false,
+    })
+  })
+
+  it('withholds a blocked output and says why', async () => {
+    answer = () => ({ action: 'block', reason: 'prohibited content' })
+    const { answer: out, log } = await hook({
+      hook_event_name: 'PostToolUse',
+      tool_name: 'Bash',
+      tool_response: { stdout: 'bad', stderr: '', interrupted: false },
+    })
+    expect(out.hookSpecificOutput.updatedToolOutput.stdout).toBe('[withheld by the trust layer]')
+    expect(out.hookSpecificOutput.additionalContext).toBe(
+      'Blocked by the trust layer: prohibited content',
+    )
+    expect(log.blocked).toBe(1)
+  })
+
+  it('refuses the call when the guard is down, naming the trust layer', async () => {
+    const closed = `http://127.0.0.1:1/v1/trust/guard`
+    const { answer: out, log } = await hook(bash('ls'), { url: closed })
+    expect(out.hookSpecificOutput.permissionDecision).toBe('deny')
+    expect(out.hookSpecificOutput.permissionDecisionReason).toMatch(
+      /^The trust layer could not be reached, so this tool call is refused/,
+    )
+    expect(log.unreachable).toBe(1)
+  })
+
+  it('refuses the call when the guard answers an error or times out', async () => {
+    answer = 503
+    expect((await hook(bash('ls'))).answer.hookSpecificOutput.permissionDecisionReason).toMatch(
+      /could not be reached.*answered 503/,
+    )
+    answer = () => ({ nothing: true })
+    expect((await hook(bash('ls'))).answer.hookSpecificOutput.permissionDecision).toBe('deny')
+    answer = 'down'
+    const slow = await hook(bash('ls'), { timeoutMs: 300 })
+    expect(slow.answer.hookSpecificOutput.permissionDecision).toBe('deny')
+  })
+
+  it('holds no key in the plugin it writes', () => {
+    const files = toolGuardPluginFiles({ url, log: '/tmp/x.jsonl' })
+    expect(JSON.stringify(files)).not.toMatch(/loopscale_live_|authorization/i)
+    expect(JSON.parse(files['hooks/hooks.json']).hooks).toHaveProperty('PreToolUse')
+    expect(JSON.parse(files['hooks/hooks.json']).hooks).toHaveProperty('PostToolUse')
+    expect(TOOL_GUARD_SCRIPT.startsWith('#!/usr/bin/env node')).toBe(true)
+  })
+})

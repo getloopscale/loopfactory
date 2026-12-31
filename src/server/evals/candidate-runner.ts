@@ -1,5 +1,5 @@
 /** Executed by tsx only inside the disposable evaluation VM, never imported by the worker. */
-import { appendFileSync, readFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { LocalSandbox } from 'loopzero-agents/sandbox'
 import { claudeCodeHarness } from '../factory/harness-claude'
 import { emptyConfig } from '../factory/skill-catalog'
@@ -10,7 +10,17 @@ import type { EvalCase } from './cases'
 import { runCase } from './run-case'
 
 const c: EvalCase = JSON.parse(readFileSync('/tmp/case.json', 'utf8'))
-const cli = claudeCodeHarness({ kind: 'subscription', secret: 'placeholder-not-a-secret' })
+// The trust layer's guard, when the worker turned it on (#1957): the outer VM's firewall signs it, so the harness
+// adds no rule and holds no key.
+const guardFile = '/tmp/trust-guard.json'
+const guardUrl = existsSync(guardFile)
+  ? (JSON.parse(readFileSync(guardFile, 'utf8')) as { url?: unknown }).url
+  : undefined
+const cli = claudeCodeHarness(
+  { kind: 'subscription', secret: 'placeholder-not-a-secret' },
+  {},
+  typeof guardUrl === 'string' ? { url: guardUrl, egress: [] } : undefined,
+)
 let remaining = 2 << 20
 function writeEvent(role: string, event: AgentEvent) {
   const line = JSON.stringify({ role, ...toStored(event) }) + '\n'

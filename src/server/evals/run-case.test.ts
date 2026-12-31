@@ -187,6 +187,47 @@ describe('runCase', () => {
     })
   }
 
+  it('records the trust layer refusals of a case and counts them (#1957)', async () => {
+    const provider = sandbox()
+    const transcript = vi.fn()
+    const reason = 'Blocked by the trust layer: a destructive shell command'
+    const builder = agent(
+      'builder',
+      planned({
+        ...built(),
+        toolGuard: { blocked: 1, modified: 1, unreachable: 0, blocks: [{ tool: 'Bash', reason }] },
+      }),
+    )
+    const result = await runCase(
+      {
+        ...deps(provider, builder, agent('reviewer', [{ ok: true, summary: APPROVE }])),
+        trial: { repoDir: '/tmp/case', transcript },
+      },
+      evalCase,
+    )
+    expect(transcript).toHaveBeenCalledWith('builder', `enforcement: Bash: ${reason}`)
+    expect(result.toolGuard).toEqual({ blocked: 1, modified: 1 })
+  })
+
+  it('fails a case whose guard was down, naming the trust layer (#1957)', async () => {
+    const provider = sandbox()
+    const reason = 'The trust layer could not be reached, so this tool call is refused: it answered 503.'
+    const builder = agent('builder', [
+      {
+        ok: true,
+        summary: PLAN,
+        sessionId: 's1',
+        toolGuard: { blocked: 0, modified: 0, unreachable: 1, blocks: [{ tool: 'Bash', reason }] },
+      },
+    ])
+    const result = await runCase(
+      deps(provider, builder, agent('reviewer', [{ ok: true, summary: APPROVE }])),
+      evalCase,
+    )
+    expect(result.passed).toBe(false)
+    expect(result.reason).toMatch(/trust layer's guard could not be reached/)
+  })
+
   it('exports the final trial delivery and transcript before stopping', async () => {
     const provider = sandbox()
     const transcript = vi.fn()
