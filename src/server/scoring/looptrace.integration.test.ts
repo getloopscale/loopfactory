@@ -125,6 +125,8 @@ function evaluatorRecord(name: string, over: Record<string, unknown> = {}) {
   }
 }
 
+/** The delete-only key, `FACTORY_TRACE_DELETE_TOKEN` (#1925). */
+const DELETE_KEY = 'loopscale_live_delete'
 type Seen = { method: string; path: string; auth: string | undefined; body: unknown }
 
 let server: Server
@@ -198,6 +200,14 @@ beforeEach(async () => {
       const body = raw ? (JSON.parse(raw) as unknown) : undefined
       seen.push({ method: req.method!, path, auth: req.headers.authorization, body })
       res.setHeader('content-type', 'application/json')
+      // The Console checks a key's scope by method (#1925): only the delete key deletes, and it does nothing else.
+      const deleting = req.method === 'DELETE'
+      const withDeleteKey = req.headers.authorization === `Bearer ${DELETE_KEY}`
+      if (deleting !== withDeleteKey) {
+        res.statusCode = 403
+        res.end('{"code":"FORBIDDEN","message":"the key lacks the scope"}')
+        return
+      }
       if (req.method === 'POST' && path === '/v1/lens/evaluators') {
         const made = evaluator((body as { name: string }).name)
         held.set(made.name, made)
@@ -292,7 +302,7 @@ beforeEach(async () => {
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
   process.env.FACTORY_TRACE_BASE_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/lens`
   process.env.FACTORY_TRACE_TOKEN = 'loopscale_live_test'
-  process.env.FACTORY_TRACE_DELETE_TOKEN = 'loopscale_live_delete'
+  process.env.FACTORY_TRACE_DELETE_TOKEN = DELETE_KEY
   process.env.FACTORY_LOOPTRACE_JUDGE_KEY_ENV = 'LOOPTRACE_JUDGE_KEY_DECISIONS'
 })
 
@@ -708,7 +718,7 @@ describe("a person's label reaches LoopTrace as a human annotation (#1890)", () 
     expect(annotationCalls().at(-1)).toEqual({
       method: 'DELETE',
       path: `/v1/lens/traces/${traceIdOf(runId)}/annotations`,
-      auth: 'Bearer loopscale_live_test',
+      auth: `Bearer ${DELETE_KEY}`,
       body: undefined,
     })
     expect(annotationCalls()).toHaveLength(2)
@@ -731,13 +741,14 @@ describe("a person's label reaches LoopTrace as a human annotation (#1890)", () 
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ ...key, label: 'partial' }),
       })
+    const deleteKey = { authorization: `Bearer ${DELETE_KEY}` }
     const held = () =>
       annotations.has(annotationAt(traceIdOf(runId), key.spanId, key.name, 'HUMAN'))
     await post()
     // The key in a body is ignored: the route deletes the trace's `feedback` annotation, and answers 200.
     const inBody = await fetch(at, {
       method: 'DELETE',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...deleteKey },
       body: JSON.stringify(key),
     })
     expect(inBody.status).toBe(200)
@@ -745,14 +756,15 @@ describe("a person's label reaches LoopTrace as a human annotation (#1890)", () 
     for (const missing of ['name', 'spanId'] as const) {
       const partial = new URLSearchParams(key)
       partial.delete(missing)
-      await fetch(`${at}?${partial}`, { method: 'DELETE' })
+      await fetch(`${at}?${partial}`, { method: 'DELETE', headers: deleteKey })
       expect(held()).toBe(true)
     }
     await fetch(`${at}?${new URLSearchParams({ ...key, annotatorKind: 'LLM' })}`, {
       method: 'DELETE',
+      headers: deleteKey,
     })
     expect(held()).toBe(true)
-    await fetch(`${at}?${new URLSearchParams(key)}`, { method: 'DELETE' })
+    await fetch(`${at}?${new URLSearchParams(key)}`, { method: 'DELETE', headers: deleteKey })
     expect(held()).toBe(false)
   })
 

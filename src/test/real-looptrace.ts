@@ -205,7 +205,9 @@ export async function startLoopTrace(options: { allowedHosts: string[] }): Promi
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${bootstrap}` },
           body: JSON.stringify({
-            name: `loopfactory-drill-${workspace}-${scopes.join('+')}`,
+            // The pinned image refuses (400) a key name with characters outside letters, digits and `-`, such
+            // as the `:` of a scope, so the name says which key it is in that shape (#1925).
+            name: `loopfactory-drill-${workspace}${scopes.includes('observability:delete') ? '-delete' : ''}`,
             scopes,
             workspace_id: workspace,
           }),
