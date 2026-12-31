@@ -295,6 +295,8 @@ export const en = {
     },
     recent: { heading: 'Latest decisions', all: 'all' },
     columns: { task: 'Task', now: 'What happens now', cost: 'Cost' },
+    filterBy: (lane: string) => `Show only the tasks at ${lane}`,
+    filteredEmpty: 'No task at this station.',
     lanesShort: {
       queue: 'Queue',
       build: 'Build',

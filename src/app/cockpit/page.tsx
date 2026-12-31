@@ -20,7 +20,15 @@ import { TaskDock } from '../components/TaskDock'
 import { TaskDetailView } from '../components/TaskDetail'
 import { useCopy } from '../lib/copy'
 import { useWidth } from '../lib/media'
-import { shortRepository, splitInbox, stateOf, type CockpitState } from '../lib/cockpit'
+import {
+  LANES,
+  laneOf,
+  shortRepository,
+  splitInbox,
+  stateOf,
+  type CockpitState,
+  type Lane,
+} from '../lib/cockpit'
 import { ItemId } from '../components/ui/ItemId'
 import { ago, stepLine } from '../lib/format'
 import { useResource } from '../lib/live'
@@ -63,7 +71,24 @@ export default function FloorPage() {
   })
   const [params, setParams] = useSearchParams()
   const open = Number(params.get('task')) || undefined
-  const close = useCallback(() => setParams({}), [setParams])
+  /** Changes one key of the address and keeps the others, so closing a task keeps the station filter. */
+  const setParam = useCallback(
+    (key: string, value: string | null) =>
+      setParams(
+        (current) => {
+          const next = new URLSearchParams(current)
+          if (value === null) next.delete(key)
+          else next.set(key, value)
+          return next
+        },
+        { replace: true },
+      ),
+    [setParams],
+  )
+  const close = useCallback(() => setParam('task', null), [setParam])
+  // The station the line is filtered to, kept in the address where a reload or a shared link finds it.
+  const lane = LANES.find((each) => each === params.get('station')) ?? null
+  const setLane = useCallback((next: Lane | null) => setParam('station', next), [setParam])
   // With room for both, the task is docked beside the line, in the place of the day's column.
   const docked = useWidth() === 'expanded' && open !== undefined
 
@@ -84,10 +109,11 @@ export default function FloorPage() {
     const seen = new Map((tasks.data?.tasks ?? []).map((task) => [task.id, task]))
     for (const item of asked.values())
       if (!seen.has(item.task.id)) seen.set(item.task.id, item.task)
-    for (const task of seen.values()) by[stateOf(task, waits)].push(task)
+    for (const task of seen.values())
+      if (lane === null || laneOf(task) === lane) by[stateOf(task, waits)].push(task)
     for (const state of SECTIONS) by[state].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     return by
-  }, [tasks.data, asked])
+  }, [tasks.data, asked, lane])
   const decided = useMemo(() => {
     const latest = new Map<number, CoordinatorActionView>()
     for (const row of feed.data?.actions ?? [])
@@ -150,7 +176,7 @@ export default function FloorPage() {
           className={
             docked
               ? 'flex min-h-0 flex-1 flex-col'
-              : 'grid items-start gap-4 min-[1760px]:min-h-0 min-[1760px]:flex-1 min-[1760px]:grid-cols-[minmax(0,1fr)_21rem] min-[1760px]:grid-rows-[minmax(0,1fr)] min-[1760px]:items-stretch'
+              : 'grid grid-cols-[minmax(0,1fr)] items-start gap-4 min-[1760px]:min-h-0 min-[1760px]:flex-1 min-[1760px]:grid-cols-[minmax(0,1fr)_21rem] min-[1760px]:grid-rows-[minmax(0,1fr)] min-[1760px]:items-stretch'
           }
         >
           <div
@@ -158,14 +184,16 @@ export default function FloorPage() {
           >
             <div className={LINE_MIN_WIDTH}>
               <div className="sticky top-0 z-10 bg-card">
-                <LineHeader />
+                <LineHeader lane={lane} onLane={setLane} />
               </div>
               {tasks.data ? (
                 SECTIONS.map((state) => {
                   const rows = groups[state]
+                  // Filtered to one station, a group with nothing there is left out rather than shown empty.
+                  if (lane !== null && rows.length === 0) return null
                   const shown = state === 'delivered' ? rows.slice(0, DELIVERIES) : rows
                   const count =
-                    state === 'delivered'
+                    state === 'delivered' && lane === null
                       ? Math.max(tasks.data?.deliveredTotal ?? 0, rows.length)
                       : rows.length
                   return (
@@ -196,6 +224,9 @@ export default function FloorPage() {
               ) : (
                 <p className="px-4 py-6 text-sm text-muted-foreground">{t.layout.loading}</p>
               )}
+              {tasks.data && lane !== null && SECTIONS.every((state) => !groups[state].length) ? (
+                <p className="px-4 py-6 text-sm text-muted-foreground">{t.cockpit.filteredEmpty}</p>
+              ) : null}
             </div>
           </div>
 
@@ -203,7 +234,7 @@ export default function FloorPage() {
             className={
               docked
                 ? 'hidden'
-                : 'grid items-start gap-4 lg:grid-cols-3 min-[1760px]:block min-[1760px]:min-h-0 min-[1760px]:space-y-4 min-[1760px]:overflow-y-auto'
+                : 'grid grid-cols-[minmax(0,1fr)] items-start gap-4 lg:grid-cols-3 min-[1760px]:block min-[1760px]:min-h-0 min-[1760px]:space-y-4 min-[1760px]:overflow-y-auto'
             }
           >
             <section className="rounded-xl border border-border bg-card">

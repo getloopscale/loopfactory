@@ -5,7 +5,7 @@ import { MetaLine } from 'loopzero-ui/meta-line'
 
 import type { TaskCard } from '../../../shared/panel'
 import { useCopy } from '../../lib/copy'
-import { LANES, laneOf, shortRepository, type CockpitState } from '../../lib/cockpit'
+import { LANES, laneOf, shortRepository, type CockpitState, type Lane } from '../../lib/cockpit'
 import { ItemId } from '../ui/ItemId'
 import { ago, money } from '../../lib/format'
 
@@ -37,8 +37,14 @@ const GLYPH: Record<CockpitState, string> = {
   delivered: 'stroke-success',
 }
 
-/** The names of the stations, once, above every row. */
-export function LineHeader() {
+/**
+ * The names of the stations, once, above every row. Each one is a filter: pressing it keeps only the tasks at
+ * that station, and pressing it again shows them all.
+ */
+export function LineHeader({
+  lane,
+  onLane,
+}: { lane?: Lane | null; onLane?: (lane: Lane | null) => void } = {}) {
   const { t } = useCopy()
   return (
     <div
@@ -46,15 +52,30 @@ export function LineHeader() {
     >
       <span>{t.cockpit.columns.task}</span>
       <span className="grid grid-cols-7">
-        {LANES.map((lane) => {
-          const Icon = LANE_ICON[lane]
-          return (
-            <span
-              key={lane}
-              className="flex flex-col items-center gap-1 normal-case tracking-normal"
-            >
+        {LANES.map((each) => {
+          const Icon = LANE_ICON[each]
+          const pressed = lane === each
+          const label = (
+            <>
               <Icon aria-hidden className="size-3.5" />
-              {t.cockpit.lanesShort[lane]}
+              {t.cockpit.lanesShort[each]}
+            </>
+          )
+          const shape = 'flex flex-col items-center gap-1 normal-case tracking-normal'
+          return onLane ? (
+            <button
+              key={each}
+              type="button"
+              aria-pressed={pressed}
+              title={t.cockpit.filterBy(t.cockpit.lanes[each])}
+              onClick={() => onLane(pressed ? null : each)}
+              className={`${shape} rounded-md py-0.5 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${pressed ? 'bg-muted text-foreground' : ''}`}
+            >
+              {label}
+            </button>
+          ) : (
+            <span key={each} className={shape}>
+              {label}
             </span>
           )
         })}
@@ -158,13 +179,17 @@ export function LineRow({
   const seen = task.working?.step === 'checks' ? null : (task.working ?? task.lastAgent)
   const Step = task.working ? STEP_ICON[task.working.step] : null
   // The row whose task is open beside the line.
-  const current = useSearchParams()[0].get('task') === String(task.id)
+  const [params] = useSearchParams()
+  const current = params.get('task') === String(task.id)
+  // Opening a task keeps the rest of the address, such as the station the line is filtered to.
+  const opening = new URLSearchParams(params)
+  opening.set('task', String(task.id))
   return (
     <li
       className={`border-b border-border last:border-b-0 hover:bg-muted/40 ${current ? 'bg-muted/60' : ''}`}
     >
       <Link
-        to={{ search: `?task=${task.id}` }}
+        to={{ search: `?${opening.toString()}` }}
         aria-current={current ? 'true' : undefined}
         className={`${COLUMNS} px-4 py-2.5 focus-visible:outline-2 focus-visible:outline-ring`}
       >
