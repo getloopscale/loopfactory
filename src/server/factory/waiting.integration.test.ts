@@ -129,11 +129,15 @@ it('with answers off takes only the recorded coordinator comment with the marker
     createdAt: new Date(+ASKED + 1),
   }
   const body = answerMarker(q.id) + ' use blue'
-  api.listIssueComments = async () => [
-    { ...comment, id: '42', body },
-    { ...comment, id: '43', body: answerMarker(q.id) + ' unrelated' },
-    { ...comment, id: '44', authorType: 'User', association: 'OWNER', body: 'ordinary' },
-  ]
+  // The pass reads the repository's comments in one listing (#1926); the seeded task's issue is #1.
+  api.listRepositoryIssueComments = async () => ({
+    complete: true,
+    comments: [
+      { ...comment, id: '42', body },
+      { ...comment, id: '43', body: answerMarker(q.id) + ' unrelated' },
+      { ...comment, id: '44', authorType: 'User', association: 'OWNER', body: 'ordinary' },
+    ].map((c) => ({ ...c, issueNumber: 1 })),
+  })
   const queued: number[] = []
   const result = await pollAnswers({
     db,

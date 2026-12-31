@@ -16,6 +16,7 @@ import {
   task,
 } from '../db/schema'
 import { validBranch } from '../factory/repo-config'
+import { RateLimited } from '../github/rate-limit'
 
 import { askedOf, staleReason, stillSays, type IssueReader } from './current-issue'
 import { repositoryOf, decideIngress, type IngressDecision, type RoutedIntent } from './decide'
@@ -111,6 +112,50 @@ export async function recordDelivery(
   /** Reads the issue as it is now. Without it, a delivery is applied from its payload alone. */
   readIssue?: IssueReader,
 ): Promise<RecordResult> {
+  try {
+    return await applyDelivery(db, delivery, onTaskCreated, reactions, onReviewDue, readIssue)
+  } catch (error) {
+    if (!(error instanceof RateLimited)) throw error
+    // A spent budget loses no delivery and fails no webhook (#1926): it is recorded as deferred, and a later pass
+    // (`replayDeferred`) applies it again once GitHub can be asked.
+    const reason = `GitHub's rate limit is spent until ${error.resetAt.toISOString()}: the delivery is applied again by a later pass`
+    const [row] = await db
+      .insert(ingress)
+      .values({
+        deliveryId: delivery.deliveryId,
+        event: delivery.event,
+        repository: repositoryOf(delivery.payload) ?? null,
+        payload: delivery.payload,
+        outcome: 'ignored',
+        code: DEFERRED_READ,
+        reason,
+      })
+      // A deferred delivery that a later pass found refused again stays deferred, with the new reset.
+      .onConflictDoUpdate({
+        target: ingress.deliveryId,
+        set: { reason },
+        setWhere: eq(ingress.code, DEFERRED_READ),
+      })
+      .returning({ id: ingress.id })
+    console.warn(
+      JSON.stringify({ event: 'delivery_deferred', deliveryId: delivery.deliveryId, reason }),
+    )
+    if (!row) return { status: 'duplicate' }
+    return { status: 'ignored', code: DEFERRED_READ, reason }
+  }
+}
+
+/** The code of a delivery recorded while GitHub's rate limit was spent: `replayDeferred` applies it again. */
+export const DEFERRED_READ = 'issue_read_deferred'
+
+async function applyDelivery(
+  db: Database,
+  delivery: Delivery,
+  onTaskCreated: Parameters<typeof recordDelivery>[2],
+  reactions: Parameters<typeof recordDelivery>[3],
+  onReviewDue: Parameters<typeof recordDelivery>[4],
+  readIssue: IssueReader | undefined,
+): Promise<RecordResult> {
   return db.transaction(async (tx) => {
     const name = repositoryOf(delivery.payload)
     const rules: Rules = name ? await activeConfiguration(tx, name, 'triggers') : {}
@@ -128,7 +173,17 @@ export async function recordDelivery(
         code: decision.code,
         reason: decision.reason,
       })
-      .onConflictDoNothing({ target: ingress.deliveryId })
+      // A delivery recorded as deferred is applied again; any other one already on file is a redelivery.
+      .onConflictDoUpdate({
+        target: ingress.deliveryId,
+        set: {
+          repository: decision.repository,
+          outcome: outcomeOf(decision),
+          code: decision.code,
+          reason: decision.reason,
+        },
+        setWhere: eq(ingress.code, DEFERRED_READ),
+      })
       .returning({ id: ingress.id })
 
     if (!row) return { status: 'duplicate' }

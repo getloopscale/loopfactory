@@ -252,6 +252,13 @@ export async function pollAnswers(deps: PollDeps): Promise<PollResult> {
     )
   const api = passReads(deps.api)
   const result: PollResult = { answered: [], expired: [], waiting: 0 }
+  type Due = {
+    q: typeof question.$inferSelect
+    issueNumber: number
+    rule: Rule | undefined
+    factoryAnswers: Set<string>
+  }
+  const due = new Map<string, Due[]>()
 
   for (const { q, stage, repository, issueNumber } of open) {
     const expired = now.getTime() - q.askedAt.getTime() > deps.ttlMs
@@ -260,8 +267,8 @@ export async function pollAnswers(deps: PollDeps): Promise<PollResult> {
       continue
     }
     if (expired) {
-      // The list was read before the calls to GitHub of the questions ahead of this one: a task that left
-      // `waiting` since is not failed. An answered or retried one owns its snapshot; a cancelled one does not.
+      // The list was read before any of this pass's writes: a task that left `waiting` since is not failed. An
+      // answered or retried one owns its snapshot; a cancelled one does not.
       const failed = await enterStageFrom(deps.db, q.taskId, ['waiting'], 'failed', {
         failedAt: 'waiting',
         error: `nobody answered in ${Math.round(deps.ttlMs / 86_400_000)} days`,
@@ -275,36 +282,107 @@ export async function pollAnswers(deps: PollDeps): Promise<PollResult> {
       }
       continue
     }
+    if (!dueThisPass(q.askedAt, now)) {
+      result.waiting++
+      continue
+    }
     const rule = (await activeConfiguration(deps.db, repository, 'triggers')).answer
     const factoryAnswers = await answersOf(deps.db, q)
     if (rule?.enabled === false && factoryAnswers.size === 0) {
       result.waiting++
       continue
     }
+    const list = due.get(repository) ?? []
+    list.push({ q, issueNumber, rule, factoryAnswers })
+    due.set(repository, list)
+  }
+
+  // One token and one listing of the comments per repository, whatever the number of its open questions (#1926).
+  for (const [repository, questions] of due) {
     const { token } = await deps.github.installationToken(repository)
-    const comments = await api.listIssueComments(repository, token, issueNumber, q.askedAt)
-    const answer = await pickAnswer(
-      comments,
-      { commentId: q.commentId, at: q.askedAt, questionId: q.id },
-      factoryAnswers,
-      ownerAccounts(process.env).github,
-      {
-        repository,
-        issueNumber,
-        permission: (login) => api.collaboratorPermission(repository, token, login),
-      },
-      rule,
+    const comments = await commentsByIssue(
+      api,
+      repository,
+      token,
+      questions.map(({ q, issueNumber }) => ({ issueNumber, askedAt: q.askedAt })),
     )
-    if (!answer) {
-      result.waiting += 1
-      continue
+    for (const { q, issueNumber, rule, factoryAnswers } of questions) {
+      const answer = await pickAnswer(
+        comments.get(issueNumber) ?? [],
+        { commentId: q.commentId, at: q.askedAt, questionId: q.id },
+        factoryAnswers,
+        ownerAccounts(process.env).github,
+        {
+          repository,
+          issueNumber,
+          permission: (login) => api.collaboratorPermission(repository, token, login),
+        },
+        rule,
+      )
+      if (!answer) {
+        result.waiting += 1
+        continue
+      }
+      const stored = await deps.inTransaction((tx, enqueueResume, enqueueRun) =>
+        takeAnswer(tx, q, answer, now, q.origin === 'readiness' ? enqueueRun : enqueueResume),
+      )
+      if (stored) result.answered.push(q.id)
     }
-    const stored = await deps.inTransaction((tx, enqueueResume, enqueueRun) =>
-      takeAnswer(tx, q, answer, now, q.origin === 'readiness' ? enqueueRun : enqueueResume),
-    )
-    if (stored) result.answered.push(q.id)
   }
   return result
+}
+
+/** A question asked longer ago than this is read once an hour, not every minute: an answer to it is rarely still coming. */
+export const OLD_QUESTION_MS = 24 * 3_600_000
+
+/** Whether a pass reads a question: a recent one every pass, an older one only on the pass at the top of the hour. */
+export function dueThisPass(askedAt: Date, now: Date): boolean {
+  return now.getTime() - askedAt.getTime() <= OLD_QUESTION_MS || now.getUTCMinutes() === 0
+}
+
+/**
+ * The comments on the issues of a repository's open questions, by issue number. The GitHub issues are read with one
+ * listing of the repository's comments since the oldest question, one call per page, instead of one call per
+ * question (#1926). A listing that ran past the pages it may read falls back to one read per question, and so does
+ * a Linear task's question (a negative number), which its own tracker answers.
+ */
+export async function commentsByIssue(
+  api: Pick<GithubApi, 'listIssueComments' | 'listRepositoryIssueComments'>,
+  repository: string,
+  token: string,
+  questions: readonly { issueNumber: number; askedAt: Date }[],
+): Promise<Map<number, IssueComment[]>> {
+  const byIssue = new Map<number, IssueComment[]>()
+  const onGithub = questions.filter((q) => q.issueNumber >= 0)
+  let oneByOne = questions.filter((q) => q.issueNumber < 0)
+  if (onGithub.length > 0) {
+    const since = new Date(Math.min(...onGithub.map((q) => q.askedAt.getTime())))
+    const listed = await api.listRepositoryIssueComments(repository, token, since)
+    if (listed.complete) {
+      const wanted = new Set(onGithub.map((q) => q.issueNumber))
+      for (const n of wanted) byIssue.set(n, [])
+      for (const c of listed.comments) {
+        if (wanted.has(c.issueNumber)) byIssue.get(c.issueNumber)!.push(c)
+      }
+    } else {
+      console.warn(
+        JSON.stringify({
+          event: 'poll_answers_listing_incomplete',
+          repository,
+          since: since.toISOString(),
+          questions: onGithub.length,
+        }),
+      )
+      oneByOne = [...oneByOne, ...onGithub]
+    }
+  }
+  for (const q of oneByOne) {
+    byIssue.set(
+      q.issueNumber,
+      await api.listIssueComments(repository, token, q.issueNumber, q.askedAt),
+    )
+  }
+  return byIssue
 }
 
 /** The task's stage now, read again after a conditional write found it moved. */
