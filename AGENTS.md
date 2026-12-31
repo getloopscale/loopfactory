@@ -791,7 +791,9 @@ reads that file, not a convention.
   IPC channel. That takes code written against the judge itself, and the work still goes to a person for review. One whose integration head moved since it started is queued again,
   and anything else is handed over as in trial.
   Use a spending-limited `FACTORY_EVALUATION_E2B_API_KEY`, a dedicated `FACTORY_EVALUATION_CLAUDE_TOKEN` and
-  `FACTORY_EVALUATION_GITHUB_TOKEN` with read access only to the factory and case repositories.
+  `FACTORY_EVALUATION_GITHUB_TOKEN` with read access only to the factory and case repositories. With the trust layer
+  on, an evaluation also needs `FACTORY_EVALUATION_TRUST_TOKEN`, a console key of its own holding only the guard's
+  scope: the VM runs the candidate's code, so the factory's `FACTORY_TRUST_TOKEN` is never on its firewall.
   In `off` the owner runs `pnpm evals:check` manually. Only the owner merges. The coordinator escalates that
   handoff unless the pull request conflicts with the integration branch. A conflict is a `pull_conflict` in the checks family. Each allowed attempt merges the
   base into the work branch (`merge_base`) and leaves the protected work on hold (#1345). The unblocker cannot
@@ -825,8 +827,9 @@ reads that file, not a convention.
   that cannot is withheld; a `modify` of an input refuses the call. A guard that cannot be reached refuses the call
   (fail closed). The hook logs each decision; `Run.settle` turns each refusal into an `enforcement` transcript event,
   adds the counts to the current stage's detail (`toolGuard` by role, `addToolGuardCounts`), and fails the run with
-  `TrustGuardUnreached` after an outage. `run-case.ts` takes the same step, and the evaluation VM's firewall signs the
-  guard (`candidate-sandbox.ts`). Codex and LoopCode run unguarded, recorded as `unguarded` on the stage: Codex's
+  `TrustGuardUnreached` after an outage, a failure of the environment (`retryableFailure`), never of the work. `run-case.ts` takes the same step, and the evaluation VM's firewall signs the
+  guard with `FACTORY_EVALUATION_TRUST_TOKEN`, never the factory's key (`candidate-sandbox.ts`). A terminal runs no
+  guard hook, so its firewall drops the trust rule (`withoutTrustKey`). Codex and LoopCode run unguarded, recorded as `unguarded` on the stage: Codex's
   `PostToolUse` replaces only an MCP tool's output, and LoopCode runs a hook only once a person approved its
   fingerprint.
 - **A finished agent pass is exported to Looptrace by the `export-trace` job, never by the run.** `recordPass`

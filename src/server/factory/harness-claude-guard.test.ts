@@ -14,9 +14,10 @@ const TRUST = {
 const RESULT = JSON.stringify({ is_error: false, result: 'done', session_id: 's' })
 
 /** A sandbox whose Claude pass ends at once and whose decision log holds `log`. */
-function sandbox(log = '') {
+function sandbox(log = '', logRead = 0) {
   return new FakeBackend((command) => {
-    if (command.startsWith('cat /tmp/factory-tool-guard-')) return { stdout: log }
+    if (command.includes('/tmp/factory-tool-guard-') && !command.includes('claude -p'))
+      return logRead === 0 ? { stdout: log } : { exitCode: logRead, stderr: 'Permission denied' }
     if (command.includes('claude -p')) return { stdout: RESULT }
     return undefined
   })
@@ -96,6 +97,15 @@ describe('Claude Code under the trust layer guard', () => {
       blocks: [{ tool: 'Bash', reason: 'Blocked by the trust layer: rm' }],
     })
     expect(backend.commands.at(-1)).toMatch(/rm -f \/tmp\/factory-tool-guard-/)
+  })
+
+  it('fails the pass naming the trust layer when its decision log cannot be read, rather than count nothing', async () => {
+    const run = harnessRegistry(TRUST)['claude-code']!().run(sandbox('', 1), {
+      prompt: 'P',
+      cwd: '/work',
+      timeoutMs: 5,
+    })
+    await expect(run).rejects.toThrow(/trust layer's decisions for the pass could not be read/)
   })
 
   it('installs nothing with trust off, and leaves the egress as it was', async () => {

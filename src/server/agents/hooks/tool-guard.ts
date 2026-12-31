@@ -28,7 +28,17 @@ export type ToolGuardConfig = { url: string; log: string; timeoutMs?: number }
 /** Plain JavaScript, so the sandbox needs nothing but Node 18 or later (global `fetch`). */
 export const TOOL_GUARD_SCRIPT = String.raw`#!/usr/bin/env node
 import fs from 'node:fs'
-const config = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))
+// Claude Code runs the tool when a hook exits with an error, so nothing here may throw: a configuration that cannot
+// be read refuses every call, as an unreachable guard does.
+let config = {}
+let unconfigured = false
+try {
+  config = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))
+  if (!config || typeof config.url !== 'string') throw new Error('no guard URL')
+} catch {
+  config = config && typeof config === 'object' ? config : {}
+  unconfigured = true
+}
 
 function log(entry) {
   try { fs.appendFileSync(config.log, JSON.stringify(entry) + '\n') } catch { /* the decision still holds */ }
@@ -65,6 +75,7 @@ function replaced(original, text) {
 }
 
 async function ask(direction, tool, content) {
+  if (unconfigured) return { down: "the hook's configuration could not be read" }
   let response
   try {
     response = await fetch(config.url, {
@@ -128,7 +139,16 @@ process.stdin.on('end', async () => {
     process.stdout.write(JSON.stringify(deny(reason)))
     return
   }
-  const answer = await decide(call)
+  let answer
+  try {
+    answer = await decide(call)
+  } catch (error) {
+    // Whatever failed, the call is not judged: refuse it, or withhold what it printed.
+    const reason = 'The trust layer could not judge this tool call: ' + (error && error.message ? error.message : String(error)) + '.'
+    const post = call !== null && typeof call === 'object' && call.hook_event_name === 'PostToolUse'
+    log({ direction: post ? 'tool_output' : 'tool_input', tool: '', decision: 'unreachable', reason })
+    answer = post ? output(withhold(call.tool_response, '[withheld: the trust layer could not judge it]'), reason) : deny(reason)
+  }
   if (answer) process.stdout.write(JSON.stringify(answer))
 })
 `

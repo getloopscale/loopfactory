@@ -1,4 +1,5 @@
 import { fetchIssue as defaultFetchIssue } from '../github/issues'
+import { withoutTrustKey } from '../trust/contract'
 import { createGithubApi } from '../github/pulls'
 import { KnowledgeFeed } from '../knowledge/feed'
 import { integrationBranch } from './branches'
@@ -150,7 +151,8 @@ export async function openTerminalSession(
     const spec = {
       ...base,
       // The CLI's interactive start reaches hosts a headless pass never does (#1120).
-      egress: mergeEgress([base.egress, harness.interactiveEgress?.() ?? []]),
+      // The interactive CLI installs no guard hook, so the trust layer's key has no use here (#1957).
+      egress: mergeEgress([withoutTrustKey(base.egress), harness.interactiveEgress?.() ?? []]),
       // The session may last two hours, whatever a run's own limit is.
       timeoutMs: TERMINAL_TOTAL_MS + 10 * 60_000,
       owner: { owner: 'task' as const, taskId: row.id, run: `terminal-${rowId}` },

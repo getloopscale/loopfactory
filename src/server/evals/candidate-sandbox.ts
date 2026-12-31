@@ -7,6 +7,7 @@ import { sandboxProviderFromEnv } from '../factory/sandbox-provider'
 import type { EvalCase } from './cases'
 import { readBounded } from './judge-case'
 import { trustEgress, trustGuardUrl } from '../trust/contract'
+import { CONSOLE_KEY_PREFIX } from '../trace/contract'
 
 /** Where the evaluation VM finds the guard's URL; `candidate-runner.ts` reads it. Never a key. */
 export const TRUST_GUARD_FILE = '/tmp/trust-guard.json'
@@ -29,9 +30,9 @@ export function evaluationAccess(env: NodeJS.ProcessEnv): EvaluationAccess {
     FACTORY_EVALUATION_CLAUDE_TOKEN: login,
   } = env
   if (!key || !github || !login) throw new Error('Missing evaluation credentials')
-  const url = trustGuardUrl(env)
+  const trust = evaluationTrust(env)
   return {
-    ...(url ? { trust: { url, egress: trustEgress(env) } } : {}),
+    ...(trust ? { trust } : {}),
     sandbox: sandboxProviderFromEnv({
       FACTORY_SANDBOX: 'e2b',
       E2B_API_KEY: key,
@@ -41,6 +42,33 @@ export function evaluationAccess(env: NodeJS.ProcessEnv): EvaluationAccess {
     github,
     login,
   }
+}
+
+/**
+ * The guard of an evaluation, signed with a key of its own (#1957). The VM runs the candidate change's code, which
+ * can be anything, so like every other evaluation credential the key is a dedicated one,
+ * `FACTORY_EVALUATION_TRUST_TOKEN`, never the factory's `FACTORY_TRUST_TOKEN`. With the trust layer on and no such
+ * key, an evaluation refuses to start rather than measure an unguarded factory. Nothing with the trust layer off.
+ */
+function evaluationTrust(env: NodeJS.ProcessEnv): EvaluationAccess['trust'] {
+  const own = env.FACTORY_EVALUATION_TRUST_TOKEN?.trim()
+  const production = env.FACTORY_TRUST_TOKEN?.trim()
+  if (!trustGuardUrl(env)) return undefined
+  if (!own) {
+    throw new Error(
+      'Missing evaluation credentials: the trust layer is on, so FACTORY_EVALUATION_TRUST_TOKEN must be set',
+    )
+  }
+  if (own === production) {
+    throw new Error('FACTORY_EVALUATION_TRUST_TOKEN must not be FACTORY_TRUST_TOKEN')
+  }
+  if (!own.startsWith(CONSOLE_KEY_PREFIX)) {
+    throw new Error(
+      `FACTORY_EVALUATION_TRUST_TOKEN must be a LoopScale Console key, starting with ${CONSOLE_KEY_PREFIX}`,
+    )
+  }
+  const scoped = { FACTORY_TRUST_BASE_URL: env.FACTORY_TRUST_BASE_URL, FACTORY_TRUST_TOKEN: own }
+  return { url: trustGuardUrl(scoped)!, egress: trustEgress(scoped) }
 }
 
 function fetchCommit(repo: string, sha: string, dir: string) {

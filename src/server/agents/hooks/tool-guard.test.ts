@@ -50,10 +50,14 @@ afterEach(async () => {
 })
 
 /** Runs the hook as Claude Code does: the call on stdin, the answer on stdout. */
-async function hook(call: unknown, config: Partial<{ url: string; timeoutMs: number }> = {}) {
+async function hook(
+  call: unknown,
+  config: Partial<{ url: string; timeoutMs: number }> = {},
+  configText?: string,
+) {
   const files = toolGuardPluginFiles({ url, log: join(dir, 'log.jsonl'), ...config })
   writeFileSync(join(dir, 'tool-guard.mjs'), files['hooks/tool-guard.mjs'])
-  writeFileSync(join(dir, 'guard.json'), files['guard.json'])
+  writeFileSync(join(dir, 'guard.json'), configText ?? files['guard.json'])
   const child = spawn(process.execPath, [join(dir, 'tool-guard.mjs'), join(dir, 'guard.json')])
   let out = ''
   child.stdout.on('data', (c) => (out += c))
@@ -202,6 +206,29 @@ describe('the tool guard hook', () => {
     answer = 'down'
     const slow = await hook(bash('ls'), { timeoutMs: 300 })
     expect(slow.answer.hookSpecificOutput.permissionDecision).toBe('deny')
+  })
+
+  it('refuses the call, never runs it unguarded, when its configuration cannot be read', async () => {
+    const pre = await hook(bash('ls'), {}, 'not json')
+    expect(pre.answer.hookSpecificOutput.permissionDecision).toBe('deny')
+    expect(pre.answer.hookSpecificOutput.permissionDecisionReason).toMatch(/trust layer/)
+    const post = await hook(
+      {
+        hook_event_name: 'PostToolUse',
+        tool_name: 'Bash',
+        tool_response: { stdout: FAKE_TOKEN, stderr: '', interrupted: false },
+      },
+      {},
+      'not json',
+    )
+    expect(post.answer.hookSpecificOutput.updatedToolOutput.stdout).not.toContain(FAKE_TOKEN)
+    expect(seen).toEqual([])
+  })
+
+  it('refuses a call it fails to judge instead of exiting with an error, which Claude Code would ignore', async () => {
+    const { answer: out } = await hook(null)
+    expect(out.hookSpecificOutput.permissionDecision).toBe('deny')
+    expect(out.hookSpecificOutput.permissionDecisionReason).toMatch(/trust layer/)
   })
 
   it('holds no key in the plugin it writes', () => {

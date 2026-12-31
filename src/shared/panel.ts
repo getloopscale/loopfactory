@@ -128,8 +128,16 @@ const HARNESS_INSTALL = /\b(claude|codex) did not install\b/i
  */
 const JOB_LEASE_EXPIRED = /\bjob lease expired before the run finished\b/i
 
+/**
+ * The trust layer's inline guard could not be reached, or what it decided during a pass could not be read (#1957):
+ * the tool calls were refused for the trust layer's outage, not for anything in the work.
+ */
+const TRUST_GUARD_DOWN =
+  /trust layer's guard could not be reached|trust layer's decisions for the pass could not be read/i
+
 const ENVIRONMENT = {
   test: (error: string) =>
+    TRUST_GUARD_DOWN.test(error) ||
     ENVIRONMENT_PATTERN.test(error) ||
     SANDBOX_PROVIDER_BLOCKED.test(error) ||
     SANDBOX_TEMPLATE_MISSING.test(error) ||

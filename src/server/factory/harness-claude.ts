@@ -33,11 +33,17 @@ import { readToolGuardLog, type ToolGuardCounts } from '../agents/hooks/tool-gua
  */
 export type ClaudeToolGuard = { url: string; egress: EgressRule[] }
 
-/** Reads and removes the hook's decision log. A log that cannot be read counts nothing. */
+/**
+ * Reads and removes the hook's decision log; no log is a pass the guard let through whole. A log that is there and
+ * cannot be read throws, naming the trust layer: counting nothing would hide an outage the run must fail for.
+ */
 async function guardCounts(backend: SandboxBackend, log: string): Promise<ToolGuardCounts> {
-  const read = await backend
-    .execute(`cat ${log} 2>/dev/null; rm -f ${log}`)
-    .catch(() => ({ stdout: '' }))
+  const read = await backend.execute(`if [ -e ${log} ]; then cat ${log} && rm -f ${log}; fi`)
+  if (read.exitCode !== 0) {
+    throw new Error(
+      `the trust layer's decisions for the pass could not be read: ${read.stderr.trim().slice(0, 200)}`,
+    )
+  }
   return readToolGuardLog(read.stdout)
 }
 

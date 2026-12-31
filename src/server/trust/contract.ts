@@ -160,3 +160,18 @@ export function trustGuardUrl(env: TrustEnv = process.env): string | undefined {
   const base = trustBase(env)
   return base ? trustUrl(base, TRUST_ROUTES.guard) : undefined
 }
+
+/**
+ * The rules without the one that signs the trust layer: for a sandbox where no guard hook runs (an interactive
+ * terminal), so the console key is on no firewall that has no use for it. Every other rule is kept as it is.
+ */
+export function withoutTrustKey<R extends { domain: string; headers?: Record<string, string> }>(
+  rules: R[],
+  env: TrustEnv = process.env,
+): R[] {
+  const token = valueOf(env, TRUST_TOKEN_VARIABLE)
+  if (!token) return rules
+  return rules.filter(
+    (rule) => !Object.values(rule.headers ?? {}).some((value) => value.includes(token)),
+  )
+}

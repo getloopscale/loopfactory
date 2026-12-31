@@ -8,6 +8,7 @@ import {
   trustGuardUrl,
   trustHeaders,
   trustUrl,
+  withoutTrustKey,
 } from './contract'
 
 const TOKEN = 'loopscale_live_abc123'
@@ -103,5 +104,18 @@ describe('the guard from the sandbox', () => {
     expect(() => trustEgress(env('http://127.0.0.1:8080/v1/trust', TOKEN))).toThrow(
       /trust layer's guard needs an https/,
     )
+  })
+})
+
+describe('withoutTrustKey', () => {
+  it('drops only the rule that carries the console key', () => {
+    const e = env('https://app.getloopscale.com/v1/trust', TOKEN)
+    const rules = [
+      { domain: 'api.anthropic.com', headers: { 'x-api-key': 'k' } },
+      ...trustEgress(e),
+      { domain: 'registry.npmjs.org' },
+    ]
+    expect(withoutTrustKey(rules, e)).toEqual([rules[0], rules[2]])
+    expect(withoutTrustKey(rules, {})).toEqual(rules)
   })
 })

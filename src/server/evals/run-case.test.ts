@@ -211,7 +211,7 @@ describe('runCase', () => {
 
   it('fails a case whose guard was down, naming the trust layer (#1957)', async () => {
     const provider = sandbox()
-    const reason = 'The trust layer could not be reached, so this tool call is refused: it answered 503.'
+    const reason = 'The trust layer could not be reached, so this tool call is refused: it answered no action.'
     const builder = agent('builder', [
       {
         ok: true,
@@ -226,6 +226,8 @@ describe('runCase', () => {
     )
     expect(result.passed).toBe(false)
     expect(result.reason).toMatch(/trust layer's guard could not be reached/)
+    // An outage of the trust layer says nothing about the change under evaluation.
+    expect(result.cause).toBe('environment')
   })
 
   it('exports the final trial delivery and transcript before stopping', async () => {
