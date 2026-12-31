@@ -1,5 +1,7 @@
 import { and, eq } from 'drizzle-orm'
-import { defineJob } from 'loopzero/server/jobs'
+// LoopZero's `defineJob` under the Console's rate limit (#1906): a refusal for it queues the export again for after
+// `Retry-After`, behind its destination's gate, and spends no attempt.
+import { defineTraceExportJob as defineJob } from '../trace/rate-limit-job'
 import { z } from 'zod'
 
 import { getDb } from '../db'
@@ -43,6 +45,8 @@ async function send(payload: unknown, key: () => Promise<string | undefined>): P
 export default defineJob('export-trace', {
   input: z.object({
     runId: z.number().int().positive(),
+    // The attempts spent before the export was queued again to wait for the rate limit (#1906).
+    spent: z.number().int().nonnegative().optional(),
     // An outcome of the pass's task, sent as one new span on the pass's trace (`trace/outcome.ts`).
     outcome: z.enum(OUTCOME_LABELS).optional(),
     // A scorer's verdict on the pass, sent as one new span on its trace (`trace/verdict.ts`, #1670).

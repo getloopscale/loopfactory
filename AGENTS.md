@@ -826,6 +826,13 @@ reads that file, not a convention.
   A pass of a task still `cancelled`, with no other outcome, carries `cancelled` with the reason of its `cancelled`
   stage event and no `eval.outcome.score` (#1847): `trace_outcome.score` holds a placeholder for it, so a reader of
   scores filters by outcome (`isScored`, `SCORED_LABELS`), as `outcomesBefore` in `factory/watch-monitor.ts` does.
+  A refusal for the Console's rate limit (a 429, or a 503 with `Retry-After`) is a wait, not a failure (#1906):
+  `exportTrace` and `tagTrace` throw `TraceRateLimited`, and `sendUnderLimit` (`trace/rate-limit.ts`) closes the
+  destination's gate in `setting` (`trace.rate_limit`, `trace/rate-limit-store.ts`) and queues the same input again
+  for after it, under a key of its own, with the attempts it spent in `spent`, so the wait spends none. Every export to
+  that destination waits for the gate without sending; once it ends one probes and the others wait `PROBE_GAP_MS` more.
+  The job's `defineJob` is `defineTraceExportJob` (`trace/rate-limit-job.ts`), which runs its handler under that gate;
+  a `LoopTraceRateLimited` of another route the job calls (an annotation's) closes the gate too.
   What is queued is also recorded per destination, the host of the base (`traceDestination`), in `trace_sent`
   (`trace/sent-store.ts`, #1748). When the factory moves to another LoopTrace, the owner's `POST
 /api/panel/trace/resend` (`trace/resend.ts`) queues again a period of at most `CANDIDATE_DAYS`: its passes, then
