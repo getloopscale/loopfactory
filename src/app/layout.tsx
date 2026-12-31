@@ -6,7 +6,7 @@ import './globals.css'
 
 import { Button } from '@getloopscale/ui'
 import { ThemeProvider, loopscale } from 'loopzero-ui'
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, Navigate, Outlet, useLocation, useNavigate } from 'react-router'
 
 import { openRouterFinding } from '../shared/panel'
@@ -36,6 +36,7 @@ import { changePushIdentity } from './lib/push-identity'
 import { useResource, type Resource } from './lib/live'
 import { useWidthClass, WidthContext, type WidthClass } from './lib/media'
 import { GO_KEYS } from './lib/commands'
+import { splitInbox } from './lib/cockpit'
 import { useEscape, useShortcuts } from './lib/keys'
 
 /** The title and the favicon say how many items wait, for a tab the owner is not looking at. */
@@ -340,10 +341,13 @@ function Shell() {
   // A refused key (#1137) and a queue no worker takes (#1253) wait for the owner like a task does, so they count in
   // the inbox's number.
   const alerts = (inbox.data?.alerts?.length ?? 0) + (inbox.data?.queues?.length ?? 0)
-  const count = signedIn ? (items?.length ?? 0) + alerts : 0
+  // Only what the owner must move counts, the set the Cockpit's Attention tab shows: a red default branch and a
+  // failure the factory runs again by itself are shown apart and wait for nobody (#1965).
+  const decide = useMemo(() => splitInbox(items ?? []).decide.length, [items])
+  const waiting = decide + alerts
+  const count = signedIn ? waiting : 0
   useTabSigns(count)
   const attention = useAttention(items, signedIn)
-  const waiting = (inbox.data?.items.length ?? 0) + alerts
   const wrong =
     (health.data?.findings.length ?? 0) +
     (health.data?.assistProviders?.length ?? 0) +

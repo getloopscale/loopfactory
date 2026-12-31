@@ -183,6 +183,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- An address that is no page of the panel, such as /settings, now answers HTTP 404 while it still shows the "Page not found" page; it answered 200. `patches/loopzero@0.22.5.patch` holds the fix in `loopzero start` until LoopZero has it (#1969)
 - Work in `pr` that waits for its evaluation behind others, or while it runs, is no longer reported as stalled. The supervisor's finding made the coordinator retry the task, which rebuilt it and dropped the approval the evaluation was for (#1848)
 - A comment or review on a pull request that is already merged no longer sends its task back to the builder: a person who merged a handed-over pull request and then commented on it made the factory rebuild work already in the branch. The task is integrated from that merge, as before (#1849)
 - A chat request that fails with any status other than 401 or 403 now asks the owner to try again instead of showing the request path and the server's own reason, which could name a source file or an internal variable (#1830)

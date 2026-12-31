@@ -2788,7 +2788,8 @@ describe('a red default branch on the panel', () => {
     expect(items).toHaveLength(1)
     expect(items[0].kind).toBe('main_red')
     expect(items[0].summary).toContain('went red after v0.1.0')
-    expect(items[0].summary).toContain('A revert pull request is open.')
+    // Its state was never read from GitHub, so it is not called open (#1965).
+    expect(items[0].summary).toContain('The revert pull request #9 was opened')
     expect(items[0].summary).toContain('failing: ci')
   })
 

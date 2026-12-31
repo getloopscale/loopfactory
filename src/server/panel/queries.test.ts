@@ -3,7 +3,7 @@ import type { SQL } from 'drizzle-orm'
 import { describe, expect, it } from 'vitest'
 
 import type { Database } from '../db'
-import { coordinatorAction, evidence, stageEvent, task } from '../db/schema'
+import { coordinatorAction, evidence, stageEvent, task, watch } from '../db/schema'
 
 import { inbox, lastStageEvents, listFailedTasks } from './queries'
 
@@ -209,5 +209,90 @@ describe('inbox', () => {
     const read = reads.filter((r) => r.table === evidence && r.method === 'selectDistinctOn')
     expect(read).toHaveLength(1)
     expect(read[0].fields).toBe(1)
+  })
+
+  describe('main_red', () => {
+    const watchRow = (
+      id: number,
+      status: 'red' | 'green',
+      tag: string,
+      hoursAgo: number,
+      more: Record<string, unknown> = {},
+    ) => ({
+      id,
+      taskId: 7,
+      repository: 'paulo/app',
+      sha: `sha${id}`,
+      pullRequestNumber: id,
+      tag,
+      status,
+      revertUrl: null,
+      revertState: null,
+      detail: status === 'red' ? 'failing: check' : null,
+      startedAt: new Date(NOW.getTime() - hoursAgo * 3_600_000),
+      endedAt: new Date(NOW.getTime() - hoursAgo * 3_600_000 + 60_000),
+      acknowledgedAt: null,
+      ...more,
+    })
+    type Row = ReturnType<typeof watchRow>
+
+    /** A database with task 7, released, and these watches: the red ones and the green ones by their query. */
+    const withWatches = (rows: Row[]) =>
+      fakeDb((read) => {
+        if (read.table === task) return [taskRow(7, 'released')]
+        if (read.table === watch) {
+          const params = read.where.flatMap((w) => sqlOf(w).params)
+          if (params.includes('red')) return rows.filter((r) => r.status === 'red')
+          if (params.includes('green')) return rows.filter((r) => r.status === 'green')
+        }
+        return []
+      })
+
+    const mainRed = async (rows: Row[]) =>
+      (await inbox(withWatches(rows).db)).filter((i) => i.kind === 'main_red')
+
+    it('leaves no main_red item for a red watch a later green release of the same branch ended (#1965)', async () => {
+      expect(await mainRed([watchRow(1, 'red', 'v1', 5), watchRow(2, 'green', 'v2', 2)])).toEqual(
+        [],
+      )
+    })
+
+    it('keeps a red watch that only an earlier green release, or another repository, passed', async () => {
+      const items = await mainRed([
+        watchRow(1, 'green', 'v1', 8),
+        watchRow(2, 'red', 'v2', 5),
+        watchRow(3, 'green', 'v3', 2, { repository: 'paulo/other' }),
+      ])
+      expect(items.map((i) => i.summary)).toEqual([
+        'The default branch went red after v2. No revert pull request could be opened. failing: check',
+      ])
+    })
+
+    it('says a closed revert pull request is closed in the main_red summary (#1965)', async () => {
+      const [item] = await mainRed([
+        watchRow(1, 'red', 'v0.22.67', 5, {
+          revertUrl: 'https://github.com/paulo/app/pull/1018',
+          revertState: 'closed',
+        }),
+      ])
+      expect(item.summary).toBe(
+        'The default branch went red after v0.22.67. The revert pull request #1018 was closed without merging. failing: check',
+      )
+      expect(item.summary).not.toContain('is open')
+    })
+
+    it('says an open or merged revert pull request is so, and one never read is not called open', async () => {
+      const url = 'https://github.com/paulo/app/pull/41'
+      const summaries = (
+        await mainRed([
+          watchRow(1, 'red', 'v1', 5, { revertUrl: url, revertState: 'open' }),
+          watchRow(2, 'red', 'v2', 4, { revertUrl: url, revertState: 'merged' }),
+          watchRow(3, 'red', 'v3', 3, { revertUrl: url }),
+        ])
+      ).map((i) => i.summary)
+      expect(summaries[0]).toContain('The revert pull request #41 is open.')
+      expect(summaries[1]).toContain('The revert pull request #41 was merged.')
+      expect(summaries[2]).toContain('its state has not been read yet')
+    })
   })
 })
