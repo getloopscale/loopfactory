@@ -827,7 +827,7 @@ reads that file, not a convention.
   the trust layer off the text passes as it is. `trust/guard-coverage.test.ts` fails on a text write anywhere else.
 - **The factory's own secret validators are declared only in `trust/validators.ts` (#1958)**, each pattern for RE2, and
   the `trust-validators` cron syncs them once per process (`trust/sync.ts`): it creates the missing ones after `POST
-  validators:test` matched each one's sample, and deletes the `loopfactory-` ones the file no longer declares, never
+validators:test` matched each one's sample, and deletes the `loopfactory-` ones the file no longer declares, never
   another. A delete goes with `FACTORY_TRUST_DELETE_TOKEN` (only `trust:delete`); without it nothing is deleted. A
   refusal with a code (`INVALID_SPEC`) stops the sync as `TrustValidatorRefused`, naming the validator and the code.
 - **A finished agent pass is exported to Looptrace by the `export-trace` job, never by the run.** `recordPass`
