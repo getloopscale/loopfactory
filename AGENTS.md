@@ -47,7 +47,7 @@ src/server/         backend — never leaves the machine
   code/             Code Mode: a session's workspace, its event log and its turns
   panel/            what the panel shows and does: queries, actions, owner session, event stream
   crons/            defineCron files (`poll-answers`, `watch-main`, `watch-promotions`, `publish-changesets`, `integrate-after-ci`, `supervise`, `measure`,
-                    `catch-up`, `retry-due`, `knowledge-sync`, `knowledge-curator`, `prune-transcripts`, `prune-ingress`, `coordinate`, `schedule`, `improve`, `release-check`, `conversation-recover`, `push-attention`, `self-improve`)
+                    `catch-up`, `retry-due`, `knowledge-sync`, `knowledge-curator`, `prune-transcripts`, `prune-ingress`, `coordinate`, `schedule`, `improve`, `release-check`, `conversation-recover`, `push-attention`, `self-improve`, `trust-validators`)
   metrics/          the factory's own indicators, their daily points and control bands (`config.ts`)
   push/             Web Push to the owner's devices: new inbox items (`notify.ts`, pure), the only network call (`send.ts`), the pass
   knowledge/        the owner's knowledge repository: mirror, sync, the slice each agent gets, notes
@@ -825,6 +825,11 @@ reads that file, not a convention.
   task goes to the owner), and anything else throws `GuardUnreached`, read as the environment's and retried; both
   are kept in `setting` (`trust/guard-store.ts`) and the doctor's `trust_guard` item shows the last failure. With
   the trust layer off the text passes as it is. `trust/guard-coverage.test.ts` fails on a text write anywhere else.
+- **The factory's own secret validators are declared only in `trust/validators.ts` (#1958)**, each pattern for RE2, and
+  the `trust-validators` cron syncs them once per process (`trust/sync.ts`): it creates the missing ones after `POST
+  validators:test` matched each one's sample, and deletes the `loopfactory-` ones the file no longer declares, never
+  another. A delete goes with `FACTORY_TRUST_DELETE_TOKEN` (only `trust:delete`); without it nothing is deleted. A
+  refusal with a code (`INVALID_SPEC`) stops the sync as `TrustValidatorRefused`, naming the validator and the code.
 - **A finished agent pass is exported to Looptrace by the `export-trace` job, never by the run.** `recordPass`
   (`trace/record.ts`) stores the `agent_run` row and, only when `FACTORY_TRACE_BASE_URL` is set, queues the job under
   `trace-<run id>`; `trace/spans.ts` turns the stored, redacted steps into OTLP JSON with ids derived from the run and

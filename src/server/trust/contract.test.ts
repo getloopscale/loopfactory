@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest'
 
-import { TRUST_ROUTES, trustBase, trustCheck, trustHeaders, trustUrl } from './contract'
+import {
+  TRUST_ROUTES,
+  trustBase,
+  trustCanDelete,
+  trustCheck,
+  trustDeleteKeyCheck,
+  TrustDeleteKeyMissing,
+  trustHeaders,
+  trustUrl,
+} from './contract'
 
 const TOKEN = 'loopscale_live_abc123'
 const env = (base?: string, token?: string) => ({
@@ -64,15 +73,48 @@ describe('TRUST_ROUTES', () => {
     expect(trustUrl(base, TRUST_ROUTES.validators)).toBe(`${base}/validators`)
     expect(trustUrl(base, TRUST_ROUTES.guard)).toBe(`${base}/guard`)
     expect(TRUST_ROUTES.guard.method).toBe('POST')
+    expect(trustUrl(base, TRUST_ROUTES.testValidator)).toBe(`${base}/validators:test`)
+    expect(trustUrl(base, TRUST_ROUTES.createValidator)).toBe(`${base}/validators`)
+    expect(trustUrl(base, TRUST_ROUTES.deleteValidator, { name: 'loopfactory-x' })).toBe(
+      `${base}/validators/loopfactory-x`,
+    )
+    expect(() => trustUrl(base, TRUST_ROUTES.deleteValidator)).toThrow(/needs name/)
     for (const route of Object.values(TRUST_ROUTES)) {
       expect(route.path.startsWith('/')).toBe(true)
       expect(route.path.startsWith('/v1')).toBe(false)
-      expect(route.scope).toMatch(/^trust:(read|write)$/)
+      expect(route.scope).toMatch(/^trust:(read|write|delete)$/)
+      // Only a DELETE needs trust:delete, which only the delete key holds (#1958).
+      expect(route.scope === 'trust:delete').toBe(route.method === 'DELETE')
     }
   })
 
   it('sends the key only as a bearer token', () => {
     expect(trustHeaders(env(undefined, TOKEN))).toEqual({ authorization: `Bearer ${TOKEN}` })
     expect(trustHeaders({})).toEqual({})
+  })
+
+  it('sends a DELETE only with the delete key, and nothing without it (#1958)', () => {
+    const both = { FACTORY_TRUST_TOKEN: TOKEN, FACTORY_TRUST_DELETE_TOKEN: 'loopscale_live_del' }
+    expect(trustHeaders(both, TRUST_ROUTES.deleteValidator)).toEqual({
+      authorization: 'Bearer loopscale_live_del',
+    })
+    expect(trustHeaders(both, TRUST_ROUTES.createValidator)).toEqual({
+      authorization: `Bearer ${TOKEN}`,
+    })
+    expect(trustCanDelete(both)).toBe(true)
+    expect(trustCanDelete(env(undefined, TOKEN))).toBe(false)
+    const missing = () => trustHeaders(env(undefined, TOKEN), TRUST_ROUTES.deleteValidator)
+    expect(missing).toThrow(TrustDeleteKeyMissing)
+    expect(missing).toThrow(/FACTORY_TRUST_DELETE_TOKEN is not set/)
+  })
+
+  it('refuses a delete key outside the console prefix, never printing it', () => {
+    expect(() => trustDeleteKeyCheck({})).not.toThrow()
+    expect(() =>
+      trustDeleteKeyCheck({ FACTORY_TRUST_DELETE_TOKEN: 'loopscale_live_d' }),
+    ).not.toThrow()
+    const attempt = () => trustDeleteKeyCheck({ FACTORY_TRUST_DELETE_TOKEN: 'sk-secret-value' })
+    expect(attempt).toThrow(/FACTORY_TRUST_DELETE_TOKEN must be a LoopScale Console key/)
+    expect(attempt).not.toThrow(/sk-secret-value/)
   })
 })
