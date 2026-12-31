@@ -17,15 +17,13 @@ import {
   evaluationAnswerSchema,
   evaluatorAnswerSchema,
   evaluatorsListSchema,
-  runResultSchema,
+  runJobSchema,
 } from './evaluators'
 import { listItemSchema, traceNodeShape } from './search'
 
 /**
- * LoopTrace's own `/openapi.json` at loop-trace `v0.72.1` (released 2026-12-28), built by its
- * `buildOpenApiDocument` over the routes of `createApp` with every optional surface mounted: `createApp` registers
- * a surface only when it is given its dependencies, so the recording passed a stub for each of them as it did for
- * the span repository. A new call the factory makes goes into `TRACE_ROUTES`, and this test fails until the
+ * LoopTrace's `/openapi.json` as the Console's production serves it to the factory's tenant at
+ * `GET /v1/lens/openapi.json` (loop-trace `develop-8f25e8c`, recorded 2026-12-31 01:05 UTC). A new call the factory makes goes into `TRACE_ROUTES`, and this test fails until the
  * recorded document lists it.
  */
 const document = JSON.parse(
@@ -160,10 +158,10 @@ describe("the routes the factory calls are in LoopTrace's OpenAPI document", () 
     expect(Object.keys(traceNodeShape).sort()).toEqual([...TRACE_ROUTES.detail.reads.fields].sort())
   })
 
-  it('a run is read with exactly the fields the contract declares (#1754)', () => {
-    expect(Object.keys(runResultSchema.shape).sort()).toEqual(
-      [...TRACE_ROUTES.evaluatorRun.reads.fields].sort(),
-    )
+  it('a run job is read with exactly the fields the contract declares (#1754, #1929)', () => {
+    // `result` is what an older LoopTrace nested the counts in; the one the document describes sends none.
+    const read = Object.keys(runJobSchema.shape).filter((field) => field !== 'result')
+    expect(read.sort()).toEqual([...TRACE_ROUTES.evaluatorRunJob.reads.fields].sort())
   })
 
   it('an evaluation is read with exactly the fields the contract declares (#1745)', () => {

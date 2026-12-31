@@ -38,12 +38,14 @@ declare module 'loopzero/server/jobs' {
     /**
      * Sends one finished agent pass to Looptrace over OTLP, or with `outcome` one new span on its trace that carries
      * the task's outcome as an evaluation, or with `verdict` one new span that carries a scorer's verdict on it;
-     * queued only when the trace base is set.
+     * queued only when the trace base is set. With `spent`, an export queued again to wait for the rate limit and
+     * the attempts it had already spent (#1906).
      */
     'export-trace': {
       runId: number
       outcome?: 'released' | 'sent_back' | 'reverted' | 'ci_red' | 'release_check_found'
       verdict?: number
+      spent?: number
     }
     /** Has an agent read a repository and split a goal into issues. */
     'plan-run': { planId: number }
