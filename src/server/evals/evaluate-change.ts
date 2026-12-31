@@ -114,24 +114,35 @@ export async function judgeTrial(
 ) {
   const results: TrialReceipt['results'] = []
   const measured: CaseResult[] = []
+  const apart: NonNullable<TrialReceipt['apart']> = []
   for (const c of cases) {
+    // The trusted judge holds a delivery against the tests of the case's reference merge. A case without one (a
+    // planted case of the quick set) cannot be judged: it is counted apart, never run, never compared (#1949).
+    if (!REFERENCE_MERGE.test(c.original.mergedSha)) {
+      apart.push({ id: c.id, reason: 'No reference merge for this case' })
+      continue
+    }
     signal.throwIfAborted()
     if (!(await stillPending())) throw new Error('Approval superseded')
     const start = Date.now()
-    const candidate = await run(access, repository, sha, c, signal).catch(() => undefined)
+    const unavailable = (step: string, error: unknown): Judgement => ({
+      status: 'unmeasured',
+      reason: `Could not ${step} the delivery: ${unavailableCause(error)}`,
+    })
+    let verdict: Judgement | undefined
+    const candidate = await run(access, repository, sha, c, signal).catch((error) => {
+      verdict = unavailable('obtain', error)
+      return undefined
+    })
     signal.throwIfAborted()
     if (!(await stillPending())) throw new Error('Approval superseded')
-    const unavailable: Judgement = {
-      status: 'unmeasured',
-      reason: 'Could not obtain or judge the delivery',
-    }
-    const verdict = candidate
-      ? await judge(
-          { sandbox: access.sandbox, signal, evaluationReadToken: access.github },
-          c,
-          candidate.delivery,
-        ).catch(() => unavailable)
-      : unavailable
+    if (candidate)
+      verdict = await judge(
+        { sandbox: access.sandbox, signal, evaluationReadToken: access.github },
+        c,
+        candidate.delivery,
+      ).catch((error) => unavailable('judge', error))
+    verdict ??= unavailable('obtain', 'no delivery')
     signal.throwIfAborted()
     results.push({ id: c.id, verdict })
     // Only the judge's `passed` attests a pass: every withheld reference test passed in reports the
@@ -149,8 +160,15 @@ export async function judgeTrial(
       reviewRounds: 0,
     })
   }
-  return { results, comparison: compareWithBaseline(measured, baseline, THRESHOLDS) }
+  return {
+    results,
+    comparison: compareWithBaseline(measured, baseline, THRESHOLDS),
+    ...(apart.length ? { apart } : {}),
+  }
 }
+
+/** A recorded reference merge: a full commit, never the zero id a planted case carries. */
+const REFERENCE_MERGE = /^(?!0{40}$)[0-9a-f]{40}$/
 
 type Github = {
   api: HoldApi & Pick<GithubApi, 'branchHead' | 'readFile' | 'contains' | 'defaultBranch'>
@@ -469,7 +487,10 @@ function describe(evaluation: Evaluation, auto: boolean, sha: string): string {
   const { comparison } = evaluation
   const refused = comparison.reasons.length ? ` Refused: ${comparison.reasons.join('; ')}.` : ''
   const error = 'error' in evaluation ? ` ${String(evaluation.error)}` : ''
-  return `${auto ? 'Evaluation' : 'Trial evaluation'} of ${sha} measured ${comparison.now.cases} cases with ${comparison.now.passed} passing and ${comparison.unmeasured.length} unmeasured.${refused}${error}`
+  const apart = evaluation.apart?.length
+    ? ` ${evaluation.apart.length} counted apart, which the judge cannot measure: ${evaluation.apart.map((c) => `${c.id} (${c.reason})`).join(', ')}.`
+    : ''
+  return `${auto ? 'Evaluation' : 'Trial evaluation'} of ${sha} measured ${comparison.now.cases} cases with ${comparison.now.passed} passing and ${comparison.unmeasured.length} unmeasured.${apart}${refused}${error}`
 }
 
 /**

@@ -213,6 +213,8 @@ export type TrialReceipt = {
   baselineCommit: string
   comparison: import('./compare').Comparison
   results: { id: string; verdict: Judgement }[]
+  /** Cases the trusted judge cannot measure, such as one with no reference merge: never run, never compared (#1949). */
+  apart?: { id: string; reason: string }[]
 }
 
 /** Writes the record whole or not at all. A folder that cannot be written is an error the caller reports. */

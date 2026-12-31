@@ -77,6 +77,40 @@ it('keeps unavailable and unverified deliveries out of the pass count', async ()
   })
 })
 
+it('counts a case with no reference merge apart without running it (#1949)', async () => {
+  const planted = { ...c, id: 'planted', original: { ...c.original, mergedSha: '0'.repeat(40) } }
+  const run = vi.fn(async () => ({ delivery, transcript: Buffer.alloc(0) }))
+  const judge = vi.fn(async (): Promise<Judgement> => ({ status: 'passed', reason: 'every test passed' }))
+  const withPlanted = {
+    ...baseline,
+    results: [...baseline.results, { ...baseline.results[0], id: planted.id }],
+  }
+  const judged = await judgeTrial('o/r', 'sha', [c, planted], withPlanted, access, signal, run, judge)
+  expect(run).toHaveBeenCalledOnce()
+  expect(judge).toHaveBeenCalledOnce()
+  expect(judged.apart).toEqual([{ id: 'planted', reason: 'No reference merge for this case' }])
+  expect(judged.results.map((r) => r.id)).toEqual([c.id])
+  expect(judged.comparison).toMatchObject({ ok: true, unmeasured: [], now: { cases: 1, passed: 1 } })
+  // Counted apart, it neither passes nor blocks: the judged cases alone decide, under every condition.
+  const receipt = { mode: 'trial', fingerprint: 'f', commit: 'sha', completedAt: 'now', baselineCommit: 'old', ...judged } as const
+  expect(evaluationPassed(receipt)).toBe(true)
+  expect(evaluationPassed({ ...receipt, results: [], comparison: { ...judged.comparison, now: { ...judged.comparison.now, cases: 0, passed: 0 } } })).toBe(false)
+})
+
+it.each([
+  ['obtain', () => Promise.reject(new Error('Evaluation command failed: fetching the candidate and the case exited with 128')), async () => ({ status: 'passed' as const, reason: '' })],
+  ['judge', async () => ({ delivery, transcript: Buffer.alloc(0) }), () => Promise.reject(new Error('sandbox quota exceeded'))],
+])('names the error of a delivery it could not %s (#1949)', async (step, run, judge) => {
+  const judged = await judgeTrial('o/r', 'sha', [c], baseline, access, signal, run, judge)
+  expect(judged.results[0].verdict).toEqual({
+    status: 'unmeasured',
+    reason:
+      step === 'obtain'
+        ? 'Could not obtain the delivery: Evaluation command failed: fetching the candidate and the case exited with 128'
+        : 'Could not judge the delivery: sandbox quota exceeded',
+  })
+})
+
 it('counts a failing reference test against an approved branch and removes repository access before checks', async () => {
   const sandbox: FakeSandbox = new FakeSandbox((command) => {
     if (command.includes('prepare.cjs'))
