@@ -788,6 +788,8 @@ test('has', () => {
     'Cargo.toml',
     'new file',
     'test/helper.ts',
+    'src/myConfig.ts',
+    'src/setup.js',
     'bootstrap.js',
     'runner.js',
   ])('leaves a reference change to %s unverified before checks', async (path) => {
@@ -811,26 +813,49 @@ test('has', () => {
     })
   })
 
-  // Neither runs Vitest: the factory's config never loads the project's, and only a trusted Vitest config or a
-  // lifecycle script the judge runs can name a file to run (#1949).
+  // Delivered code reaches the judged tree only where nothing names it: no file named for configuration or setup,
+  // none any manifest or configuration names, none the package manager loads. An install step reaches the
+  // network, so the overlay never narrows below what the trusted judge already refused (#1949).
   it.each([
-    ['a source file named for setup', 'src/setup.js', {}],
-    ['a source file named for config', 'src/myConfig.ts', {}],
-    ['a source file a tsconfig names', 'src/shared.js', { 'tsconfig.json': '{"include": ["src/shared.js"]}' }],
+    ['a source file named for setup', 'src/setup.js', {}, 'a configuration or setup file'],
+    ['a source file named for config', 'src/myConfig.ts', {}, 'a configuration or setup file'],
+    ['the pnpmfile pnpm loads on install', '.pnpmfile.cjs', {}, 'a file the package manager loads'],
     [
-      'a source file a script the judge never runs names',
+      'a source file a tsconfig names',
+      'src/shared.js',
+      { 'tsconfig.json': '{"include": ["src/shared.js"]}' },
+      'named by tsconfig.json',
+    ],
+    [
+      'a source file any script of a manifest names',
       'src/shared.js',
       { 'lib/package.json': '{"scripts": {"setup": "node ../src/shared.js"}}' },
+      'named by lib/package.json',
     ],
-  ])('overlays %s from the delivery and judges it', async (_, path, trusted: Files) => {
+  ])('refuses to overlay %s', async (_, path, trusted: Files, why) => {
     const files = { ...fix, [path]: 'module.exports = 1' }
-    const { run } = fixture(files, files, `grep -qx 'module.exports = 1' ${path}`, undefined, (repo) => {
+    const { run, sandbox } = fixture(files, files, [], undefined, (repo) => {
       for (const [name, text] of Object.entries(trusted)) {
         mkdirSync(join(repo, name, '..'), { recursive: true })
         writeFileSync(join(repo, name), text)
       }
     })
-    expect(await run()).toEqual(passed)
+    expect(await run()).toEqual({
+      status: 'unverified',
+      reason: `Cannot safely overlay ${path}: ${why}; the delivery changed it too`,
+    })
+    expect(sandbox.backend.commands).toHaveLength(1)
+  })
+
+  it('refuses a symlinked configuration file that does not run Vitest before executing checks', async () => {
+    const { run, sandbox } = fixture(fix, fix, 'true', undefined, (repo) =>
+      symlinkSync('settings.ts', join(repo, 'tsconfig.json')),
+    )
+    expect(await run()).toEqual({
+      status: 'unverified',
+      reason: expect.stringContaining('Cannot safely overlay tsconfig.json'),
+    })
+    expect(sandbox.backend.commands).toHaveLength(1)
   })
 
   it('judges a delivery that also changed a document the reference changed on the reference tests (#1949)', async () => {
@@ -1303,9 +1328,13 @@ test('has', () => {
     )
 
   it.each([
-    ['corepack enable && pnpm install --frozen-lockfile', 'pnpm install --frozen-lockfile'],
-    ['pnpm install --frozen-lockfile', 'pnpm install --frozen-lockfile'],
-    ['npm ci', 'npm ci'],
+    // The install jail reaches the registry: no lifecycle script and no pnpmfile runs there.
+    [
+      'corepack enable && pnpm install --frozen-lockfile',
+      'pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile',
+    ],
+    ['pnpm install --frozen-lockfile', 'pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile'],
+    ['npm ci', 'npm ci --ignore-scripts'],
   ])(
     'judges a check list that starts with %s and holds checks that are not tests',
     async (install, ran) => {
@@ -1367,7 +1396,7 @@ test('has', () => {
     const sandbox = reports(['first', 'second'])
     const execute = sandbox.backend.execute.bind(sandbox.backend)
     vi.spyOn(sandbox.backend, 'execute').mockImplementation(async (cmd: string) =>
-      cmd.includes("-- sh -c 'npm ci'") ? { exitCode: 1, stdout: '', stderr: '', timedOut: false } : execute(cmd),
+      cmd.includes("-- sh -c 'npm ci --ignore-scripts'") ? { exitCode: 1, stdout: '', stderr: '', timedOut: false } : execute(cmd),
     )
     const checks = [
       { name: 'install', command: 'npm ci' },
@@ -1379,6 +1408,22 @@ test('has', () => {
       reason: 'The install step exited with 1 in the reference run',
     })
     expect(sandbox.backend.commands.filter((cmd) => isRun(cmd))).toHaveLength(0)
+  })
+
+  // The candidate's tests run delivered code that can write to its checkout (a `.npmrc`, a pnpmfile); an install
+  // after them would read what it wrote while it reaches the registry.
+  it('leaves an install step after a test command unmeasured, running nothing', async () => {
+    const sandbox = reports(['first'])
+    const checks = [
+      { name: 'test', command: 'npm test' },
+      { name: 'install', command: 'npm ci' },
+    ]
+    expect(await judgeCase({ sandbox }, { ...example, checks }, delivery)).toEqual({
+      status: 'unmeasured',
+      command: 'npm ci',
+      reason: 'An install step after a test command: npm ci',
+    })
+    expect(sandbox.backend.commands).toHaveLength(1)
   })
 
   it('leaves a check list with no Vitest command unmeasured', async () => {

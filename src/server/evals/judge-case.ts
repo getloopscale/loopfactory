@@ -153,7 +153,10 @@ for (const raw of records('diff', '--name-only', '-z', '--no-renames', base, mer
   if (document(name)) continue
   if (testFile.test(path)) refuse(path, 'a test file')
   else if (runsVitest(name)) refuse(path, 'a file that decides how Vitest runs')
+  // pnpm loads it on install, and an install step reaches the network.
+  else if (/^\.pnpmfile\./i.test(name)) refuse(path, 'a file the package manager loads')
   else if (!extensions.has(extname(name))) refuse(path, 'not a source file')
+  else if (/config|setup/i.test(name)) refuse(path, 'a configuration or setup file')
   else overlay.push(path)
 }
 
@@ -186,33 +189,20 @@ function nameFile(dir, value) {
   const path = posix.normalize(posix.join(dir, value))
   if (!path.startsWith('../')) named.add(path)
 }
-// What of a trusted file can name a file to run: a manifest's lifecycle scripts, which the judge runs around a check
-// or an install, or the whole of any other file that decides how Vitest runs (#1949).
-function runnable(name, text) {
-  if (name !== 'package.json') return text
-  try {
-    const scripts = JSON.parse(text).scripts ?? {}
-    return Object.entries(scripts)
-      .filter(([key]) => /^(pre|post|install$)/.test(key))
-      .map(([, value]) => String(value))
-      .join('\n')
-  } catch {
-    return text
-  }
-}
 for (const entry of entries('-r', merge)) {
   const path = utf8.decode(entry.name)
   const name = basename(path)
-  if (!runsVitest(name)) continue
+  if (name !== 'package.json' && !/config/i.test(name)) continue
   if (!regular(entry.mode)) {
-    refuse(path, 'a file that decides how Vitest runs and is not a regular file')
+    refuse(path, 'a configuration file that is not a regular file')
     continue
   }
+  // Anything a manifest or configuration names, in any script or setting, never comes from the delivery.
   const text = git('cat-file', 'blob', entry.id).toString()
-  const scope = runnable(name, text)
   for (const file of overlay) {
-    if (scope.includes(basename(file))) refuse(file, 'named by ' + path)
+    if (text.includes(basename(file))) refuse(file, 'named by ' + path)
   }
+  if (!runsVitest(name)) continue
   const dir = posix.dirname(path)
   for (const key of text.matchAll(/\b(?:setupFiles|globalSetup|reporters?)\b['"]?\s*:/g))
     for (const literal of valueAt(text, key.index + key[0].length).matchAll(/(['"\x60])([^'"\x60]+)\1/g))
@@ -687,14 +677,17 @@ function vitestCommand(command: string, scripts?: Record<string, string>) {
   return { ...direct, pre: hook('pre'), post: hook('post') }
 }
 
+const PNPM_INSTALL = 'pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile'
 /**
  * The install steps a check list may start with, and what the judge runs for each, in a jail of its own (#1949).
- * `corepack enable` writes outside the checkout, where a jail cannot, and the image has already enabled it.
+ * `corepack enable` writes outside the checkout, where a jail cannot, and the image has already enabled it. The jail
+ * reaches the registry, so the install runs no code of the checkout's or its dependencies': no lifecycle script and
+ * no pnpmfile.
  */
 const INSTALLS: Record<string, string> = {
-  'corepack enable && pnpm install --frozen-lockfile': 'pnpm install --frozen-lockfile',
-  'pnpm install --frozen-lockfile': 'pnpm install --frozen-lockfile',
-  'npm ci': 'npm ci',
+  'corepack enable && pnpm install --frozen-lockfile': PNPM_INSTALL,
+  'pnpm install --frozen-lockfile': PNPM_INSTALL,
+  'npm ci': 'npm ci --ignore-scripts',
 }
 
 /** What the package manager itself does, never a script of the project's. */
@@ -827,6 +820,10 @@ async function measureCase(
       for (const { command } of c.checks) {
         const step = stepOf(command, result.scripts)
         if ('reason' in step) return { status: 'unmeasured', command, reason: step.reason }
+        // The install reaches the registry: it must come before any step that runs delivered code, which could
+        // leave in the checkout what it reads (a `.npmrc`, a pnpmfile).
+        if ('install' in step && steps.some((earlier) => 'runner' in earlier))
+          return { status: 'unmeasured', command, reason: `An install step after a test command: ${command}` }
         if (!('skip' in step)) steps.push(step)
       }
       if (!steps.some((step) => 'runner' in step))
