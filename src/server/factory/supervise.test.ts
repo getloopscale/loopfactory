@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
+import type { ListedSnapshot } from './sandbox'
+import { memorySnapshotsSeen, type SnapshotsSeen } from './snapshots-seen'
 import { jobOf, RUN_JOBS, snapshotAges, snapshotDetail } from './supervise'
 
 const failed = { id: '7', failed: true, error: 'boom' }
@@ -26,18 +28,37 @@ describe('the jobs whose lock keeps a run alive', () => {
 })
 
 describe('the age of a snapshot', () => {
-  it('runs from its creation time when the provider gives one', () => {
-    const seen = new Map<string, number>()
-    expect(snapshotAges([{ id: 'a', createdAt: new Date(1_000) }], 5_000, seen)).toEqual([4_000])
+  /** One pass: the listing is recorded in the shared store, then the ages are read from what it answers. */
+  async function agesFrom(store: SnapshotsSeen, snaps: ListedSnapshot[], now: number) {
+    const seen = await store(
+      snaps.filter((s) => !s.createdAt).map((s) => s.id),
+      now,
+    )
+    return { ages: snapshotAges(snaps, now, seen), seen }
+  }
+
+  it('runs from its creation time when the provider gives one', async () => {
+    const { ages, seen } = await agesFrom(
+      memorySnapshotsSeen(),
+      [{ id: 'a', createdAt: new Date(1_000) }],
+      5_000,
+    )
+    expect(ages).toEqual([4_000])
     expect(seen.size).toBe(0)
   })
 
-  it('runs from the first time it was seen when the provider gives none, and forgets one no longer listed', () => {
-    const seen = new Map<string, number>()
-    expect(snapshotAges([{ id: 'a' }, { id: 'b' }], 1_000, seen)).toEqual([0, 0])
-    expect(snapshotAges([{ id: 'a' }], 7_000, seen)).toEqual([6_000])
-    expect([...seen.keys()]).toEqual(['a'])
-    expect(snapshotAges([{ id: 'a' }, { id: 'b' }], 9_000, seen)).toEqual([8_000, 0])
+  it('runs from the first time it was seen when the provider gives none, and forgets one no longer listed', async () => {
+    const store = memorySnapshotsSeen()
+    expect((await agesFrom(store, [{ id: 'a' }, { id: 'b' }], 1_000)).ages).toEqual([0, 0])
+    const second = await agesFrom(store, [{ id: 'a' }], 7_000)
+    expect(second.ages).toEqual([6_000])
+    expect([...second.seen.keys()]).toEqual(['a'])
+    expect((await agesFrom(store, [{ id: 'a' }, { id: 'b' }], 9_000)).ages).toEqual([8_000, 0])
+  })
+
+  it('runs from the first time any process saw it when the provider gives none', () => {
+    const seen = new Map([['a', 1_000]])
+    expect(snapshotAges([{ id: 'a' }, { id: 'b' }], 7_000, seen)).toEqual([6_000, 0])
   })
 })
 

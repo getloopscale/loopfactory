@@ -561,6 +561,28 @@ describe('snapshots nothing needs', () => {
     ])
   })
 
+  it('keeps the snapshot of a resumed question whose resume job is still live, as it can be given back', async () => {
+    const id = await seed('build', 5)
+    const [q] = await getDb()
+      .insert(question)
+      .values({
+        taskId: id,
+        body: 'q',
+        commentId: '1',
+        snapshotId: 'snap-resuming',
+        sessionId: 's',
+        harness: 'h',
+        repoDir: '/r',
+        baseSha: 'b',
+        attempt: 1,
+        costUsd: 0,
+        resumedAt: minutesAgo(30),
+      })
+      .returning({ id: question.id })
+    await job('resume-task', { taskId: id, questionId: q.id })
+    expect(await keys({ listSnapshots: async () => [snap('snap-resuming', 90)] })).toEqual([])
+  })
+
   it('keeps the snapshot of a stopped code session and flags the one of an ended session', async () => {
     const row = (id: string, state: 'stopped' | 'ended') => ({
       id,
@@ -617,20 +639,19 @@ describe('snapshots on E2B, which gives no creation time or size', () => {
     })
     try {
       const provider = e2bSandboxProvider({ E2B_API_KEY: 'k' })
-      const snapshotsSeen = new Map<string, number>()
+      // No store given: the first-seen times are kept in the database, shared by every process.
       const pass = (at: Date) =>
         detect({
           db: getDb(),
           now: () => at,
           listSnapshots: provider.listSnapshots!.bind(provider),
-          snapshotsSeen,
         })
 
       const first = await pass(NOW)
       expect(first.checked.has('snapshot')).toBe(true)
       expect(first.found).toEqual([])
 
-      const later = await pass(new Date(NOW.getTime() + 10 * 60_000))
+      const later = await pass(new Date(NOW.getTime() + 40 * 60_000))
       expect(later.found).toMatchObject([
         { key: 'orphaned:snapshot:snap-orphan', ref: 'snap-orphan', taskId: null },
       ])
@@ -693,6 +714,80 @@ describe('supervise', () => {
 
     const sighted = await supervise({ db: getDb(), now, listSnapshots: async () => [] })
     expect(sighted.resolved).toEqual(['orphaned:snapshot:snap-x'])
+  })
+})
+
+describe('snapshots nothing needs, across supervisors (#1966)', () => {
+  const at = (m: number) => () => new Date(NOW.getTime() + m * 60_000)
+  /** A provider like E2B: ids with no creation time, freed when asked, unless told to refuse. */
+  function e2bLike(ids: string[]) {
+    const listed = new Set(ids)
+    const state = { refuse: false, deleted: [] as string[] }
+    return {
+      state,
+      listSnapshots: async () => [...listed].map((id) => ({ id })),
+      deleteSnapshot: async (id: string) => {
+        if (state.refuse) throw new Error('a sandbox restored from it still runs')
+        listed.delete(id)
+        state.deleted.push(id)
+      },
+    }
+  }
+
+  it('two supervisors sharing the database open one finding, keep it while it is listed, and delete it after the grace period', async () => {
+    const p = e2bLike(['jg1g4xi1flbu3ibz34yr'])
+    // Two processes: nothing in memory is shared, only the database.
+    const panel = (m: number) => supervise({ db: getDb(), now: at(m), ...p })
+    const worker = (m: number) => supervise({ db: getDb(), now: at(m), ...p })
+
+    expect(await panel(0)).toMatchObject({ opened: [], resolved: [] })
+    expect(await worker(10)).toMatchObject({ opened: [], resolved: [] })
+
+    // Past the grace period: the delete is refused for now, so the snapshot stays listed and its finding open.
+    p.state.refuse = true
+    const opened = await panel(31)
+    expect(opened).toMatchObject({
+      opened: ['orphaned:snapshot:jg1g4xi1flbu3ibz34yr'],
+      resolved: [],
+    })
+    expect(opened.deleted).toBeUndefined()
+    for (const [i, m] of [36, 41, 46].entries()) {
+      const next = await (i % 2 ? panel : worker)(m)
+      expect(next).toMatchObject({ opened: [], resolved: [] })
+    }
+    expect(await getDb().select().from(finding)).toHaveLength(1)
+
+    p.state.refuse = false
+    const freed = await worker(51)
+    expect(freed.deleted).toEqual(['jg1g4xi1flbu3ibz34yr'])
+    expect(freed.resolved).toEqual([])
+    expect(p.state.deleted).toEqual(['jg1g4xi1flbu3ibz34yr'])
+
+    const gone = await panel(56)
+    expect(gone.resolved).toEqual(['orphaned:snapshot:jg1g4xi1flbu3ibz34yr'])
+  })
+
+  it('a failed listing resolves nothing', async () => {
+    const p = e2bLike(['snap-x'])
+    p.state.refuse = true
+    await supervise({ db: getDb(), now: at(0), ...p })
+    await supervise({ db: getDb(), now: at(31), ...p })
+
+    const failed = await supervise({
+      db: getDb(),
+      now: at(36),
+      listSnapshots: async () => {
+        throw new Error('503')
+      },
+      deleteSnapshot: p.deleteSnapshot,
+    })
+    expect(failed.resolved).toEqual([])
+    expect(failed.deleted).toBeUndefined()
+    expect((await getDb().select().from(finding))[0].resolvedAt).toBeNull()
+
+    // The failed pass kept the first-seen time: the next pass still finds the snapshot past its grace period.
+    const again = await supervise({ db: getDb(), now: at(41), ...p })
+    expect(again).toMatchObject({ opened: [], resolved: [] })
   })
 })
 
