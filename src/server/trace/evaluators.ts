@@ -262,12 +262,19 @@ export const runResultSchema = z.object({
 export type RunResult = z.infer<typeof runResultSchema>
 
 /**
- * An evaluator-run job (#1754), for a LoopTrace that answers a run with one to poll: the document gives it no schema,
- * so only its id, its status and, once done, its result are read.
+ * An evaluator-run job (#1754), what LoopTrace answers a run with, to poll: its `EvaluatorRunJob` component.
  */
 export const runJobSchema = z.object({
   id: z.string(),
   status: z.string(),
+  // LoopTrace's `EvaluatorRunJob` carries its counts at the top (#1929); `result` is kept for a LoopTrace that
+  // nests them, and is never sent by the one in production.
+  total: z.number().int().nonnegative().optional(),
+  scored: z.number().int().nonnegative().optional(),
+  skipped: z.number().int().nonnegative().optional(),
+  errors: z.number().int().nonnegative().optional(),
+  truncated: z.boolean().optional(),
+  errorMessage: z.string().optional(),
   result: runResultSchema.nullable().optional(),
 })
 export type RunJob = z.infer<typeof runJobSchema>

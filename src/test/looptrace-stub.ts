@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { RECORDED_OPENAPI_FILE } from '../server/trace/contract'
+
 /**
  * A LoopTrace behind the console prefix that answers the evaluator and monitor routes the factory calls, each
  * answer checked against LoopTrace's own OpenAPI document recorded at loop-trace `v0.72.1`: a field the document
@@ -18,7 +20,7 @@ type Schema = {
 }
 
 const document = JSON.parse(
-  readFileSync(join(__dirname, 'recorded/looptrace-c2702b1-openapi.json'), 'utf8'),
+  readFileSync(join(__dirname, 'recorded', RECORDED_OPENAPI_FILE), 'utf8'),
 ) as { components: { schemas: Record<string, Schema> } }
 
 const resolve = (schema: Schema): Schema =>
@@ -136,6 +138,7 @@ export function stubLoopTrace(options: { evaluators?: { id: string; name: string
         windowSize,
         rateThreshold,
         webhookUrl,
+        filter: [],
       })
     }
     if (method === 'GET' && path === '/monitors') {
@@ -216,6 +219,8 @@ export function stubLoopTrace(options: { evaluators?: { id: string; name: string
           rateThreshold,
           webhookUrl,
           webhookSecret,
+          // A monitor with no span attribute clause, as LoopTrace answers one (loop-trace#115).
+          filter: [],
         }),
       )
     }

@@ -265,13 +265,24 @@ describe('selfDeployPass (#1188)', () => {
     await pass('auto', d)
     expect(d.launch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ commit: 'new' }))
   })
-  it('starts deployment after a passed gate despite an active build and a long round with findings', async () => {
+  it('waits for an active build before the limit, naming it, and deploys despite a long round with findings once the limit passed (#1933)', async () => {
     await passed()
-    await taskIn('build')
+    const busy = await taskIn('build')
     await getDb()
       .insert(releaseCheckRound)
       .values({ repository: REPO, tag: 'v0.31.0', sha: TARGET, mode: 'auto', state: 'found' })
     const d = deps()
+    expect(await pass('auto', d)).toMatchObject({ action: 'waiting', tasks: [busy] })
+    expect(d.launch).not.toHaveBeenCalled()
+    expect((await rows()).at(-1)).toMatchObject({
+      outcome: 'waiting',
+      reason: expect.stringMatching(/^waiting_for_runs: tasks /),
+    })
+
+    await getDb()
+      .update(selfDeployAttempt)
+      .set({ createdAt: new Date(NOW.getTime() - 91 * 60_000) })
+      .where(eq(selfDeployAttempt.outcome, 'gate_passed'))
     expect((await pass('auto', d)).action).toBe('deploy')
     expect(d.launch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ commit: TARGET }))
   })

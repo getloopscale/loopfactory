@@ -20,6 +20,7 @@ import {
 import {
   allowsReplay,
   blockRound,
+  closeStartedIssues,
   endExpiredRounds,
   endJourney,
   filingTotals,
@@ -31,6 +32,7 @@ import {
   startJourney,
   stopForQuota,
   type BlockDeps,
+  type CleanupDeps,
   type Settled,
 } from './apply'
 import { EXPLORER, quotaPauseUntil, roundExpired, type PreflightFailure } from './decide'
@@ -72,14 +74,15 @@ async function pass(deps: RoundDeps, prompt: string, label: string, journey?: st
   return run
 }
 
-export type RoundDeps = BlockDeps & {
-  staging: Staging
-  /** One agent pass on staging in a sandbox of its own, with nothing kept from another pass. */
-  agent: (prompt: string, label: string) => Promise<AgentRun>
-  journeys?: readonly Journey[]
-  /** Every delivery must verify the release and see staging take a canary before any agent runs. */
-  preflight: (round: { tag: string; sha: string }) => Promise<PreflightFailure | undefined>
-}
+export type RoundDeps = BlockDeps &
+  CleanupDeps & {
+    staging: Staging
+    /** One agent pass on staging in a sandbox of its own, with nothing kept from another pass. */
+    agent: (prompt: string, label: string) => Promise<AgentRun>
+    journeys?: readonly Journey[]
+    /** Every delivery must verify the release and see staging take a canary before any agent runs. */
+    preflight: (round: { tag: string; sha: string }) => Promise<PreflightFailure | undefined>
+  }
 
 const NO_ANSWER = 'The agent did not end with the answer asked for.'
 
@@ -227,10 +230,22 @@ async function verify(deps: RoundDeps, roundId: number, finding: FiledFinding) {
 }
 
 /**
- * Runs what is left of a round and settles it. A journey that already ended is not run again, so a job
- * delivered twice goes on from where the first stopped; one left `running` by a worker that stopped runs again.
+ * Runs what is left of a round and settles it, then closes the `factory` issues it opened on the test
+ * repositories (`closeStartedIssues`, #1927), whatever state it ended in. A journey that already ended is not
+ * run again, so a job delivered twice goes on from where the first stopped; one left `running` by a worker that
+ * stopped runs again.
  */
 export async function runRound(deps: RoundDeps, roundId: number, attempt = 1): Promise<Settled> {
+  const settled = await runRoundToEnd(deps, roundId, attempt)
+  // A round still running waits for a filing claim and runs again; its journeys may still need their tasks.
+  if (settled.state !== 'running') {
+    const { round } = await roundProgress(deps.db, roundId)
+    await closeStartedIssues(deps, round, deps.staging.repositories)
+  }
+  return settled
+}
+
+async function runRoundToEnd(deps: RoundDeps, roundId: number, attempt: number): Promise<Settled> {
   const journeys = deps.journeys ?? JOURNEYS
   const { round, journeys: rows, findings } = await roundProgress(deps.db, roundId)
   // A stopped browser round may still have outstanding issue writes.

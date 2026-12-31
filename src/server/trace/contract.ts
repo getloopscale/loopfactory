@@ -26,6 +26,8 @@ export type TraceRoute = {
   path: string
   /** What the factory reads of the answer: the fields of the object at `at` under an OpenAPI component. */
   reads?: {
+    /** The response the answer is documented under; 200 when not given (a run LoopTrace queues answers 202). */
+    status?: '200' | '202'
     component: string
     at: readonly string[]
     fields: readonly string[]
@@ -48,11 +50,14 @@ export const TRACE_ROUTES = {
   /** OTLP JSON in; the factory reads only the status. */
   ingest: { method: 'POST', path: '/traces' },
   /**
-   * Adds tags to a trace (#1891): facts learned after a pass, which a span cannot carry since LoopTrace never
-   * replaces one. Idempotent. The factory sends `{tags}`, the shape of `TraceTagsResponse`; the document gives this
-   * route no request body.
+   * Adds one tag to a trace (#1891): a fact learned after a pass, which a span cannot carry since LoopTrace never
+   * replaces one. Idempotent. One call per tag: the body is `{tag}`, and LoopTrace answers 400 to anything else.
    */
-  tags: { method: 'POST', path: '/traces/{traceId}/tags' },
+  tags: {
+    method: 'POST',
+    path: '/traces/{traceId}/tags',
+    sends: { component: 'TraceTagBody', fields: ['tag'] },
+  },
   list: {
     method: 'GET',
     path: '/traces',
@@ -71,16 +76,16 @@ export const TRACE_ROUTES = {
   },
   /**
    * The span tree of one trace (`TraceTreeNode` in loop-trace: a `Span` and its `children`). The document gives
-   * this route no schema, so its fields are read against `Span`, and `children` is not described there.
+   * this route no schema, so its fields are read against `Span`, and `children` is not described there. A document
+   * with loop-trace#130 names the answer `TraceTreeNode`; read against that once it is recorded (#1929).
    */
   detail: {
     method: 'GET',
     path: '/traces/{traceId}',
     reads: {
-      component: 'Span',
+      component: 'TraceTreeNode',
       at: [],
       fields: ['name', 'inputValue', 'outputValue', 'attributes', 'children'],
-      undocumented: ['children'],
     },
   },
   /**
@@ -224,18 +229,28 @@ export const TRACE_ROUTES = {
   /**
    * Runs a native evaluator once over the given traces (#1754): `{traceIds, limit?}` in, at most `RUN_BATCH` ids a
    * call. The document gives this route no request body. Rate limited per workspace: 429 with `Retry-After`.
+   * LoopTrace answers 202 with a run job to poll; the job's counts are read when it is done (#1929).
    */
   evaluatorRun: {
     method: 'POST',
     path: '/evaluators/{id}/run',
     reads: {
-      component: 'RunResultResponse',
+      status: '202',
+      component: 'EvaluatorRunJob',
       at: [],
-      fields: ['evaluator', 'total', 'written', 'skipped', 'truncated'],
+      fields: ['id', 'status'],
     },
   },
-  /** A run LoopTrace answered with a job for (#1754); the document gives the job no schema, so nothing is checked. */
-  evaluatorRunJob: { method: 'GET', path: '/evaluator-run-jobs/{id}' },
+  /** The job LoopTrace answered a run with (#1754), polled until done: its status, its counts and why it failed. */
+  evaluatorRunJob: {
+    method: 'GET',
+    path: '/evaluator-run-jobs/{id}',
+    reads: {
+      component: 'EvaluatorRunJob',
+      at: [],
+      fields: ['id', 'status', 'total', 'scored', 'skipped', 'errors', 'truncated', 'errorMessage'],
+    },
+  },
   /**
    * The verdicts an evaluator wrote over a period (loop-trace #105), read for a native evaluator whose calibration
    * passes (#1745). Called with `?from=&to=&label=&limit=` and `cursor` for the next page.
@@ -289,13 +304,13 @@ export const TRACE_ROUTES = {
     reads: { component: 'CreatedMonitorRecord', at: [], fields: ['id'] },
   },
   /**
-   * The monitors of the workspace (#1887). The document gives this route no schema; LoopTrace answers
-   * `{monitors: MonitorRecord[]}`, so each is read against `MonitorRecord`.
+   * The monitors of the workspace (#1887): `{monitors: [...]}`, a component LoopTrace names `GuardsListResponse` after
+   * the alias the route had.
    */
   listMonitors: {
     method: 'GET',
     path: '/monitors',
-    reads: { component: 'MonitorRecord', at: [], fields: ['id'] },
+    reads: { component: 'GuardsListResponse', at: ['monitors'], fields: ['id'] },
   },
   /** Deletes the monitor of a watch that ended (#1887). Needs a key with `observability:delete`. */
   deleteMonitor: { method: 'DELETE', path: '/monitors/{id}' },
@@ -331,14 +346,28 @@ export const TRACE_ROUTES = {
   /** Whether LoopTrace is ready, read by the repository doctor (#1894); a 2xx is ready. */
   ready: { method: 'GET', path: '/health/ready' },
   /** LoopTrace's name, version, git sha and build time, read by the repository doctor (#1894). */
-  version: { method: 'GET', path: '/version' },
+  version: {
+    method: 'GET',
+    path: '/version',
+    reads: {
+      component: 'VersionResponse',
+      at: [],
+      fields: ['name', 'version', 'git_sha', 'built_at'],
+    },
+  },
 } as const satisfies Record<string, TraceRoute>
 
 /**
  * The LoopTrace the recorded OpenAPI copy (`src/test/recorded/looptrace-<gitSha>-openapi.json`) came from. The
  * document itself says only `dev`, so the version is the release it was recorded at and the sha its file name.
  */
-export const RECORDED_LOOPTRACE = { version: 'v0.72.1', gitSha: 'c2702b1' } as const
+export const RECORDED_LOOPTRACE = { version: 'develop-8f25e8c', gitSha: '8f25e8c' } as const
+
+/**
+ * The file name of the recorded copy under `src/test/recorded/`: every reader builds it from here, so a new recording
+ * changes only `RECORDED_LOOPTRACE` (#1929).
+ */
+export const RECORDED_OPENAPI_FILE = `looptrace-${RECORDED_LOOPTRACE.gitSha}-openapi.json`
 
 /** The path LoopTrace mounts a route at, behind the console's rewrite of `/v1/lens/*` to `/v1/*`. */
 export const engineRoutePath = (path: string) => `/v1${path}`

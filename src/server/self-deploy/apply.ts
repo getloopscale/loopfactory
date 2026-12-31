@@ -107,7 +107,9 @@ async function select(
   const mode = env.mode === 'auto' ? 'auto' : 'trial'
   let decision: DeployDecision
   try {
-    decision = decideDeploy(await deployFacts(tx, source, repository, env))
+    decision = decideDeploy(
+      await deployFacts(tx, source, repository, env, deps.now?.() ?? new Date()),
+    )
   } catch (error) {
     const reason = redactSecrets(error instanceof Error ? error.message : String(error))
     await tx.insert(selfDeployAttempt).values({
