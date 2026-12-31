@@ -339,6 +339,24 @@ export function transferTimeoutMs(sourceBytes: number): number {
   return Math.max(5 * 60_000, Math.ceil(sourceBytes / 2_000_000) * 1000)
 }
 
+/** Time for the setup steps of a copy besides its transfers and migration: the scratch server, its role and database. */
+export const SETUP_MARGIN_MS = 5 * 60_000
+
+/**
+ * How long the setup of an evaluation copy may take over a source of this size: pg_dump and pg_restore, one after the
+ * other, the migration, and a margin for starting the scratch server. A fixed 15 minutes ended every evals:check once
+ * production's database reached 2.9 GB, since each transfer alone was allowed 24 minutes (#2000).
+ */
+export function setupTimeoutMs(sourceBytes: number, migrationMs = MIGRATION_MS): number {
+  return 2 * transferTimeoutMs(sourceBytes) + migrationMs + SETUP_MARGIN_MS
+}
+
+/**
+ * Tables whose data no evaluation reads: their schema is copied, their rows are not. `release_check_shot` holds the
+ * screenshots of release check rounds, 937 MB of production's 2.9 GB on 2026-12-31.
+ */
+export const UNREAD_TABLE_DATA = ['public.release_check_shot'] as const
+
 function transfer(
   tool: 'pg_dump' | 'pg_restore',
   db: Connection,
@@ -347,7 +365,9 @@ function transfer(
   timeoutMs = transferTimeoutMs(0),
 ) {
   const dumping = tool === 'pg_dump'
-  const args = dumping ? ['-Fc'] : ['--no-owner', '--no-acl', '--exit-on-error', '-d', db.database]
+  const args = dumping
+    ? ['-Fc', ...UNREAD_TABLE_DATA.map((table) => `--exclude-table-data=${table}`)]
+    : ['--no-owner', '--no-acl', '--exit-on-error', '-d', db.database]
   const connection = {
     PGHOST: db.host,
     PGPORT: String(db.port),
@@ -459,6 +479,33 @@ export const postgres = {
     ),
 }
 
+/** Whether this evaluation reads a copy of the database: a check of a code candidate, not of a panel revision. */
+function copiesDatabase(env: NodeJS.ProcessEnv) {
+  return env.EVALS_MODE === 'check' && env.EVALS_REVISION === undefined
+}
+
+/** The database a copy is made from. */
+function sourceConnection(source: URL): Connection {
+  if (!source.hostname || !source.pathname.slice(1))
+    throw new Error('An evaluation copy needs an explicit database host and name')
+  const config = storageFromUrl(source.href)
+  return {
+    ...config.servers!.primary,
+    port: config.servers!.primary.port ?? 5432,
+    database: config.databases!.main.database,
+  }
+}
+
+/**
+ * The time the suite's beforeAll must allow for `startCheckDatabase`. A copy is given setupTimeoutMs of the source's
+ * size, so the hook never ends before the transfers it starts may; an evaluation without a copy reads the database in
+ * place and is given that of an empty source, without connecting.
+ */
+export async function checkSetupTimeoutMs(env: NodeJS.ProcessEnv, io = postgres) {
+  if (!copiesDatabase(env)) return setupTimeoutMs(0)
+  return setupTimeoutMs(await io.sourceBytes(sourceConnection(new URL(readDatabaseUrl(env)))))
+}
+
 /** Only a code candidate needs its own schema. A panel revision measures the
  * deployed code and must leave its fingerprint on the pending revision. */
 export async function checkDatabase(
@@ -470,18 +517,11 @@ export async function checkDatabase(
 ) {
   const source = new URL(readDatabaseUrl(env))
   const lease = readLeaseUrl(env)
-  if (env.EVALS_MODE !== 'check' || env.EVALS_REVISION !== undefined)
+  if (!copiesDatabase(env))
     return { storage: storageFromUrl(source.href, lease), dispose: async () => {} }
 
-  if (!source.hostname || !source.pathname.slice(1))
-    throw new Error('An evaluation copy needs an explicit database host and name')
+  const origin = sourceConnection(source)
   const name = 'evals_' + randomUUID().replaceAll('-', '')
-  const config = storageFromUrl(source.href)
-  const origin = {
-    ...config.servers!.primary,
-    port: config.servers!.primary.port ?? 5432,
-    database: config.databases!.main.database,
-  }
   const root = tmpdir()
   const dir = mkdtempSync(resolve(root, 'evals-'))
   const host = join(dir, 'socket')
@@ -568,7 +608,7 @@ export async function checkDatabase(
  * starts.
  */
 export function startCheckDatabase(env: NodeJS.ProcessEnv, io = postgres) {
-  if (env.EVALS_MODE === 'check' && env.EVALS_REVISION === undefined && !readLeaseUrl(env)) {
+  if (copiesDatabase(env) && !readLeaseUrl(env)) {
     throw new Error(
       'evals:check reads a copy of the database, so set FACTORY_LEASE_DATABASE_URL to the database the running ' +
         "factory's supervisor reads (its DATABASE_URL); without it the supervisor reaps the check's sandboxes",

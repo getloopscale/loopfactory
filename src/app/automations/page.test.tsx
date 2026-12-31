@@ -56,84 +56,139 @@ afterEach(() => {
   window.localStorage.clear()
 })
 
-const rowOf = async (id: string) =>
-  within((await screen.findByText(id, { selector: 'span.font-mono' })).closest('li')!)
+/** Opens the row of an automation by its name and gives back what it holds once open. */
+const open = async (name: string) => {
+  const button = await screen.findByRole('button', { name: en.automations.showDetails(name) })
+  if (button.getAttribute('aria-expanded') !== 'true') fireEvent.click(button)
+  return within(button.closest('li')!)
+}
+const names = en.automations.names
 
 describe('the automations page (#1099)', () => {
-  it('lists every automation with what it does, under crons or steps', async () => {
+  it('lists every automation by name, with what it does and when it runs in words', async () => {
     window.localStorage.setItem(LANGUAGE_KEY, 'en')
     serve(() => Response.json(VIEW))
     render(<Page />)
 
-    const crons = within(await screen.findByRole('list', { name: en.automations.crons }))
-    const steps = within(screen.getByRole('list', { name: en.automations.steps }))
+    await screen.findByRole('list', { name: en.automations.withMode })
     for (const a of VIEW.automations) {
-      const group = a.kind === 'cron' ? crons : steps
+      const row = within(
+        screen.getByRole('button', {
+          name: en.automations.showDetails(names[a.id as keyof typeof names]),
+        }),
+      )
       expect(
-        group.getByText(en.automations.about[a.id as keyof typeof en.automations.about]),
+        row.getByText(en.automations.about[a.id as keyof typeof en.automations.about]),
       ).toBeTruthy()
     }
-    expect(steps.getByText(en.automations.everyRun)).toBeTruthy()
-    expect(crons.getByText('17 4 * * *')).toBeTruthy()
+    const improve = within(
+      screen.getByRole('button', { name: en.automations.showDetails(names.improve) }),
+    )
+    expect(improve.getByText('daily at 04:17 UTC')).toBeTruthy()
+    const lens = within(
+      screen.getByRole('button', { name: en.automations.showDetails(names.lens) }),
+    )
+    expect(lens.getByText(en.automations.everyRun)).toBeTruthy()
   })
 
-  it('shows each mode in force, the variable that sets it and where it came from', async () => {
+  it('puts what runs in a mode apart from what is always on', async () => {
     window.localStorage.setItem(LANGUAGE_KEY, 'en')
     serve(() => Response.json(VIEW))
     render(<Page />)
 
-    const improve = await rowOf('improve')
-    const modes = within(improve.getByRole('list', { name: 'improve' }))
+    const moded = within(await screen.findByRole('list', { name: en.automations.withMode }))
+    const always = within(screen.getByRole('list', { name: en.automations.alwaysOn }))
+    for (const a of VIEW.automations) {
+      const name = en.automations.showDetails(names[a.id as keyof typeof names])
+      expect(!!(a.modes.length ? moded : always).queryByRole('button', { name })).toBe(true)
+    }
+  })
+
+  it('opens a row on the variable of each mode in force and where it came from', async () => {
+    window.localStorage.setItem(LANGUAGE_KEY, 'en')
+    serve(() => Response.json(VIEW))
+    render(<Page />)
+
+    const modes = within((await open(names.improve)).getByRole('list', { name: 'improve' }))
     expect(modes.getByText('FACTORY_IMPROVER_MODE')).toBeTruthy()
     expect(modes.getByText('auto')).toBeTruthy()
     expect(modes.getByText(en.automations.sources.environment)).toBeTruthy()
 
-    const coordinate = within((await rowOf('coordinate')).getByRole('list', { name: 'coordinate' }))
+    const coordinate = within(
+      (await open(names.coordinate)).getByRole('list', { name: 'coordinate' }),
+    )
     expect(coordinate.getByText(en.automations.invalid('yes'))).toBeTruthy()
     expect(coordinate.getByText('manual')).toBeTruthy()
-    expect(coordinate.getByText(`${en.automations.overrides(2)}`)).toBeTruthy()
+    expect(coordinate.getByText(en.automations.overrides(2))).toBeTruthy()
     expect(coordinate.getAllByText(en.automations.sources.default).length).toBeGreaterThan(0)
   })
 
-  it('shows the newest decision, says when none was recorded, and when an automation records none', async () => {
+  it('shows the newest decision dated in full, and says when none was or can be recorded', async () => {
     window.localStorage.setItem(LANGUAGE_KEY, 'en')
     serve(() => Response.json(VIEW))
     render(<Page />)
 
-    const improve = await rowOf('improve')
-    expect(improve.getByText(en.automations.lastDecision, { exact: false })).toBeTruthy()
+    const improve = await open(names.improve)
     expect(improve.getByText('skipped, auto, o/r, missing_test')).toBeTruthy()
     expect(improve.getByText('a task is running')).toBeTruthy()
-    expect(improve.getByText(en.time.minutesAgo(3), { exact: false })).toBeTruthy()
-    expect((await rowOf('schedule')).getByText(en.automations.noDecision)).toBeTruthy()
-    expect((await rowOf('supervise')).getByText(en.automations.noHistory)).toBeTruthy()
-    expect(screen.getByText(en.automations.timeNote)).toBeTruthy()
-  })
-
-  it('dates the newest decision in full and names it a decision, never a run', async () => {
-    window.localStorage.setItem(LANGUAGE_KEY, 'en')
-    serve(() => Response.json(VIEW))
-    render(<Page />)
-
-    const improve = await rowOf('improve')
-    const time = improve.getByText(new Date(at).toLocaleString('en'), { exact: false })
+    const time = improve.getByText(new Date(at).toLocaleString('en'))
     expect(time.closest('time')?.getAttribute('dateTime')).toBe(at)
-    for (const id of ['improve', 'schedule', 'supervise'])
-      expect(
-        (await rowOf(id)).getByText(en.automations.lastDecision, { exact: false }),
-      ).toBeTruthy()
+    expect((await open(names.schedule)).getByText(en.automations.noDecision)).toBeTruthy()
+    expect((await open(names.supervise)).getByText(en.automations.noHistory)).toBeTruthy()
+    expect(screen.getAllByText(en.automations.timeNote)).toHaveLength(1)
   })
 
-  it('says of every cron that its last pass is not recorded, and of a step nothing of the kind', async () => {
+  it('filters by mode from the address and by what is typed', async () => {
     window.localStorage.setItem(LANGUAGE_KEY, 'en')
     serve(() => Response.json(VIEW))
     render(<Page />)
 
-    const crons = within(await screen.findByRole('list', { name: en.automations.crons }))
-    const cronCount = VIEW.automations.filter((a) => a.kind === 'cron').length
-    expect(crons.getAllByText(en.automations.lastPass)).toHaveLength(cronCount)
-    const steps = within(screen.getByRole('list', { name: en.automations.steps }))
-    expect(steps.queryByText(en.automations.lastPass)).toBeNull()
+    await screen.findByRole('list', { name: en.automations.withMode })
+    const always = screen.getByRole('button', {
+      name: new RegExp(`^${en.automations.filters.always}`),
+    })
+    fireEvent.click(always)
+    expect(always.getAttribute('aria-pressed')).toBe('true')
+    expect(screen.queryByRole('list', { name: en.automations.withMode })).toBeNull()
+    expect(screen.getByRole('list', { name: en.automations.alwaysOn })).toBeTruthy()
+
+    fireEvent.click(
+      screen.getByRole('button', { name: new RegExp(`^${en.automations.filters.auto}`) }),
+    )
+    expect(
+      screen.getByRole('button', { name: en.automations.showDetails(names.improve) }),
+    ).toBeTruthy()
+    expect(
+      screen.queryByRole('button', { name: en.automations.showDetails(names.supervise) }),
+    ).toBeNull()
+
+    fireEvent.click(
+      screen.getByRole('button', { name: new RegExp(`^${en.automations.filters.all}`) }),
+    )
+    fireEvent.change(screen.getByLabelText(en.automations.search), { target: { value: 'webhook' } })
+    expect(
+      screen.getByRole('button', { name: en.automations.showDetails(names['catch-up']) }),
+    ).toBeTruthy()
+    expect(
+      screen.queryByRole('button', { name: en.automations.showDetails(names.improve) }),
+    ).toBeNull()
+    fireEvent.change(screen.getByLabelText(en.automations.search), {
+      target: { value: 'nothing at all' },
+    })
+    expect(screen.getByText(en.automations.noMatch)).toBeTruthy()
+  })
+
+  it('opens on the filter the address names', async () => {
+    window.localStorage.setItem(LANGUAGE_KEY, 'en')
+    serve(() => Response.json(VIEW))
+    rtlRender(
+      <MemoryRouter initialEntries={['/automations?mode=always']}>
+        <Page />
+      </MemoryRouter>,
+      { wrapper: CopyProvider },
+    )
+    expect(await screen.findByRole('list', { name: en.automations.alwaysOn })).toBeTruthy()
+    expect(screen.queryByRole('list', { name: en.automations.withMode })).toBeNull()
   })
 
   it('says it loads, then the error the server gave', async () => {
@@ -141,7 +196,7 @@ describe('the automations page (#1099)', () => {
     serve(() => Response.json({ message: 'database is down' }, { status: 500 }))
     render(<Page />)
 
-    expect(screen.getAllByText(en.layout.loading).length).toBe(3)
+    expect(screen.getAllByText(en.layout.loading).length).toBe(2)
     await waitFor(() => {
       expect(screen.getAllByRole('alert').map((alert) => alert.textContent)).toEqual([
         'database is down',
@@ -158,8 +213,12 @@ describe('the automations page (#1099)', () => {
 
     expect(await screen.findByRole('heading', { name: ptBR.automations.heading })).toBeTruthy()
     expect(screen.getByText(ptBR.automations.about.improve)).toBeTruthy()
-    expect((await rowOf('schedule')).getByText(ptBR.automations.noDecision)).toBeTruthy()
-    expect((await rowOf('schedule')).getByText(ptBR.automations.lastPass)).toBeTruthy()
+    expect(screen.getByText('todo dia às 04:17 UTC')).toBeTruthy()
+    const schedule = screen.getByRole('button', {
+      name: ptBR.automations.showDetails(ptBR.automations.names.schedule),
+    })
+    fireEvent.click(schedule)
+    expect(within(schedule.closest('li')!).getByText(ptBR.automations.noDecision)).toBeTruthy()
   })
 })
 

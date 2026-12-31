@@ -285,7 +285,14 @@ type Timeouts = NonNullable<RunTaskDeps['timeouts']>
  */
 
 /** Why approved work is handed to a person instead of integrated, said on the issue and the task. */
-type Held = { trial?: boolean; headline: string; reason: string; cause: HandoffCause }
+type Held = {
+  trial?: boolean
+  /** The agent configuration a trial evaluation measures (#1949). */
+  configuration?: string[]
+  headline: string
+  reason: string
+  cause: HandoffCause
+}
 
 const reviewDisagreement = (reason: string): Held => ({
   headline: 'The code and security reviewers disagree',
@@ -2900,6 +2907,7 @@ export class Run {
       return {
         ...held,
         trial: true,
+        configuration: evaluated,
         reason: `${HELD_FOR_A_PERSON}: review the trial evaluation of ${evaluated.join(', ')} and merge the draft yourself`,
       }
     }
@@ -4171,6 +4179,7 @@ export class Run {
           ...detail,
           cause: 'agent_configuration',
           integration: integrationBranch(this.c.repo),
+          ...(held.configuration ? { configuration: held.configuration } : {}),
           ...(merge ? { merge } : {}),
         },
         comment,

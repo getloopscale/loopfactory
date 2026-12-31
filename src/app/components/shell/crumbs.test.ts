@@ -21,3 +21,10 @@ describe('the crumbs of the requests and history pages', () => {
     expect(crumbs('/history', ptBR)).toEqual([ptBR.menu.groups.factory, ptBR.places.history])
   })
 })
+
+describe('the crumbs of the trust page (#1959)', () => {
+  it('put it under Operations, in both languages', () => {
+    expect(crumbs('/trust', en)).toEqual([en.menu.groups.operation, en.places.trust])
+    expect(crumbs('/trust', ptBR)).toEqual([ptBR.menu.groups.operation, ptBR.places.trust])
+  })
+})

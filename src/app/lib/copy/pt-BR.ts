@@ -493,6 +493,7 @@ export const ptBR: Copy = {
   places: {
     requests: 'Pedidos',
     automations: 'Automações',
+    trust: 'Confiança',
     history: 'Histórico',
     releaseCheck: 'Verificação de release',
     selfImprovement: 'Automelhoria',
@@ -536,6 +537,7 @@ export const ptBR: Copy = {
     crew: {
       heading: 'Equipe',
       change: 'trocar',
+      ranWith: (model: string) => `últimas passagens rodaram em ${model}`,
       roles: {
         planner: 'Planeja',
         builder: 'Constrói',
@@ -554,6 +556,10 @@ export const ptBR: Copy = {
     },
     recent: { heading: 'Últimas decisões', all: 'todas' },
     columns: { task: 'Task', now: 'O que acontece agora', cost: 'Custo' },
+    filterBy: (lane: string) => `Mostrar só as tarefas em ${lane}`,
+    filteredEmpty: 'Nenhuma tarefa corresponde a este filtro.',
+    whoFilter: 'Mostrar as tarefas por quem age a seguir',
+    whoAll: 'Todos',
     lanesShort: {
       queue: 'Fila',
       build: 'Build',
@@ -673,6 +679,13 @@ export const ptBR: Copy = {
       costByRoleLede: 'Todos os repositórios juntos, sobre tudo o que foi registrado.',
       runs: (count: number) => `${count} passadas`,
       unpriced: (count: number) => `${count} sem custo informado`,
+      columns: {
+        first_review_approval: 'Primeira revisão',
+        rework_rounds: 'Retrabalhos',
+        minutes_to_delivery: 'Até a entrega',
+        handoff_share: 'Para uma pessoa',
+        cost_per_delivery: 'Custo',
+      },
     },
   },
   menu: {
@@ -2149,9 +2162,12 @@ export const ptBR: Copy = {
     providerFailed: 'A entrada não terminou. Tente de novo.',
   },
   errorPage: {
-    title: 'Algo deu errado',
-    message: 'Aconteceu um erro inesperado.',
-    home: 'Voltar para o início',
+    title: 'Não foi possível desenhar esta página',
+    message:
+      'Seus dados estão a salvo: só esta tela falhou. Recarregue, e se falhar de novo, a Saúde mostra o que a fábrica relata.',
+    reload: 'Recarregar a página',
+    health: 'Abrir a Saúde',
+    home: 'Ir para a caixa de entrada',
   },
   health: {
     title: 'Saúde',
@@ -3091,10 +3107,29 @@ export const ptBR: Copy = {
   automations: {
     heading: 'Automações',
     intro:
-      'O que a fábrica faz sozinha: cada cron e cada etapa de uma execução com modo próprio, o modo em vigor e a decisão mais recente que registrou. Configure os gatilhos do GitHub aqui. Altere os modos dos crons no ambiente.',
-    crons: 'Crons',
-    steps: 'Etapas de toda execução',
+      'O que a fábrica faz sozinha, o modo em que cada parte roda e os eventos do GitHub que iniciam trabalho. Os modos são definidos no ambiente.',
+    onItsOwn: 'Rodando sozinha',
+    withMode: 'Roda num modo',
+    alwaysOn: 'Sempre ligada',
+    search: 'Buscar automações',
+    filters: {
+      all: 'Todas',
+      auto: 'Auto',
+      trial: 'Teste',
+      off: 'Desligadas',
+      always: 'Sempre ligadas',
+    },
+    noMatch: 'Nenhuma automação corresponde a este filtro.',
     everyRun: 'toda execução',
+    every: {
+      minute: 'a cada minuto',
+      minutes: (n: number) => `a cada ${n} min`,
+      hourlyAt: (minute: string) => `de hora em hora, aos :${minute}`,
+      dailyAt: (time: string) => `todo dia às ${time} UTC`,
+    },
+    moreModes: (n: number) => `+${n}`,
+    settings: 'Configurações',
+    showDetails: (name: string) => `Mostrar as configurações de ${name}`,
     sources: {
       environment: 'definido no ambiente',
       default: 'padrão, nada definido',
@@ -3103,13 +3138,36 @@ export const ptBR: Copy = {
     invalid: (raw: string) => `valor inválido "${raw}": a fábrica o recusa`,
     overrides: (n: number) =>
       n === 1 ? '1 repositório escolhe o seu' : `${n} repositórios escolhem o seu`,
-    lastDecision: 'Decisão registrada mais recente',
-    lastPass:
-      'Última passada: não registrada. A fábrica não guarda registro das passadas de um cron, só das decisões que elas registram.',
-    noDecision: 'nenhuma registrada ainda.',
-    noHistory: 'nenhuma, não registra decisões próprias.',
+    lastDecision: 'Decisão mais recente',
+    noDecision: 'nenhuma registrada ainda',
+    noHistory: 'não registra decisões',
     timeNote:
-      'O horário é o da decisão mais recente registrada, não o da última passada: uma passada que nada decide nada registra.',
+      'O horário é o da decisão registrada mais recente. Passadas que nada decidem não deixam registro.',
+    names: {
+      coordinate: 'Coordenador',
+      schedule: 'Agendador',
+      improve: 'Melhorias',
+      'knowledge-curator': 'Curador de conhecimento',
+      'release-check': 'Verificação de release',
+      'self-deploy': 'Autoimplantação',
+      'self-improve': 'Autoaperfeiçoamento',
+      'watch-promotions': 'Vigia de promoções',
+      lens: 'Revisão por lente',
+      'integrate-after-ci': 'Integração após o CI',
+      'publish-changesets': 'Publicação com changesets',
+      'watch-main': 'Vigia de releases',
+      'retry-due': 'Novas tentativas',
+      'catch-up': 'Recuperação de webhooks',
+      'poll-answers': 'Busca de respostas',
+      supervise: 'Supervisor',
+      measure: 'Indicadores',
+      'knowledge-sync': 'Sincronia do conhecimento',
+      'push-attention': 'Notificações push',
+      'conversation-recover': 'Recuperação de mensagens',
+      'code-idle': 'Limpeza do Code Mode',
+      'prune-transcripts': 'Limpeza de transcrições',
+      'prune-ingress': 'Limpeza de webhooks',
+    },
     about: {
       coordinate:
         'Trata as exceções das tarefas (checks vermelhos, entregas a uma pessoa, conflitos, base vermelha) com uma ação cada, e conduz o trem de releases.',
@@ -3915,5 +3973,26 @@ export const ptBR: Copy = {
     refused: (n: number, failure: string) => `Criei ${n}, e então o GitHub recusou: ${failure}`,
     created: (n: number, start: boolean) =>
       `${n} ${n === 1 ? 'issue criada' : 'issues criadas'}${start ? ' e iniciadas' : ''}.`,
+  },
+  trust: {
+    heading: 'Confiança',
+    intro:
+      'O que a camada de confiança encontrou nas conversas da fábrica: os chats com o assistente, as mensagens a um agente parado e cada passada de agente. Ela registra cada violação de política, inclusive o que a proteção em linha não bloqueou, e não devolve nenhum texto de conversa.',
+    unknown: 'desconhecido',
+    unknownWhy: (reason: string) => `A camada de confiança não respondeu: ${reason}`,
+    off: 'A camada de confiança está desligada, então nenhuma conversa é verificada.',
+    offHow: 'Para ligar, defina estas variáveis no servidor da fábrica e reinicie:',
+    violations: 'Violações de política',
+    noViolations: 'Nenhuma violação de política registrada.',
+    blocked: 'bloqueada pela proteção',
+    notBlocked: 'passou',
+    noTask: 'sem tarefa',
+    themes: 'Temas',
+    noThemes: 'Nenhum tema ainda.',
+    conversations: (n: number) => `${n} ${n === 1 ? 'conversa' : 'conversas'}`,
+    trends: 'Tendências',
+    noTrends: 'Nenhuma tendência ainda.',
+    sentiment: (value: string) => `sentimento ${value}`,
+    violationsIn: (n: number) => `${n} ${n === 1 ? 'violação' : 'violações'}`,
   },
 }

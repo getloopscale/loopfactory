@@ -114,12 +114,15 @@ export async function runCandidate(
   signal.addEventListener('abort', abort, { once: true })
   try {
     const { backend } = vm
-    const execute = async (command: string, limit: number) => {
+    // Each failure names its step, so the case's verdict says where the delivery was lost (#1949).
+    const execute = async (step: string, command: string, limit: number) => {
       signal.throwIfAborted()
       const result = await backend.execute(`( ${command} ) >/dev/null 2>&1`, { timeoutMs: limit })
-      if (result.exitCode !== 0 || result.timedOut) throw new Error('Evaluation command failed')
+      if (result.timedOut) throw new Error(`Evaluation command failed: ${step} timed out`)
+      if (result.exitCode !== 0)
+        throw new Error(`Evaluation command failed: ${step} exited with ${result.exitCode}`)
     }
-    await execute(fetch.join(' && '), 180_000)
+    await execute('fetching the candidate and the case', fetch.join(' && '), 180_000)
     await dropGithubCredential(vm, egress)
     await backend.uploadFile('/tmp/case.json', JSON.stringify(c))
     if (access.trust)
@@ -127,6 +130,7 @@ export async function runCandidate(
     // Fetching a SHA alone leaves no origin/<branch> for checks such as changeset status.
     const baseRef = shellEscapePosix('refs/remotes/origin/' + c.integrationBranch)
     await execute(
+      'checking out and installing the candidate',
       [
         `git -C /tmp/case update-ref ${baseRef} ${c.baseSha}`,
         `git -C /tmp/case checkout -B factory/${c.issueNumber} ${c.baseSha}`,
@@ -163,9 +167,10 @@ export async function runCandidate(
     signal.throwIfAborted()
     // Only the advertised HEAD identifies the bundle. The judge verifies the named commit in a separate VM.
     const end = bundle?.indexOf('\n\n') ?? -1
-    if (!bundle || end < 0) throw new Error('Incomplete evaluation delivery')
+    if (!bundle || end < 0)
+      throw new Error('Incomplete evaluation delivery: the candidate left no readable bundle')
     const head = bundle.toString('latin1', 0, end).match(/^([a-f0-9]{40}) HEAD$/m)
-    if (!head) throw new Error('Incomplete evaluation delivery')
+    if (!head) throw new Error('Incomplete evaluation delivery: the bundle names no HEAD')
     return { delivery: { sha: head[1], bundle }, transcript }
   } finally {
     signal.removeEventListener('abort', abort)

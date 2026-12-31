@@ -2,14 +2,17 @@ import { FACTORY_SIGNATURE } from '../../shared/personas'
 import { describe, expect, it, vi } from 'vitest'
 
 import { RateLimited } from '../github/rate-limit'
-import type { IssueComment } from '../github/pulls'
+import { createGithubApi, type IssueComment } from '../github/pulls'
 
 import {
   answerMarker,
   answerPrompt,
+  commentsByIssue,
   dropSnapshot,
+  dueThisPass,
   FORBIDDEN_PATH_NOTE,
   freeSnapshot,
+  OLD_QUESTION_MS,
   parseQuestion,
   pickAnswer,
   QUESTION_MARKER,
@@ -557,5 +560,132 @@ describe('dropSnapshot', () => {
     await dropSnapshot({}, q, log)
     expect(remove).toHaveBeenCalledOnce()
     expect(log).not.toHaveBeenCalled()
+  })
+})
+
+describe('reading the answers of many questions (#1926)', () => {
+  const ASKED = new Date('2026-12-23T23:02:00Z')
+  const QUESTIONS = 184
+  const askedAt = (n: number) => new Date(ASKED.getTime() + n * 60_000)
+
+  it('reads the comments of 184 open questions on one repository with one issues/comments call per page, and finds each answer', async () => {
+    // Each issue holds the factory's question and, a minute later, its owner's answer.
+    const listed = Array.from({ length: QUESTIONS }, (_, i) => {
+      const n = i + 1
+      return [
+        {
+          id: n * 10,
+          body: `${QUESTION_MARKER} question ${n}`,
+          user: { login: 'loopfactory[bot]', type: 'Bot' },
+          author_association: 'NONE',
+          created_at: askedAt(n).toISOString(),
+          issue_url: `https://api.github.com/repos/o/sandbox/issues/${n}`,
+        },
+        {
+          id: n * 10 + 1,
+          body: `answer to ${n}`,
+          user: { login: 'paulo', type: 'User', id: 7 },
+          author_association: 'OWNER',
+          created_at: new Date(askedAt(n).getTime() + 60_000).toISOString(),
+          issue_url: `https://api.github.com/repos/o/sandbox/issues/${n}`,
+        },
+      ]
+    }).flat()
+    const seen: URL[] = []
+    const fetch = async (url: string) => {
+      const at = new URL(url)
+      seen.push(at)
+      if (at.pathname !== '/repos/o/sandbox/issues/comments')
+        return new Response('', { status: 404 })
+      const page = Number(at.searchParams.get('page'))
+      return new Response(JSON.stringify(listed.slice((page - 1) * 100, page * 100)), {
+        status: 200,
+      })
+    }
+    const questions = Array.from({ length: QUESTIONS }, (_, i) => ({
+      issueNumber: i + 1,
+      askedAt: askedAt(i + 1),
+    }))
+
+    const comments = await commentsByIssue(createGithubApi(fetch), 'o/sandbox', 't', questions)
+
+    // 368 comments are four pages: four calls, all to the repository's listing, none per issue.
+    expect(seen).toHaveLength(Math.ceil(listed.length / 100))
+    expect(seen.every((u) => u.pathname === '/repos/o/sandbox/issues/comments')).toBe(true)
+    expect(seen.map((u) => u.searchParams.get('page'))).toEqual(['1', '2', '3', '4'])
+    expect(seen[0].searchParams.get('since')).toBe(askedAt(1).toISOString())
+    for (const { issueNumber, askedAt: at } of questions) {
+      const answer = await pickAnswer(comments.get(issueNumber) ?? [], {
+        commentId: String(issueNumber * 10),
+        at,
+        questionId: issueNumber,
+      })
+      expect(answer?.text).toBe(`answer to ${issueNumber}`)
+    }
+  })
+
+  const comment = (id: string, createdAt: Date): IssueComment => ({
+    id,
+    body: 'yes',
+    author: 'paulo',
+    authorType: 'User',
+    association: 'OWNER',
+    createdAt,
+  })
+
+  it("reads a Linear task's question through its own tracker, one by one", async () => {
+    const api = {
+      listRepositoryIssueComments: vi.fn(async () => ({
+        comments: [{ ...comment('1', askedAt(2)), issueNumber: 3 }],
+        complete: true,
+      })),
+      listIssueComments: vi.fn(async () => [comment('2', askedAt(2))]),
+    }
+    const comments = await commentsByIssue(api, 'o/r', 't', [
+      { issueNumber: 3, askedAt: askedAt(1) },
+      { issueNumber: 4, askedAt: askedAt(1) },
+      { issueNumber: -5, askedAt: askedAt(1) },
+    ])
+    expect(api.listRepositoryIssueComments).toHaveBeenCalledTimes(1)
+    expect(api.listIssueComments).toHaveBeenCalledTimes(1)
+    expect(api.listIssueComments).toHaveBeenCalledWith('o/r', 't', -5, askedAt(1))
+    expect(comments.get(3)?.map((c) => c.id)).toEqual(['1'])
+    expect(comments.get(4)).toEqual([])
+    expect(comments.get(-5)?.map((c) => c.id)).toEqual(['2'])
+  })
+
+  it('reads each question on its own when the listing of the repository was incomplete', async () => {
+    const api = {
+      listRepositoryIssueComments: vi.fn(async () => ({ comments: [], complete: false })),
+      listIssueComments: vi.fn(async (_r: string, _t: string, n: number) => [
+        comment(String(n), askedAt(2)),
+      ]),
+    }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const comments = await commentsByIssue(api, 'o/r', 't', [
+      { issueNumber: 3, askedAt: askedAt(1) },
+      { issueNumber: 4, askedAt: askedAt(1) },
+    ])
+    warn.mockRestore()
+    expect(api.listIssueComments).toHaveBeenCalledTimes(2)
+    expect(comments.get(4)?.map((c) => c.id)).toEqual(['4'])
+  })
+
+  it('reads nothing when no question is on GitHub or due', async () => {
+    const api = {
+      listRepositoryIssueComments: vi.fn(),
+      listIssueComments: vi.fn(),
+    }
+    expect((await commentsByIssue(api, 'o/r', 't', [])).size).toBe(0)
+    expect(api.listRepositoryIssueComments).not.toHaveBeenCalled()
+  })
+
+  it('reads a question older than a day only once an hour', () => {
+    const asked = new Date('2026-12-29T10:00:00Z')
+    const recent = new Date(asked.getTime() + OLD_QUESTION_MS)
+    expect(dueThisPass(asked, new Date(recent.getTime() - 60_000))).toBe(true)
+    expect(dueThisPass(asked, new Date('2026-12-30T10:01:00Z'))).toBe(false)
+    expect(dueThisPass(asked, new Date('2026-12-30T10:59:00Z'))).toBe(false)
+    expect(dueThisPass(asked, new Date('2026-12-30T11:00:00Z'))).toBe(true)
   })
 })

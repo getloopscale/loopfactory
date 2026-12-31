@@ -14,6 +14,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import {
   checkDatabase,
+  checkSetupTimeoutMs,
+  setupTimeoutMs,
   startCheckDatabase,
   isolatedPostgres,
   OWNER_FILE,
@@ -287,7 +289,10 @@ it('keeps the setup and cleanup failures when the container cannot be removed', 
 const commands = vi.hoisted(() => ({
   access: vi.fn<(path: string) => void>(),
   exec: vi.fn<(tool: string, args: string[]) => string>(),
-  spawn: vi.fn<(tool: string) => { status: number | null; error?: NodeJS.ErrnoException }>(),
+  spawn:
+    vi.fn<
+      (tool: string, args?: string[]) => { status: number | null; error?: NodeJS.ErrnoException }
+    >(),
 }))
 vi.mock('node:fs', async (original) => ({
   ...(await original<typeof import('node:fs')>()),
@@ -498,6 +503,49 @@ it('gives pg_dump and pg_restore time in proportion to the size of the source da
   } finally {
     await db.dispose()
   }
+})
+
+it('dumps release_check_shot without its data and restores what was dumped', async () => {
+  // No evaluation reads the release check screenshots, 937 MB of production's 2.9 GB (#2000).
+  const io = local('/test/bin')
+  const db = await checkDatabase(env, io)
+  await db.dispose()
+  const [dump, restore] = commands.spawn.mock.calls
+  expect(dump[0]).toBe('/test/bin/pg_dump')
+  expect(dump[1]).toEqual(['-Fc', '--exclude-table-data=public.release_check_shot'])
+  expect(dump[1]!.join(' ')).not.toMatch(/ingress/)
+  expect(restore[0]).toBe('/test/bin/pg_restore')
+  expect(restore[1]).not.toEqual(expect.arrayContaining([expect.stringMatching(/exclude/)]))
+})
+
+it('gives the setup hook more time than the transfers and the migration it starts', () => {
+  // Production's 2.9 GB needed two transfers of 24 minutes each inside a hook of 15 minutes (#2000).
+  for (const bytes of [0, 2_100_000_000, 2_900_000_000, 10_000_000_000]) {
+    expect(setupTimeoutMs(bytes)).toBeGreaterThan(2 * transferTimeoutMs(bytes) + 120_000)
+    expect(setupTimeoutMs(bytes)).toBeGreaterThan(15 * 60_000)
+  }
+  expect(setupTimeoutMs(2_900_000_000, 10 * 60_000)).toBeGreaterThan(
+    2 * transferTimeoutMs(2_900_000_000) + 10 * 60_000,
+  )
+})
+
+it('sizes the setup hook of a check from its source database', async () => {
+  const io = fake()
+  io.sourceBytes.mockResolvedValue(2_900_000_000)
+  expect(await checkSetupTimeoutMs(env, io)).toBe(setupTimeoutMs(2_900_000_000))
+  expect(io.sourceBytes).toHaveBeenCalledWith(
+    expect.objectContaining({ host: 'localhost', port: 54329, database: 'factory' }),
+  )
+})
+
+it.each([
+  { EVALS_MODE: 'cases' },
+  { EVALS_MODE: 'run' },
+  { EVALS_MODE: 'check', EVALS_REVISION: '42' },
+])('gives the setup hook of %o its base time without connecting', async (options) => {
+  const io = fake()
+  expect(await checkSetupTimeoutMs({ ...env, ...options }, io)).toBe(setupTimeoutMs(0))
+  expect(io.sourceBytes).not.toHaveBeenCalled()
 })
 
 it('keeps five minutes for a small database', () => {

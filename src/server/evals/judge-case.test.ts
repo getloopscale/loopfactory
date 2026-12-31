@@ -799,6 +799,76 @@ test('has', () => {
     expect(sandbox.stopped).toBe(1)
   })
 
+  // A refused overlay names what the file is, and whether the delivery touched it too (#1949).
+  it.each([
+    ['Cargo.toml', fix, 'not a source file; the delivery left it alone'],
+    ['test/helper.ts', { ...fix, 'test/helper.ts': 'delivered' }, 'a test file; the delivery changed it too'],
+    ['runner.js', fix, 'named by package.json; the delivery left it alone'],
+    ['bootstrap.js', fix, 'named by vitest.config.ts; the delivery left it alone'],
+  ])('names why it refuses to overlay %s', async (path, candidate, why) => {
+    const { run } = fixture({ ...fix, [path]: 'changed' }, candidate)
+    expect(await run()).toEqual({
+      status: 'unverified',
+      reason: `Cannot safely overlay ${path}: ${why}`,
+    })
+  })
+
+  // Delivered code reaches the judged tree only where nothing names it: no file named for configuration or setup,
+  // none any manifest or configuration names, none the package manager loads. An install step reaches the
+  // network, so the overlay never narrows below what the trusted judge already refused (#1949).
+  it.each([
+    ['a source file named for setup', 'src/setup.js', {}, 'a configuration or setup file'],
+    ['a source file named for config', 'src/myConfig.ts', {}, 'a configuration or setup file'],
+    ['the pnpmfile pnpm loads on install', '.pnpmfile.cjs', {}, 'a file the package manager loads'],
+    [
+      'a source file a tsconfig names',
+      'src/shared.js',
+      { 'tsconfig.json': '{"include": ["src/shared.js"]}' },
+      'named by tsconfig.json',
+    ],
+    [
+      'a source file any script of a manifest names',
+      'src/shared.js',
+      { 'lib/package.json': '{"scripts": {"setup": "node ../src/shared.js"}}' },
+      'named by lib/package.json',
+    ],
+  ])('refuses to overlay %s', async (_, path, trusted: Files, why) => {
+    const files = { ...fix, [path]: 'module.exports = 1' }
+    const { run, sandbox } = fixture(files, files, [], undefined, (repo) => {
+      for (const [name, text] of Object.entries(trusted)) {
+        mkdirSync(join(repo, name, '..'), { recursive: true })
+        writeFileSync(join(repo, name), text)
+      }
+    })
+    expect(await run()).toEqual({
+      status: 'unverified',
+      reason: `Cannot safely overlay ${path}: ${why}; the delivery changed it too`,
+    })
+    expect(sandbox.backend.commands).toHaveLength(1)
+  })
+
+  it('refuses a symlinked configuration file that does not run Vitest before executing checks', async () => {
+    const { run, sandbox } = fixture(fix, fix, 'true', undefined, (repo) =>
+      symlinkSync('settings.ts', join(repo, 'tsconfig.json')),
+    )
+    expect(await run()).toEqual({
+      status: 'unverified',
+      reason: expect.stringContaining('Cannot safely overlay tsconfig.json'),
+    })
+    expect(sandbox.backend.commands).toHaveLength(1)
+  })
+
+  it('judges a delivery that also changed a document the reference changed on the reference tests (#1949)', async () => {
+    const docs = { 'README.md': 'reference notes', 'CHANGELOG': 'reference entry' }
+    const { run } = fixture(
+      { ...fix, ...docs },
+      { ...fix, 'README.md': 'delivered notes', CHANGELOG: 'delivered entry' },
+      // The judged tree keeps the base copy of each document: here, none.
+      'test ! -e README.md && test ! -e CHANGELOG',
+    )
+    expect(await run()).toEqual(passed)
+  })
+
   it.each([
     ['vitest.config.ts', 'bootstrap.js'],
     ['package.json', 'runner.js'],
@@ -1250,6 +1320,137 @@ test('has', () => {
       }
     },
   )
+
+  // A check list as the factory's repositories record it: an install, then checks that are not tests (#1949).
+  const factoryChecks = (install: string) =>
+    [install, 'pnpm typecheck', 'pnpm test', 'pnpm lint', 'pnpm format:check', 'pnpm build'].map(
+      (command) => ({ name: command, command }),
+    )
+
+  it.each([
+    // The install jail reaches the registry: no lifecycle script and no pnpmfile runs there.
+    [
+      'corepack enable && pnpm install --frozen-lockfile',
+      'pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile',
+    ],
+    ['pnpm install --frozen-lockfile', 'pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile'],
+    ['npm ci', 'npm ci --ignore-scripts'],
+  ])(
+    'judges a check list that starts with %s and holds checks that are not tests',
+    async (install, ran) => {
+      const sandbox = reports(['first'], 1, false, ['second'], undefined, 'vitest run --project unit')
+      const checks = factoryChecks(install)
+      expect(await judgeCase({ sandbox }, { ...example, checks }, delivery)).toMatchObject({
+        status: 'failed',
+        command: 'pnpm test',
+        failedTestIds: [testId('second')],
+        evidence: [
+          { command: install, referenceExitCode: 0, exitCode: 0 },
+          { command: 'pnpm test', referenceExitCode: 0, exitCode: 1 },
+        ],
+      })
+      const installs = sandbox.backend.commands.filter((cmd) => cmd.includes(` -- sh -c '${ran}'`))
+      expect(installs).toHaveLength(2)
+      for (const [i, phase] of ['reference', 'candidate'].entries()) {
+        // Apart from Vitest, in a jail of its own over the phase's root, where the report directory is a tmpfs,
+        // allowed to reach the registry.
+        expect(installs[i]).toMatch(
+          new RegExp(`^${STEP}bwrap .*--bind /tmp/judge-${phase} /tmp .*--tmpfs /tmp/node_modules/\\.report `),
+        )
+        expect(installs[i]).toContain('--unsetenv npm_config_offline')
+        expect(installs[i]).not.toContain('--setenv npm_config_offline true')
+        expect(installs[i]).not.toContain('corepack enable')
+      }
+      const runs = sandbox.backend.commands.filter((cmd) => isRun(cmd))
+      expect(runs).toHaveLength(2)
+      // The project selection is dropped and the withheld paths select the tests.
+      for (const run of runs) {
+        expect(run).toMatch(new RegExp(` ${TRUSTED_VITEST} run --config=${TRUSTED_CONFIG} `))
+        expect(run).not.toContain('--project')
+        expect(run).toContain(" './answer.test.js'")
+      }
+      // The workers' jail, where delivered code runs, stays offline.
+      expect(sandbox.backend.files.get('/tmp/judge-worker')).toContain('--setenv npm_config_offline true')
+      // The install comes first in each phase; types, lint, format and build never run.
+      const reference = sandbox.backend.commands.findIndex((cmd) => isRun(cmd))
+      expect(sandbox.backend.commands.indexOf(installs[0])).toBeLessThan(reference)
+      for (const skipped of ['typecheck', 'lint', 'format:check', 'build'])
+        expect(sandbox.backend.commands.join('\n')).not.toContain(`pnpm ${skipped}`)
+    },
+  )
+
+  it.each([
+    ['vitest run --project=unit'],
+    ['vitest run --project unit --project integration'],
+  ])('runs a test script %s with the withheld paths and no project', async (script) => {
+    const sandbox = reports(['first', 'second'], 0, false, [], undefined, script)
+    const checks = [{ name: 'test', command: 'npm test' }]
+    expect(await judgeCase({ sandbox }, { ...example, checks }, delivery)).toMatchObject({ status: 'passed' })
+    for (const run of sandbox.backend.commands.filter((cmd) => isRun(cmd))) {
+      expect(run).not.toContain('--project')
+      expect(run).toContain(" './answer.test.js'")
+    }
+  })
+
+  it('leaves a case whose install step fails unverified, before any Vitest run', async () => {
+    const sandbox = reports(['first', 'second'])
+    const execute = sandbox.backend.execute.bind(sandbox.backend)
+    vi.spyOn(sandbox.backend, 'execute').mockImplementation(async (cmd: string) =>
+      cmd.includes("-- sh -c 'npm ci --ignore-scripts'") ? { exitCode: 1, stdout: '', stderr: '', timedOut: false } : execute(cmd),
+    )
+    const checks = [
+      { name: 'npm ci', command: 'npm ci' },
+      { name: 'test', command: 'npm test' },
+    ]
+    expect(await judgeCase({ sandbox }, { ...example, checks }, delivery)).toMatchObject({
+      status: 'unverified',
+      command: 'npm ci',
+      reason: 'The install step exited with 1 in the reference run',
+    })
+    expect(sandbox.backend.commands.filter((cmd) => isRun(cmd))).toHaveLength(0)
+  })
+
+  // The candidate's tests run delivered code that can write to its checkout (a `.npmrc`, a pnpmfile); an install
+  // after them would read what it wrote while it reaches the registry.
+  it('leaves an install step after a test command unmeasured, running nothing', async () => {
+    const sandbox = reports(['first'])
+    const checks = [
+      { name: 'test', command: 'npm test' },
+      // A check named `install` is left out of the judged commands; this one is an install by its command.
+      { name: 'npm ci', command: 'npm ci' },
+    ]
+    expect(await judgeCase({ sandbox }, { ...example, checks }, delivery)).toEqual({
+      status: 'unmeasured',
+      command: 'npm ci',
+      reason: 'An install step after a test command: npm ci',
+    })
+    expect(sandbox.backend.commands).toHaveLength(1)
+  })
+
+  it('leaves a check list with no Vitest command unmeasured', async () => {
+    const sandbox = reports(['first'])
+    const checks = factoryChecks('npm ci').filter((check) => check.command !== 'pnpm test')
+    expect(await judgeCase({ sandbox }, { ...example, checks }, delivery)).toEqual({
+      status: 'unmeasured',
+      reason: 'No Vitest command among the checks',
+    })
+    expect(sandbox.backend.commands).toHaveLength(1)
+  })
+
+  it.each([
+    ['npm test', 'jest --ci', 'Unsupported Vitest command: npm test (script: jest --ci)'],
+    ['pnpm install', 'vitest run', 'Unsupported Vitest command: pnpm install'],
+    ['npm lint', 'vitest run', 'Unsupported Vitest command: npm lint'],
+    ['npm run lint -- --fix', 'vitest run', 'Unsupported Vitest command: npm run lint -- --fix'],
+  ])('leaves %s unmeasured, naming the script it read', async (command, script, reason) => {
+    const sandbox = reports(['first'], 0, false, [], undefined, script)
+    const checks = [{ name: 'test', command }]
+    expect(await judgeCase({ sandbox }, { ...example, checks }, delivery)).toEqual({
+      status: 'unmeasured',
+      command,
+      reason,
+    })
+  })
 
   it.each([
     'vitest run',
