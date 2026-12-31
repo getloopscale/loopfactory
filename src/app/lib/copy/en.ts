@@ -2584,18 +2584,16 @@ export const en = {
     about: {
       efficiency: 'Did the agent reach its result without wasted work?',
       task_compliance: 'Did the agent do what the issue asks, all of it and nothing else?',
-      verbosity: 'Is what the agent wrote for people as long as its content needs?',
-      rework: "Could the builder's first pass have avoided the rework its task went through?",
+      rework:
+        'Was the work of a finished task sent back? Computed from its history, with no model.',
     } as Record<string, string>,
     assesses: {
       efficiency:
         'Waste is work that could not change the result: reading the same file again, running the same failing command again, exploring unrelated files, long detours. Reading the code around a change and running the tests is not waste.',
       task_compliance:
         'The judge compares the issue with what the transcript shows the agent changed and said at the end: a requested behaviour left out, a change nobody asked for, an end message that claims work the transcript does not show.',
-      verbosity:
-        "The judge reads the agent's own messages, above all the last one: restating the task, narrating every step, repeating a summary, a final message whose reader has to search for the result.",
       rework:
-        'The judge reads a finished task, not one pass: its review rounds with their findings, its check reworks and send-backs. A finding raised again in a later round, or one the issue already asked for, is avoidable rework. A task approved in its first round passes without a judge.',
+        "No model judges it: the label is computed from a finished task's history. A task approved in its first round with no rework, send-back or retry passes; one whose send-back stood fails; any other history is no verdict.",
     } as Record<string, string>,
     labels: {
       efficient: 'Efficient',
@@ -2846,6 +2844,7 @@ export const en = {
       model: "Judge's model",
       modelOf: (name: string) => `Model of the judge of ${name}`,
       modelDefault: (model: string) => `default: ${model}`,
+      computed: 'Computed from history, no model',
       save: 'Save',
       saving: 'Saving',
       saved: 'Saved',
@@ -2878,6 +2877,8 @@ export const en = {
       reads: 'Reads',
       readsPass: 'the numbers of the pass and its steps',
       readsIssue: 'the numbers of the pass, its steps and the issue of the task',
+      readsHistory: "the finished task's history: its review rounds, send-backs and retries",
+      computed: 'none: computed from the history, with no model and no calibration',
       sampleLine: 'Sample',
       sampleText: (sample: number) => `${sample}% of the finished passes`,
       modelLine: 'Judge',

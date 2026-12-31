@@ -37,7 +37,7 @@ import { BACKFILL_FIRST, FAILURES_DUE, JUDGE_WINDOW_MS, PER_PASS } from './decid
 import { DECISIONS_JUDGE_MODEL, DECISIONS_USD_PER_INPUT_TOKEN, decisionsJudge } from './decisions'
 import { instructionsFingerprint } from './judge'
 import { SCORER_FILES } from './scorer-draft'
-import { SCORER_KEYS, scorerOf, type ScorerKey } from './scorers'
+import { HISTORY_JUDGE, SCORER_KEYS, scorerOf, type ScorerKey } from './scorers'
 import { modelOf, rateOf } from './settings'
 import { readSettings, saveSettings } from './settings-store'
 
@@ -160,9 +160,7 @@ const proposals = () => getDb().select().from(improvementProposal).orderBy(impro
 const failing = (scorer: ScorerKey) =>
   scorer === 'efficiency'
     ? '{"label":"significant_waste","reason":"Read a.ts five times [1].","cause":"No rule."}'
-    : scorer === 'verbosity'
-      ? '{"label":"concise","reason":"short"}'
-      : '{"label":"fully_compliant","reason":"did it"}'
+    : '{"label":"fully_compliant","reason":"did it"}'
 
 describe('scorePasses', () => {
   it('does nothing when it is off', async () => {
@@ -186,8 +184,8 @@ describe('scorePasses', () => {
     const fake = new Fake()
     fake.answer = failing
     const result = await scorePasses(fake.deps(), 'trial')
-    expect(result).toMatchObject({ judged: 3, failed: 1, invalid: 0, retry: 0 })
-    expect(fake.asked.map((a) => a.scorer)).toEqual(['efficiency', 'task_compliance', 'verbosity'])
+    expect(result).toMatchObject({ judged: 2, failed: 1, invalid: 0, retry: 0 })
+    expect(fake.asked.map((a) => a.scorer)).toEqual(['efficiency', 'task_compliance'])
     expect(fake.asked[0]!.message).not.toContain('<issue>')
     expect(fake.asked[1]!.message).toContain('<issue>\nThe title\n\nThe body\n</issue>')
     expect(fake.asked[0]!.message).toContain('[1] message: starting\n[2] message: done')
@@ -208,11 +206,10 @@ describe('scorePasses', () => {
         proposalId: null,
       },
       { scorer: 'task_compliance', label: 'fully_compliant', failed: false },
-      { scorer: 'verbosity', label: 'concise', failed: false },
     ])
     // A second pass asks nothing again.
     await scorePasses(fake.deps(), 'trial')
-    expect(fake.asked).toHaveLength(3)
+    expect(fake.asked).toHaveLength(2)
   })
 
   it('judges only settled passes of a task inside the window, never an answer to the owner or a quota stop', async () => {
@@ -223,15 +220,16 @@ describe('scorePasses', () => {
     await aPass(taskId, { quota: true })
     await aPass(taskId, { role: 'planner' })
     await aPass(taskId, { role: 'security' })
-    const reviewer = await aPass(taskId, { role: 'reviewer' })
+    // No scorer judges a reviewer since verbosity was retired (#1947).
+    await aPass(taskId, { role: 'reviewer' })
+    const merger = await aPass(taskId, { role: 'merger' })
     const fake = new Fake()
-    fake.answer = () => '{"label":"concise","reason":"short"}'
     await scorePasses(fake.deps(), 'trial')
-    expect(await verdicts()).toMatchObject([{ runId: reviewer, scorer: 'verbosity' }])
+    expect(await verdicts()).toMatchObject([{ runId: merger, scorer: 'efficiency' }])
   })
 
   it('records an answer that does not read as an error that counts nowhere, and does not ask again', async () => {
-    await aPass(await aTask(1), { role: 'reviewer' })
+    await aPass(await aTask(1), { role: 'merger' })
     const fake = new Fake()
     fake.answer = () => 'It looked fine to me.'
     expect(await scorePasses(fake.deps(), 'trial')).toMatchObject({ judged: 0, invalid: 1 })
@@ -243,7 +241,7 @@ describe('scorePasses', () => {
   })
 
   it('counts a label that says the judge could not tell as neither a pass nor a failure', async () => {
-    await aPass(await aTask(1), { role: 'reviewer' })
+    await aPass(await aTask(1), { role: 'merger' })
     const fake = new Fake()
     fake.answer = () => '{"label":"insufficient_evidence","reason":"two steps only"}'
     expect(await scorePasses(fake.deps(), 'trial')).toMatchObject({ judged: 1, failed: 0 })
@@ -251,7 +249,7 @@ describe('scorePasses', () => {
   })
 
   it('records a pass that kept no steps once, without asking a judge', async () => {
-    const runId = await aPass(await aTask(1), { role: 'reviewer' }, false)
+    const runId = await aPass(await aTask(1), { role: 'merger' }, false)
     const fake = new Fake()
     expect(await scorePasses(fake.deps(), 'trial')).toMatchObject({ invalid: 1 })
     expect(fake.asked).toEqual([])
@@ -265,8 +263,8 @@ describe('scorePasses', () => {
     const fake = new Fake()
     fake.answer = failing
     fake.failIssue = true
-    expect(await scorePasses(fake.deps(), 'trial')).toMatchObject({ judged: 2, retry: 1 })
-    expect((await verdicts()).map((v) => v.scorer)).toEqual(['efficiency', 'verbosity'])
+    expect(await scorePasses(fake.deps(), 'trial')).toMatchObject({ judged: 1, retry: 1 })
+    expect((await verdicts()).map((v) => v.scorer)).toEqual(['efficiency'])
     fake.failIssue = false
     expect(await scorePasses(fake.deps(), 'trial')).toMatchObject({ judged: 1, retry: 0 })
     expect((await verdicts()).map((v) => v.scorer)).toContain('task_compliance')
@@ -280,7 +278,7 @@ describe('scorePasses', () => {
     const fake = new Fake()
     fake.answer = failing
     fake.failIssue = true
-    expect(await scorePasses(fake.deps(), 'trial')).toMatchObject({ judged: 6, retry: 3 })
+    expect(await scorePasses(fake.deps(), 'trial')).toMatchObject({ judged: 3, retry: 3 })
     // One read for each repository, not one for each pass.
     expect(fake.issueReads).toBe(2)
   })
@@ -291,14 +289,14 @@ describe('scorePasses', () => {
     const fake = new Fake()
     fake.answer = failing
     fake.failIssue = true
-    // Twelve passes, two scorers each that need no issue: the ten verdicts of a pass are all recorded.
+    // Twelve passes, one scorer each that needs no issue: the ten verdicts of a pass are all recorded.
     expect(await scorePasses(fake.deps(), 'trial')).toMatchObject({ judged: 10 })
     expect(fake.issueReads).toBe(1)
   })
 
   it('stops a pass after as many judge failures as it would record verdicts', async () => {
     const taskId = await aTask(1)
-    for (let i = 0; i < 30; i++) await aPass(taskId, { role: 'reviewer' })
+    for (let i = 0; i < 30; i++) await aPass(taskId, { role: 'merger' })
     const fake = new Fake()
     fake.answer = () => {
       throw new Error('the provider is down')
@@ -309,7 +307,7 @@ describe('scorePasses', () => {
 
   it('samples at the rate it is given', async () => {
     const taskId = await aTask(1)
-    for (let i = 0; i < 5; i++) await aPass(taskId, { role: 'reviewer' })
+    for (let i = 0; i < 5; i++) await aPass(taskId, { role: 'merger' })
     const fake = new Fake()
     await scorePasses({ ...fake.deps(), rate: () => 0 }, 'trial')
     expect(fake.asked).toEqual([])
@@ -890,15 +888,17 @@ describe('scorePasses, a judge calibrated on outcome labels (#1659)', () => {
     expect((await proposals())[0]).toMatchObject({ scorer: 'task_compliance', mode: 'trial' })
   })
 
-  it('never gives verbosity an outcome label or a run, and files none of its failures', async () => {
+  it('never gives rework or verbosity an outcome label or a calibration run (#1947)', async () => {
     await outcomes()
     const fake = new Fake()
     await scorePasses(judging(fake, false), 'auto')
     await scorePasses(judging(fake, false), 'auto')
     const labels = await getDb().select().from(scorerCalibrationLabel)
-    expect(labels.some((l) => l.scorer === 'verbosity')).toBe(false)
+    expect(labels.some((l) => l.scorer === 'verbosity' || l.scorer === 'rework')).toBe(false)
     const runs = await getDb().select().from(scorerCalibration)
-    expect(runs.some((r) => r.scorer === 'verbosity')).toBe(false)
+    expect(runs.some((r) => r.scorer === 'verbosity' || r.scorer === 'rework')).toBe(false)
+    expect(fake.asked.some((a) => (a.scorer as string) === 'verbosity')).toBe(false)
+    expect(fake.asked.some((a) => a.scorer === 'rework')).toBe(false)
   })
 })
 
@@ -911,51 +911,59 @@ async function fromSettings(fake: Fake, env: NodeJS.ProcessEnv = {}): Promise<Sc
 describe('scorePasses, under the saved settings (#1101)', () => {
   it('judges every scorer at the sample of the environment when nothing is saved', async () => {
     const taskId = await aTask(1)
-    await aPass(taskId, { role: 'reviewer' })
+    await aPass(taskId, { role: 'builder' })
     await aPass(taskId, { role: 'merger' })
     const fake = new Fake()
     await scorePasses(await fromSettings(fake, { FACTORY_SCORER_SAMPLE: '100' }), 'trial')
-    expect(fake.asked.map((a) => a.scorer).sort()).toEqual(['efficiency', 'verbosity'])
+    expect(fake.asked.map((a) => a.scorer).sort()).toEqual([
+      'efficiency',
+      'efficiency',
+      'task_compliance',
+    ])
   })
 
   it('records no verdict of a scorer whose sample was saved as 0, and records the others', async () => {
     const taskId = await aTask(1)
-    await aPass(taskId, { role: 'reviewer' })
+    await aPass(taskId, { role: 'builder' })
     await aPass(taskId, { role: 'merger' })
-    await saveSettings(getDb(), { scorers: { verbosity: { sample: 0 } } })
+    await saveSettings(getDb(), { scorers: { task_compliance: { sample: 0 } } })
     const fake = new Fake()
     await scorePasses(await fromSettings(fake, { FACTORY_SCORER_SAMPLE: '100' }), 'trial')
-    expect((await verdicts()).map((v) => v.scorer)).toEqual(['efficiency'])
+    expect((await verdicts()).map((v) => v.scorer)).toEqual(['efficiency', 'efficiency'])
   })
 
   it('records no verdict of a scorer that was turned off', async () => {
     const taskId = await aTask(1)
-    await aPass(taskId, { role: 'reviewer' })
+    await aPass(taskId, { role: 'builder' })
     await aPass(taskId, { role: 'merger' })
     await saveSettings(getDb(), { scorers: { efficiency: { enabled: false } } })
     const fake = new Fake()
     await scorePasses(await fromSettings(fake, { FACTORY_SCORER_SAMPLE: '100' }), 'trial')
-    expect((await verdicts()).map((v) => v.scorer)).toEqual(['verbosity'])
+    expect((await verdicts()).map((v) => v.scorer)).toEqual(['task_compliance'])
   })
 
   it('records the model saved for one scorer on its verdicts, and the default on the others', async () => {
     const taskId = await aTask(1)
-    await aPass(taskId, { role: 'reviewer' })
+    await aPass(taskId, { role: 'builder' })
     await aPass(taskId, { role: 'merger' })
-    await saveSettings(getDb(), { scorers: { verbosity: { model: 'vendor/other-judge' } } })
+    await saveSettings(getDb(), { scorers: { task_compliance: { model: 'vendor/other-judge' } } })
     const fake = new Fake()
     const env = { FACTORY_SCORER_SAMPLE: '100', FACTORY_SCORER_MODEL: 'vendor/default-judge' }
     await scorePasses(await fromSettings(fake, env), 'trial')
     const by = Object.fromEntries((await verdicts()).map((v) => [v.scorer, v.judgeModel]))
     // Efficiency defaults to the Decisions API whatever FACTORY_SCORER_MODEL says (#1706).
-    expect(by).toEqual({ verbosity: 'vendor/other-judge', efficiency: DECISIONS_JUDGE_MODEL })
+    expect(by).toEqual({ task_compliance: 'vendor/other-judge', efficiency: DECISIONS_JUDGE_MODEL })
   })
 
   it('keeps what one save chose when a later save changes another field', async () => {
-    await saveSettings(getDb(), { mode: 'auto', scorers: { verbosity: { sample: 40 } } })
-    const settings = await saveSettings(getDb(), { scorers: { verbosity: { enabled: false } } }, {})
+    await saveSettings(getDb(), { mode: 'auto', scorers: { task_compliance: { sample: 40 } } })
+    const settings = await saveSettings(
+      getDb(),
+      { scorers: { task_compliance: { enabled: false } } },
+      {},
+    )
     expect(settings.mode).toBe('auto')
-    expect(settings.scorers.find((s) => s.scorer === 'verbosity')).toMatchObject({
+    expect(settings.scorers.find((s) => s.scorer === 'task_compliance')).toMatchObject({
       enabled: false,
       sample: 40,
     })
@@ -964,7 +972,7 @@ describe('scorePasses, under the saved settings (#1101)', () => {
 
 const DAY = 24 * HOUR
 const period = (from: number, to: number) => ({
-  scorer: 'verbosity' as const,
+  scorer: 'efficiency' as const,
   from: new Date(NOW.getTime() - from),
   to: new Date(NOW.getTime() - to),
 })
@@ -973,17 +981,17 @@ describe('a backfill the owner asked for (#1101)', () => {
   it('says before anything runs what the period holds, what it adds and what stays unjudged', async () => {
     const taskId = await aTask(1)
     const runs = []
-    for (let i = 0; i < 10; i++) runs.push(await aPass(taskId, { role: 'reviewer' }))
-    // A merger is not a pass verbosity judges, so it is no pair of this scorer.
-    await aPass(taskId, { role: 'merger' })
+    for (let i = 0; i < 10; i++) runs.push(await aPass(taskId, { role: 'merger' }))
+    // A reviewer is not a pass efficiency judges, so it is no pair of this scorer.
+    await aPass(taskId, { role: 'reviewer' })
     for (const runId of runs.slice(0, 4)) {
       await getDb().insert(scorerVerdict).values({
         runId,
         taskId,
-        scorer: 'verbosity',
-        role: 'reviewer',
+        scorer: 'efficiency',
+        role: 'merger',
         outcome: 'judged',
-        label: 'concise',
+        label: 'efficient',
         score: 1,
         judged: true,
         failed: false,
@@ -1005,7 +1013,7 @@ describe('a backfill the owner asked for (#1101)', () => {
 
   it('estimates no cost for a scorer that has no verdict with a cost yet', async () => {
     const taskId = await aTask(1)
-    await aPass(taskId, { role: 'reviewer' })
+    await aPass(taskId, { role: 'merger' })
     const preview = await previewBackfill(getDb(), { ...period(DAY, 0), sample: 100 }, NOW)
     expect(preview).toEqual({ already: 0, adds: 1, remaining: 0, estimatedUsd: null })
   })
@@ -1013,14 +1021,14 @@ describe('a backfill the owner asked for (#1101)', () => {
   it('judges a pass older than the judging window, which the hourly sample alone never does', async () => {
     const taskId = await aTask(1)
     const old = new Date(NOW.getTime() - JUDGE_WINDOW_MS - DAY)
-    await aPass(taskId, { role: 'reviewer', at: old })
+    await aPass(taskId, { role: 'merger', at: old })
     const fake = new Fake()
     await scorePasses(fake.deps(), 'trial')
     expect(await verdicts()).toEqual([])
 
     await confirmBackfill(getDb(), { ...period(JUDGE_WINDOW_MS + 2 * DAY, 0), sample: 100 }, NOW)
     await scorePasses(fake.deps(), 'trial')
-    expect((await verdicts()).map((v) => v.scorer)).toEqual(['verbosity'])
+    expect((await verdicts()).map((v) => v.scorer)).toEqual(['efficiency'])
     const [backfill] = await getDb().select().from(scorerBackfill)
     expect(backfill?.doneAt).toEqual(NOW)
   })
@@ -1029,21 +1037,19 @@ describe('a backfill the owner asked for (#1101)', () => {
     const taskId = await aTask(1)
     const old = new Date(NOW.getTime() - JUDGE_WINDOW_MS - DAY)
     await aPass(taskId, { role: 'builder', at: old })
-    await aPass(taskId, { role: 'reviewer', at: new Date(old.getTime() - 30 * DAY) })
+    await aPass(taskId, { role: 'merger', at: new Date(old.getTime() - 30 * DAY) })
     await confirmBackfill(getDb(), { ...period(JUDGE_WINDOW_MS + 2 * DAY, 0), sample: 100 }, NOW)
     const fake = new Fake()
-    fake.answer = () => '{"label":"concise","reason":"short"}'
     await scorePasses({ ...fake.deps(), rate: () => 0 }, 'trial')
-    expect((await verdicts()).map((v) => [v.scorer, v.role])).toEqual([['verbosity', 'builder']])
+    expect((await verdicts()).map((v) => [v.scorer, v.role])).toEqual([['efficiency', 'builder']])
   })
 
   it('goes on at the pace of a pass and ends only when nothing of the period is left', async () => {
     const taskId = await aTask(1)
     const old = new Date(NOW.getTime() - JUDGE_WINDOW_MS - DAY)
-    for (let i = 0; i < PER_PASS + 3; i++) await aPass(taskId, { role: 'reviewer', at: old })
+    for (let i = 0; i < PER_PASS + 3; i++) await aPass(taskId, { role: 'merger', at: old })
     await confirmBackfill(getDb(), { ...period(JUDGE_WINDOW_MS + 2 * DAY, 0), sample: 100 }, NOW)
     const fake = new Fake()
-    fake.answer = () => '{"label":"concise","reason":"short"}'
     await scorePasses(fake.deps(), 'trial')
     expect(await verdicts()).toHaveLength(PER_PASS)
     expect((await getDb().select().from(scorerBackfill))[0]?.doneAt).toBeNull()
@@ -1055,17 +1061,17 @@ describe('a backfill the owner asked for (#1101)', () => {
   it('leaves the hourly sample its share of a pass while a backfill has work', async () => {
     const taskId = await aTask(1)
     const old = new Date(NOW.getTime() - JUDGE_WINDOW_MS - DAY)
-    for (let i = 0; i < 20; i++) await aPass(taskId, { role: 'reviewer', at: old })
+    for (let i = 0; i < 20; i++) await aPass(taskId, { role: 'builder', at: old })
     for (let i = 0; i < 20; i++) await aPass(taskId, { role: 'merger' })
     await confirmBackfill(
       getDb(),
-      { ...period(JUDGE_WINDOW_MS + 2 * DAY, 2 * DAY), sample: 100 },
+      { ...period(JUDGE_WINDOW_MS + 2 * DAY, 2 * DAY), scorer: 'task_compliance', sample: 100 },
       NOW,
     )
     const fake = new Fake()
     await scorePasses(fake.deps(), 'trial')
     const by = (await verdicts()).map((v) => v.scorer)
-    expect(by.filter((s) => s === 'verbosity')).toHaveLength(BACKFILL_FIRST)
+    expect(by.filter((s) => s === 'task_compliance')).toHaveLength(BACKFILL_FIRST)
     expect(by.filter((s) => s === 'efficiency')).toHaveLength(PER_PASS - BACKFILL_FIRST)
   })
 
@@ -1073,24 +1079,23 @@ describe('a backfill the owner asked for (#1101)', () => {
     const taskId = await aTask(1)
     const old = new Date(NOW.getTime() - JUDGE_WINDOW_MS - DAY)
     for (let i = 0; i < 20; i++) await aPass(taskId, { role: 'merger', at: old })
-    for (let i = 0; i < 20; i++) await aPass(taskId, { role: 'reviewer', at: old })
+    for (let i = 0; i < 20; i++) await aPass(taskId, { role: 'builder', at: old })
     const span = period(JUDGE_WINDOW_MS + 2 * DAY, 0)
-    await confirmBackfill(getDb(), { ...span, scorer: 'efficiency', sample: 100 }, NOW)
+    await confirmBackfill(getDb(), { ...span, scorer: 'task_compliance', sample: 100 }, NOW)
     await confirmBackfill(getDb(), { ...span, sample: 100 }, NOW)
     const fake = new Fake()
     await scorePasses({ ...fake.deps(), rate: () => 0 }, 'trial')
     const by = (await verdicts()).map((v) => v.scorer)
     // The whole pass is spent, and neither scorer gets more than one verdict over the other's half of it.
     expect(by).toHaveLength(PER_PASS)
-    for (const scorer of ['efficiency', 'verbosity'])
+    for (const scorer of ['efficiency', 'task_compliance'])
       expect(by.filter((s) => s === scorer).length).toBeGreaterThanOrEqual(PER_PASS / 2 - 1)
   })
 
   it('adds no verdict when the same period is confirmed again after the first is done', async () => {
     const taskId = await aTask(1)
-    for (let i = 0; i < 3; i++) await aPass(taskId, { role: 'reviewer' })
+    for (let i = 0; i < 3; i++) await aPass(taskId, { role: 'merger' })
     const fake = new Fake()
-    fake.answer = () => '{"label":"concise","reason":"short"}'
     const body = { ...period(DAY, 0), sample: 100 }
     await confirmBackfill(getDb(), body, NOW)
     await scorePasses({ ...fake.deps(), rate: () => 0 }, 'trial')
@@ -1120,7 +1125,7 @@ describe('a backfill the owner asked for (#1101)', () => {
 
   it('judges nothing while the mode is off', async () => {
     const taskId = await aTask(1)
-    await aPass(taskId, { role: 'reviewer' })
+    await aPass(taskId, { role: 'merger' })
     await confirmBackfill(getDb(), { ...period(DAY, 0), sample: 100 }, NOW)
     const fake = new Fake()
     await scorePasses(fake.deps(), 'off')
@@ -1169,7 +1174,7 @@ describe('a scorer written on the page (#1102)', () => {
   })
 })
 
-describe('the scorer of rework, which judges a finished task (#1236)', () => {
+describe("the scorer of rework, computed from a finished task's history (#1236, #1947)", () => {
   const at = (msAgo: number) => new Date(NOW.getTime() - msAgo)
   const onlyRework = (fake: Fake): ScoringDeps => ({
     ...fake.deps(),
@@ -1209,7 +1214,7 @@ describe('the scorer of rework, which judges a finished task (#1236)', () => {
       .values({ taskId, stage, detail, at: at(ago) })
   }
 
-  it('passes a task approved in its first round without asking a judge', async () => {
+  it('passes a task approved in its first round, with no judge asked and nothing sent to LoopTrace', async () => {
     const taskId = await aTask(1, FACTORY, 'done')
     const runId = await aPass(taskId, { at: at(3 * HOUR) })
     await aStage(taskId, 'build', { attempt: 1 })
@@ -1218,6 +1223,7 @@ describe('the scorer of rework, which judges a finished task (#1236)', () => {
     const fake = new Fake()
     expect(await scorePasses(onlyRework(fake), 'trial')).toMatchObject({ judged: 1, failed: 0 })
     expect(fake.asked).toEqual([])
+    expect(fake.issueReads).toBe(0)
     expect(await verdicts()).toMatchObject([
       {
         runId,
@@ -1227,11 +1233,14 @@ describe('the scorer of rework, which judges a finished task (#1236)', () => {
         label: 'no_avoidable_rework',
         judged: true,
         failed: false,
+        judgeModel: HISTORY_JUDGE,
+        fingerprint: null,
+        costUsd: 0,
       },
     ])
   })
 
-  it('judges a task once, on its first builder pass, with every round and the issue', async () => {
+  it('records no verdict that could tell for rounds that asked for changes with no send-back, on its first builder pass, once', async () => {
     const taskId = await aTask(2, FACTORY, 'done')
     const first = await aPass(taskId, { at: at(3 * HOUR) })
     await aPass(taskId, { at: at(2.5 * HOUR), attempt: 2 })
@@ -1240,35 +1249,25 @@ describe('the scorer of rework, which judges a finished task (#1236)', () => {
     await aReview(taskId, 1, 'changes', [missingTest])
     await aStage(taskId, 'build', { attempt: 2, rework: true })
     await aReview(taskId, 2, 'changes', [missingTest])
-    await aReview(
-      taskId,
-      2,
-      'changes',
-      [{ severity: 'major', issue: 'a lens finding' }],
-      'lens:docs',
-    )
     await aReview(taskId, 3, 'approve')
     await aStage(taskId, 'done', {})
     const fake = new Fake()
-    fake.answer = () =>
-      '{"label":"significant_avoidable_rework","reason":"[review 1] and [review 2] raise the same test.","cause":"It ends before fixing every finding."}'
-    expect(await scorePasses(onlyRework(fake), 'trial')).toMatchObject({ judged: 1, failed: 1 })
-    expect(fake.asked).toHaveLength(1)
-    const message = fake.asked[0]!.message
-    expect(message).toContain('<issue>\nThe title\n\nThe body\n</issue>')
-    expect(message).toContain('Review rounds: 3 (2 asked for changes)')
-    expect(message.match(/parse\(\) has no test/g)).toHaveLength(2)
-    expect(message).not.toContain('a lens finding')
-    expect(message).toContain('build attempt=2 rework=true')
+    expect(await scorePasses(onlyRework(fake), 'trial')).toMatchObject({ judged: 1, failed: 0 })
+    expect(fake.asked).toEqual([])
     expect(await verdicts()).toMatchObject([
-      { runId: first, scorer: 'rework', label: 'significant_avoidable_rework', failed: true },
+      {
+        runId: first,
+        scorer: 'rework',
+        label: 'insufficient_evidence',
+        judged: false,
+        failed: false,
+      },
     ])
     await scorePasses(onlyRework(fake), 'trial')
-    expect(fake.asked).toHaveLength(1)
     expect(await verdicts()).toHaveLength(1)
   })
 
-  it('waits for a task whose integration waits for CI, and judges its whole history once CI sent it back and it settled', async () => {
+  it('waits for a task whose integration waits for CI, and fails it once CI sent it back and it settled', async () => {
     const taskId = await aTask(9, FACTORY, 'done')
     const first = await aPass(taskId, { at: at(5 * HOUR) })
     await aStage(taskId, 'build', { attempt: 1 }, 5 * HOUR)
@@ -1276,12 +1275,10 @@ describe('the scorer of rework, which judges a finished task (#1236)', () => {
     await aStage(taskId, 'done', { awaitingCi: true }, 4 * HOUR)
     await getDb().update(task).set({ awaitingCiSha: 'sha1' }).where(eq(task.id, taskId))
     const fake = new Fake()
-    fake.answer = () =>
-      '{"label":"minor_avoidable_rework","reason":"CI found what [review 1] missed."}'
     await scorePasses(onlyRework(fake), 'trial')
     expect(await verdicts()).toEqual([])
 
-    // CI failed and sent it back: a new pass, a new round, done again two hours later.
+    // CI failed and sent it back: a new pass, done again two hours later.
     await aStage(
       taskId,
       'intake',
@@ -1292,11 +1289,10 @@ describe('the scorer of rework, which judges a finished task (#1236)', () => {
     await aStage(taskId, 'done', {}, HOUR)
     await getDb().update(task).set({ awaitingCiSha: null }).where(eq(task.id, taskId))
     await scorePasses(onlyRework(fake), 'trial')
-    expect(fake.asked).toHaveLength(1)
-    expect(fake.asked[0]!.message).toContain(
-      'intake automatic=true decision=request_changes note=ci red',
-    )
-    expect(await verdicts()).toMatchObject([{ runId: first, label: 'minor_avoidable_rework' }])
+    expect(fake.asked).toEqual([])
+    expect(await verdicts()).toMatchObject([
+      { runId: first, label: 'severe_avoidable_rework', judged: true, failed: true },
+    ])
   })
 
   it('judges a task that finished in the window though its first pass ran before it, in the sample and in a backfill', async () => {
@@ -1327,7 +1323,7 @@ describe('the scorer of rework, which judges a finished task (#1236)', () => {
     ])
   })
 
-  it('asks the judge about a guided send-back, though every round approved', async () => {
+  it('fails a guided send-back that stood, though every round approved, and asks no judge', async () => {
     const taskId = await aTask(11, FACTORY, 'done')
     const first = await aPass(taskId, { at: at(3 * HOUR) })
     await aStage(taskId, 'build', { attempt: 1 }, 3 * HOUR)
@@ -1343,12 +1339,32 @@ describe('the scorer of rework, which judges a finished task (#1236)', () => {
     await aReview(taskId, 2, 'approve')
     await aStage(taskId, 'done', {}, 2 * HOUR)
     const fake = new Fake()
-    fake.answer = () => '{"label":"minor_avoidable_rework","reason":"the owner asked for a rename"}'
     await scorePasses(onlyRework(fake), 'trial')
-    expect(fake.asked).toHaveLength(1)
-    expect(fake.asked[0]!.message).toContain('decision=request_changes')
-    expect(fake.asked[0]!.message).toContain('builder (a message of the owner)')
-    expect(await verdicts()).toMatchObject([{ runId: first, label: 'minor_avoidable_rework' }])
+    expect(fake.asked).toEqual([])
+    expect(await verdicts()).toMatchObject([
+      { runId: first, label: 'severe_avoidable_rework', failed: true },
+    ])
+  })
+
+  it('records the label that could not tell for a send-back that was withdrawn and a retry of the environment', async () => {
+    const taskId = await aTask(12, FACTORY, 'done')
+    const first = await aPass(taskId, { at: at(3 * HOUR) })
+    await aStage(taskId, 'build', { attempt: 1 }, 3 * HOUR)
+    await aStage(
+      taskId,
+      'intake',
+      { decision: 'request_changes', note: 'oops', withdrawn: true },
+      2.8 * HOUR,
+    )
+    await aStage(taskId, 'build', { attempt: 2 }, 2.6 * HOUR)
+    await aReview(taskId, 1, 'approve')
+    await aStage(taskId, 'done', {}, 2 * HOUR)
+    const fake = new Fake()
+    await scorePasses(onlyRework(fake), 'trial')
+    expect(fake.asked).toEqual([])
+    expect(await verdicts()).toMatchObject([
+      { runId: first, label: 'insufficient_evidence', judged: false, failed: false },
+    ])
   })
 
   it('leaves a task that is not finished, or moved too recently, for later', async () => {
@@ -1377,7 +1393,21 @@ describe('the scorer of rework, which judges a finished task (#1236)', () => {
     expect(preview).toMatchObject({ already: 0, adds: 2, remaining: 0 })
   })
 
-  it('records a proposal for its failures by role, and files none until it is calibrated (#1235)', async () => {
+  it('closes a calibration run left open for it, and never queues one, so no judge is asked (#1947)', async () => {
+    await getDb().insert(scorerCalibration).values({
+      scorer: 'rework',
+      judgeModel: 'judge-model',
+      fingerprint: 'old',
+      requestedBy: 'owner',
+    })
+    const fake = new Fake()
+    await scorePasses(quiet(fake), 'trial')
+    expect(fake.asked).toEqual([])
+    const runs = await getDb().select().from(scorerCalibration)
+    expect(runs.filter((r) => r.scorer === 'rework').map((r) => r.doneAt)).toEqual([NOW])
+  })
+
+  async function reworkFailures(judgeModel: string) {
     const taskId = await aTask(8, FACTORY, 'done')
     const runs = []
     for (let i = 0; i < FAILURES_DUE; i++) runs.push(await aPass(taskId))
@@ -1394,19 +1424,30 @@ describe('the scorer of rework, which judges a finished task (#1236)', () => {
           score: 0,
           judged: true,
           failed: true,
-          reason: 'the same finding in every round',
-          judgeModel: 'm',
+          reason: 'a send-back of the work stood',
+          judgeModel,
         })),
       )
+  }
+
+  it('files its failures in auto with no calibration, as a calibrated judge does (#1947)', async () => {
+    await reworkFailures(HISTORY_JUDGE)
+    const fake = new Fake()
+    expect(await scorePasses(quiet(fake), 'auto')).toMatchObject({ proposed: 1 })
+    expect(fake.opened).toHaveLength(1)
+    expect(await proposals()).toMatchObject([
+      { scorer: 'rework', role: 'builder', mode: 'auto', outcome: 'proposed', issueNumber: 71 },
+    ])
+  })
+
+  it('records the failures a model judge once gave as in trial, and files none of them', async () => {
+    await reworkFailures('m')
     const fake = new Fake()
     expect(await scorePasses(quiet(fake), 'auto')).toMatchObject({ proposed: 1 })
     expect(fake.opened).toEqual([])
     expect(await proposals()).toMatchObject([
       { scorer: 'rework', role: 'builder', mode: 'trial', outcome: 'proposed', issueNumber: null },
     ])
-    expect((await verdicts()).every((v) => v.proposalId === null)).toBe(true)
-    await scorePasses(quiet(fake), 'auto')
-    expect(await proposals()).toHaveLength(1)
   })
 })
 

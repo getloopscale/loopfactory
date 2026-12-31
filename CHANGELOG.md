@@ -41,6 +41,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The `rework` scorer asks no model: its label is computed from the finished task's history. A task approved in its first round with no rework, send-back or retry is `no_avoidable_rework`, one whose send-back stood is `severe_avoidable_rework`, and any other history is no verdict. Its verdicts record `history` as the judge, cost nothing and are not sent to LoopTrace. It is never calibrated or labelled, gets no LoopTrace evaluator, and in `auto` its failures file as a calibrated judge's do. The Self-improvement page shows it as computed from history, with no judge model (#1947)
 - The LoopTrace dataset `loopfactory evals` holds only the cases the suite has. Each `pnpm evals:check` deletes the item of a case taken out of `evals/cases.json` and the held-out item of a case that became one of its cases, so a fixed case is never drawn as held out. A held-out item LoopTrace draws that the check holds no case for now fails the check with its id, instead of being left unmeasured. The factory's console key needs `observability:delete` for the deletes; without it they are logged as `eval_looptrace_prune_failed` and the check goes on (#1896)
 - The panel menu lists Requests before Engineering, in the open and the folded menu (#1857)
 - A judge's calibration on the Self-improvement page is no longer `insufficient` for one abstention. It is calibrated when it abstains on at most 10% of the entries and its false pass rate, counting each abstention on a pass that went badly as a false pass, is within the owner's limit (#1671)
@@ -178,6 +179,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Removed
 
+- The `verbosity` scorer: no pass is judged on it, calibrated for it or sent to LoopTrace under it any more, and the Self-improvement page no longer lists it. Its verdicts stay, and its LoopTrace evaluator is stopped from running on its own, never deleted. A saved setting for it is ignored, and no longer makes the other scorers' settings unreadable (#1947)
 - The scripts that registered and checked the GitHub App, pointed its webhook, swapped the Claude account, fed the backlog, backfilled traces and installed the services. The backlog feeder unit is gone with them.
 - The CRAP, duplication and mutation gates, their CI jobs and the line on a check run that listed which of them the factory had not run.
 

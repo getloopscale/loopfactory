@@ -38,7 +38,7 @@ describe('resolve', () => {
     expect(settings.scorers.map((s) => s.scorer).slice(0, 3)).toEqual([
       'efficiency',
       'task_compliance',
-      'verbosity',
+      'rework',
     ])
   })
 
@@ -50,12 +50,12 @@ describe('resolve', () => {
 
   it('puts what was saved over the environment, field by field', () => {
     const settings = resolve(
-      { mode: 'off', scorers: { verbosity: { enabled: false, sample: 0, model: 'other/judge' } } },
+      { mode: 'off', scorers: { rework: { enabled: false, sample: 0, model: 'other/judge' } } },
       { ...ENV, FACTORY_SELF_IMPROVEMENT_MODE: 'auto' },
     )
     expect(settings.mode).toBe('off')
     expect(settings.scorers[2]).toEqual({
-      scorer: 'verbosity',
+      scorer: 'rework',
       enabled: false,
       sample: 0,
       model: 'other/judge',
@@ -75,7 +75,6 @@ describe('resolve', () => {
     expect(byScorer).toEqual({
       efficiency: DECISIONS_JUDGE_MODEL,
       task_compliance: DECISIONS_JUDGE_MODEL,
-      verbosity: 'vendor/judge',
       rework: 'vendor/judge',
     })
   })
@@ -93,56 +92,56 @@ describe('resolve', () => {
 describe('rateOf and modelOf', () => {
   const settings = resolve(
     {
-      scorers: { efficiency: { enabled: false, sample: 80 }, verbosity: { model: 'other/judge' } },
+      scorers: { efficiency: { enabled: false, sample: 80 }, rework: { model: 'other/judge' } },
     },
     ENV,
   )
 
   it('samples nothing for a scorer that is turned off, whatever its sample', () => {
     expect(rateOf(settings)('efficiency')).toBe(0)
-    expect(rateOf(settings)('verbosity')).toBe(20)
+    expect(rateOf(settings)('rework')).toBe(20)
   })
 
   it('names the model chosen for a scorer and the default for the others', () => {
-    expect(modelOf(settings, ENV)('verbosity')).toBe('other/judge')
+    expect(modelOf(settings, ENV)('rework')).toBe('other/judge')
     expect(modelOf(settings, ENV)('efficiency')).toBe(DECISIONS_JUDGE_MODEL)
-    expect(modelOf(settings, ENV)('rework')).toBe('vendor/judge')
+    expect(modelOf(settings, ENV)('task_compliance')).toBe(DECISIONS_JUDGE_MODEL)
   })
 })
 
 describe('withChange', () => {
   it('changes only the fields the change names', () => {
-    const saved = { mode: 'auto' as const, scorers: { verbosity: { sample: 40, model: 'a/b' } } }
-    expect(withChange(saved, { scorers: { verbosity: { enabled: false } } })).toEqual({
+    const saved = { mode: 'auto' as const, scorers: { rework: { sample: 40, model: 'a/b' } } }
+    expect(withChange(saved, { scorers: { rework: { enabled: false } } })).toEqual({
       mode: 'auto',
-      scorers: { verbosity: { sample: 40, model: 'a/b', enabled: false } },
+      scorers: { rework: { sample: 40, model: 'a/b', enabled: false } },
     })
   })
 
   it('goes back to the default model when the change says null', () => {
-    const saved = { scorers: { verbosity: { sample: 40, model: 'a/b' } } }
-    expect(withChange(saved, { scorers: { verbosity: { model: null } } })).toEqual({
-      scorers: { verbosity: { sample: 40 } },
+    const saved = { scorers: { rework: { sample: 40, model: 'a/b' } } }
+    expect(withChange(saved, { scorers: { rework: { model: null } } })).toEqual({
+      scorers: { rework: { sample: 40 } },
     })
   })
 
   it('saves a mode over the one that was saved, and no mode when none was ever chosen', () => {
     expect(withChange({ mode: 'auto' }, { mode: 'off' }).mode).toBe('off')
-    expect('mode' in withChange({}, { scorers: { verbosity: { sample: 1 } } })).toBe(false)
+    expect('mode' in withChange({}, { scorers: { rework: { sample: 1 } } })).toBe(false)
   })
 
   it('does not touch the stored value it started from', () => {
-    const saved = { scorers: { verbosity: { sample: 40 } } }
-    withChange(saved, { scorers: { verbosity: { sample: 5 } } })
-    expect(saved).toEqual({ scorers: { verbosity: { sample: 40 } } })
+    const saved = { scorers: { rework: { sample: 40 } } }
+    withChange(saved, { scorers: { rework: { sample: 5 } } })
+    expect(saved).toEqual({ scorers: { rework: { sample: 40 } } })
   })
 })
 
 describe('parseSaved', () => {
   it('reads what was stored', () => {
-    expect(parseSaved('{"mode":"auto","scorers":{"verbosity":{"sample":5}}}')).toEqual({
+    expect(parseSaved('{"mode":"auto","scorers":{"rework":{"sample":5}}}')).toEqual({
       mode: 'auto',
-      scorers: { verbosity: { sample: 5 } },
+      scorers: { rework: { sample: 5 } },
     })
   })
 
@@ -152,10 +151,18 @@ describe('parseSaved', () => {
     expect(parseSaved('[1]')).toEqual({})
   })
 
+  it('drops a retired scorer (#1947) and keeps every other one saved', () => {
+    expect(
+      parseSaved(
+        '{"mode":"auto","scorers":{"verbosity":{"sample":5},"efficiency":{"enabled":false}}}',
+      ),
+    ).toEqual({ mode: 'auto', scorers: { efficiency: { enabled: false } } })
+  })
+
   it('drops a field that does not read and keeps the ones that do', () => {
     expect(
-      parseSaved('{"mode":"loud","scorers":{"verbosity":{"sample":500,"enabled":false}}}'),
-    ).toEqual({ scorers: { verbosity: { enabled: false } } })
+      parseSaved('{"mode":"loud","scorers":{"rework":{"sample":500,"enabled":false}}}'),
+    ).toEqual({ scorers: { rework: { enabled: false } } })
   })
 })
 

@@ -81,10 +81,15 @@ import {
 } from './facts'
 import { nativeEvaluatorOf } from './decisions'
 import { instructionsFingerprint, type JudgeReply, type ScorerJudge } from './judge'
+import { reworkLabel } from './outcome'
 import { SELF_IMPROVEMENT_LABELS, proposalIssue } from './proposal'
 import {
+  HISTORY_JUDGE,
+  MODEL_SCORERS,
   SCORERS,
+  computedFromHistory,
   failed,
+  judgedByModel,
   judgesTask,
   labelOf,
   scorerOf,
@@ -195,7 +200,10 @@ async function askJudge(
 /** The label a scorer of a task records, with no judge, for a task approved in its first round with no rework. */
 const NO_REWORK = 'no_avoidable_rework'
 
-/** Judge the whole task on its first builder pass (#1236), skipping the judge when there was no rework. */
+/**
+ * Judge the whole task on its first builder pass (#1236), skipping the judge when there was no rework. A scorer
+ * computed from history (#1947) asks no judge and reads no issue: its label is the history's (`reworkLabel`).
+ */
 async function judgeTask(
   deps: ScoringDeps,
   scorer: Scorer,
@@ -218,6 +226,16 @@ async function judgeTask(
   }
 
   const history = await taskHistory(deps.db, owner.id)
+  if (!judgedByModel(scorer)) {
+    const computed = reworkLabel(scorer, history)
+    return {
+      taskId: owner.id,
+      answer: computed ? { ...computed, cause: null } : undefined,
+      passProbability: null,
+      confidence: null,
+      cost: 0,
+    }
+  }
   const clean = labelOf(scorer, NO_REWORK)
   if (!reworkSeen(history) && clean) {
     return {
@@ -247,14 +265,16 @@ async function judgeOne(deps: ScoringDeps, pair: Pair): Promise<VerdictRow | und
   const asked = await askJudge(deps, scorer, pair.runId)
   if (!asked) return undefined
   const { answer, cost } = asked
-  const judgeModel = deps.modelOf(scorer.key)
+  // A verdict computed from history (#1947) names no model and has no fingerprint, so it is never sent to LoopTrace.
+  const byModel = judgedByModel(scorer)
+  const judgeModel = byModel ? deps.modelOf(scorer.key) : HISTORY_JUDGE
   const base = {
     runId: pair.runId,
     taskId: asked.taskId,
     scorer: scorer.key,
     role: pair.role,
     judgeModel,
-    fingerprint: instructionsFingerprint(scorer.key, judgeModel),
+    fingerprint: byModel ? instructionsFingerprint(scorer.key, judgeModel) : null,
     passProbability: asked.passProbability,
     confidence: asked.confidence,
   }
@@ -450,6 +470,11 @@ async function judgeCalibrations(
       .set({ doneAt: now })
       .where(and(eq(scorerCalibration.id, id), isNull(scorerCalibration.doneAt)))
   for (const run of await pendingCalibrations(deps.db)) {
+    // A scorer no model judges (#1947) needs no calibration: a run left open for it is closed as it is.
+    if (!judgedByModel(run.scorer)) {
+      await close(run.id)
+      continue
+    }
     if (handed.has(run.scorer.key)) continue
     const judge = current(run.scorer.key)
     if (run.judgeModel !== judge.judgeModel || run.fingerprint !== judge.fingerprint) {
@@ -554,7 +579,7 @@ async function handedScorers(deps: ScoringDeps, now: Date): Promise<Handed> {
   const destination = deps.looptrace.destination
   const standings = await nativeStandings(deps.db, current, destination)
   const answered = await answeredDays(deps.db, current, now, destination)
-  for (const scorer of SCORERS) {
+  for (const scorer of MODEL_SCORERS) {
     const judge = current(scorer.key)
     const rate = deps.rate(scorer.key)
     if (!nativeEvaluatorOf(scorer, judge, rate, deps.looptrace.judgeKeyEnv)) continue
@@ -717,9 +742,11 @@ async function proposeDue(
     }
     return trustedWith(own.get(f.scorer) ?? 'never', 'calibrated', { loopTraceAlone: h.alone })
   }
+  // A failure computed from history (#1947) needs no calibration: it follows the mode as a calibrated judge's does.
   const trustedFailure = (f: (typeof failures)[number]) =>
     mode === 'auto' &&
-    (native(f) ||
+    ((computedFromHistory(f.scorer) && f.judgeModel === HISTORY_JUDGE) ||
+      native(f) ||
       (trustedScorers.has(f.scorer) &&
         f.judgeModel === current(f.scorer).judgeModel &&
         f.fingerprint === current(f.scorer).fingerprint))
@@ -769,7 +796,7 @@ async function calibrated(
     : new Map()
   const own = new Map<ScorerKey, CalibrationStatus>()
   const trusted = new Set<ScorerKey>()
-  for (const scorer of SCORERS) {
+  for (const scorer of MODEL_SCORERS) {
     if (scorer.calibrated === false) continue
     const status = calibrationStatus(latest.get(scorer.key), current(scorer.key), max)
     own.set(scorer.key, status)

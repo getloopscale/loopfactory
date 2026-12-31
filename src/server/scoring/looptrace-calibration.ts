@@ -6,7 +6,7 @@ import { ABSTENTION_MAX, CALIBRATION_MIN_LABELS, type CalibrationStatus } from '
 
 export { ABSTENTION_MAX }
 import { CANDIDATE_DAYS } from './calibration-store'
-import { failed, labelOf, type ScoredRole, type Scorer } from './scorers'
+import { failed, judgedByModel, labelOf, type ScoredRole, type Scorer } from './scorers'
 
 /**
  * A judge's calibration in LoopTrace (#1670): its verdicts on the passes, sent as `eval.<evaluator>.label` under the
@@ -63,7 +63,7 @@ export function calibrationPeriod(now: Date) {
 
 /**
  * The calibration the factory asks LoopTrace for: a scorer's verdicts against its own truth on each pass, read with
- * the scorer's own pass and fail. A scorer the outcome labels nothing for (`verbosity`, `rework`) has no truth span,
+ * the scorer's own pass and fail. A scorer the outcome labels nothing for has no truth span (`rework` sends LoopTrace nothing at all, #1947),
  * so LoopTrace pairs nothing and its answer is `insufficient`.
  */
 export function calibrationAsk(scorer: Scorer, period: { from: Date; to: Date }): CalibrationAsk {
@@ -188,7 +188,10 @@ export const judgedByLoopTrace = (
   nativeName: string,
   rate: number,
 ): boolean =>
-  scorer.calibrated !== false && rate > 0 && handedToLoopTrace(newest, falsePassMax, nativeName)
+  judgedByModel(scorer) &&
+  scorer.calibrated !== false &&
+  rate > 0 &&
+  handedToLoopTrace(newest, falsePassMax, nativeName)
 
 /** A pass a native verdict may land on: one the hourly sample could judge, with its task. */
 export type NativeCandidate = { runId: number; taskId: number; role: ScoredRole }

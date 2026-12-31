@@ -633,7 +633,7 @@ describe("outcome labels reach LoopTrace as each scorer's truth (#1706)", () => 
     expect(queued).toEqual([])
   })
 
-  it('sends no truth for a scorer the outcome does not label, so LoopTrace has nothing to calibrate it by', async () => {
+  it('sends no truth for rework, and asks LoopTrace about no evaluator of it, since no model judges it (#1947)', async () => {
     await aReleasedTask(1)
     await recordOutcomeLabels(getDb(), NOW)
     expect(queued.map((q) => q.input.truth?.scorer)).toEqual(['task_compliance'])
@@ -641,11 +641,13 @@ describe("outcome labels reach LoopTrace as each scorer's truth (#1706)", () => 
     const askedFor = (scorer: ScorerKey) =>
       seen.find((s) => s.path === `/v1/lens/evaluators/ev-${evaluatorOf(scorer)}/calibrations`)
         ?.body
-    for (const scorer of ['verbosity', 'rework'] as const) {
-      expect(askedFor(scorer)).toMatchObject({
-        groundTruth: { source: 'span_evaluation', name: `truth_${scorer}` },
-      })
-    }
+    expect(askedFor('rework')).toBeUndefined()
+    expect(seen.some((s) => s.path.includes('rework_') || s.path.includes('verbosity_'))).toBe(
+      false,
+    )
+    expect(askedFor('task_compliance')).toMatchObject({
+      groundTruth: { source: 'span_evaluation', name: 'truth_task_compliance' },
+    })
   })
 })
 
@@ -1075,15 +1077,15 @@ describe('LoopTrace runs each Decisions judge by itself too, side by side, and f
     expect(
       decisionsEvaluatorBodySchema.safeParse(upserts(COMPLIANCE_NATIVE)[0]?.body).success,
     ).toBe(true)
-    // No native evaluator for a scorer whose judge is not on Decisions.
+    // No evaluator at all for a scorer no model judges (#1947).
     expect(
-      upserts(
-        nativeEvaluatorName('verbosity', {
-          judgeModel: 'judge-model',
-          fingerprint: instructionsFingerprint('verbosity', 'judge-model'),
-        }),
+      seen.some(
+        (s) =>
+          s.method === 'POST' &&
+          s.path === '/v1/lens/evaluators' &&
+          (s.body as { name: string }).name.startsWith('rework_'),
       ),
-    ).toEqual([])
+    ).toBe(false)
 
     fake.at = new Date(NOW.getTime() + 2 * HOUR)
     await scorePasses(

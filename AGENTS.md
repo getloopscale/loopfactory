@@ -438,8 +438,8 @@ reads that file, not a convention.
   The prompts are under `agents/prompts/`, so the work on them is handed over for `pnpm evals:check`.
 - **Judges score a sample of finished passes, and failures that repeat become one issue, never an edit.** The
   `self-improve` cron (`FACTORY_SELF_IMPROVEMENT_MODE`: `off`, `trial` by default, `auto`) runs every ten minutes.
-  `scoring/scorers.ts` holds the closed list (`SCORERS`: `efficiency`, `task_compliance`, `verbosity`, each with
-  the roles it judges and its labels); `facts.ts` reads and decides nothing, `decide.ts` is pure and `apply.ts` is the
+  `scoring/scorers.ts` holds the closed list (`SCORERS`: `efficiency`, `task_compliance`, `rework`, each with
+  the roles it judges and its labels; `verbosity` is retired, `RETIRED_SCORERS`, #1947); `facts.ts` reads and decides nothing, `decide.ts` is pure and `apply.ts` is the
   only module with side effects. A scorer judges a pass of a task (never an answer to the owner or a quota stop) when
   `sampled` picks it at `FACTORY_SCORER_SAMPLE` percent (10 by default, by a hash of the pass and the scorer), once it
   is `SETTLE_MS` old and inside `JUDGE_WINDOW_MS`, at most `PER_PASS` verdicts a pass. The judge reads the
@@ -461,8 +461,13 @@ reads that file, not a convention.
   is in the period and `SETTLE_MS` old (`FINISHED_STAGES`, `finishedTaskPasses` in `facts.ts`), once, with its verdict on
   the task's first builder pass even when that pass ran before the period (`taskOnly`, which no scorer of a pass takes),
   so the sample, a backfill and the funnel count tasks for it. Its judge reads the issue and the task's history (`taskHistory`, `historyOf` in `evidence.ts`: the review
-  rounds with their findings, lenses left out, the stages and the passes), and only a task whose history shows an
-  approved round and no rework, send-back or retry at all (`reworkSeen`) passes with no judge. A scorer with `calibrated: false` has its proposals decided and recorded as in
+  rounds with their findings, lenses left out, the stages and the passes). `rework` asks no model at all (#1947,
+  `judge: 'history'`, `reworkLabel` in `outcome.ts`): a task whose history shows an approved round and no rework,
+  send-back or retry (`reworkSeen` false) passes, one with a send-back that stood (`isSendBack`) fails with the
+  worst label, and any other history is the label that could not tell. Its verdict records `judge_model` `history`
+  and no fingerprint, so it is never sent to LoopTrace; it is never calibrated, takes no person's label, gets no
+  evaluator in LoopTrace (`MODEL_SCORERS` is the list that does), and its failures follow the mode as a calibrated
+  judge's do. A scorer with `calibrated: false` has its proposals decided and recorded as in
   `trial` whatever the mode (`proposalMode`), so it files nothing until it is calibrated (#1235). A label that says the judge could not tell, like an error, has `judged` false and counts in no
   rate; a judge or an issue read that throws records nothing, so the next pass asks again. Failed verdicts no proposal
   covers are due for their scorer and role at `FAILURES_DUE` (10), or at `FAILURES_MIN` once the oldest waited
@@ -510,8 +515,7 @@ reads that file, not a convention.
   `efficiency` judge is shown that band (#1812): `passBandOf` in `outcome-store.ts` reads its role's mean and upper
   band of cost and steps over the same period, and whether the pass ran out of time, and `passFacts` prints them. A
   pass, the best judged label; a failure, the worst. An outcome not settled, or mixed (a finding on a release of
-  several tasks), is no label. `verbosity` and `rework` get none, and `verbosity` is `calibrated: false`, so it never
-  files. A person's label always wins: `saveLabel` replaces an outcome row, and the outcome never overwrites a
+  several tasks), is no label. `rework` gets none: it has no judge to calibrate. A person's label always wins: `saveLabel` replaces an outcome row, and the outcome never overwrites a
   person's. A run copies every person's label and outcome ones drawn by pass and fail (#1826, `drawCalibrationSet`):
   every failure, newest first, up to half of `CALIBRATION_SET_MAX`, then the newest passes, `CALIBRATION_SET_MAX` in
   all, and records how many of each it drew (`drawn_failing`, `drawn_passing`), so a scorer whose failures are rare is
@@ -533,7 +537,8 @@ reads that file, not a convention.
   `recordOutcomeLabels` queues, in its transaction, an `export-trace` with `truth` that sends one new span on the
   pass's trace with the label, or `unsettled` for one removed (`trace/truth.ts`, `truth-store.ts`), timed and keyed by
   when it was written, and the calibration pairs the newest (`TRUTH_RESOLUTION`, `latest`), which is the label the
-  factory holds; a scorer with no outcome labels (`verbosity`, `rework`) gets no truth and is `insufficient` there.
+  factory holds. `rework`, computed from history, has no evaluator there; the evaluators of a scorer no model judges
+  any more (`verbosity`, `rework`) are stopped from running on their own (`pastNativeEvaluators`) and never deleted.
   A person's label goes as well (#1890): `saveLabel` and `removeLabel` (`calibration-store.ts`) queue, in their
   transaction, an `export-trace` with `annotation`, and the job posts the label the pass holds when it runs as a
   `HUMAN` annotation `truth_<scorer>` on the pass's root span (`trace/annotation.ts`), or deletes it when the pass holds

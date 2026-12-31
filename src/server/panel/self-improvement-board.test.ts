@@ -4,7 +4,7 @@ import { DECISIONS_JUDGE_MODEL } from '../scoring/decisions'
 import { SCORERS } from '../scoring/scorers'
 
 /** The scorers written by hand first: a scorer added later, on the panel included (#1102), changes none of these. */
-const FIRST_KEYS = ['efficiency', 'task_compliance', 'verbosity']
+const FIRST_KEYS = ['efficiency', 'task_compliance']
 const FIRST = SCORERS.filter((s) => FIRST_KEYS.includes(s.key))
 const first = <T extends { scorer: string }>(rows: T[]) =>
   rows.filter((r) => FIRST_KEYS.includes(r.scorer))
@@ -54,8 +54,6 @@ describe('ratesOf', () => {
       'efficiency:builder',
       'efficiency:merger',
       'task_compliance:builder',
-      'verbosity:builder',
-      'verbosity:reviewer',
     ])
     expect(rates[0]).toMatchObject({
       scorer: 'efficiency',
@@ -85,7 +83,7 @@ describe('ratesOf', () => {
         verdict('efficiency', 'builder', 'severely_wasteful', { proposalId: 3 }),
         verdict('efficiency', 'builder', 'insufficient_evidence', { costUsd: null }),
         verdict('efficiency', 'merger', 'minor_waste'),
-        verdict('verbosity', 'builder', 'severely_verbose'),
+        verdict('task_compliance', 'builder', 'non_compliant'),
       ],
       NOW,
     )
@@ -129,7 +127,8 @@ describe('rulesOf', () => {
         ),
       ),
     )
-    expect(rules.map((r) => r.scorer)).toEqual(['efficiency', 'task_compliance', 'verbosity'])
+    expect(rules.map((r) => r.scorer)).toEqual(['efficiency', 'task_compliance'])
+    expect(rules.map((r) => r.computed)).toEqual([false, false])
     const compliance = rules[1]
     expect(compliance).toMatchObject({
       roles: ['builder'],
@@ -157,6 +156,33 @@ describe('rulesOf', () => {
   })
 })
 
+describe('a scorer computed from history (#1947)', () => {
+  const current = () => ({ judgeModel: 'judge/model', fingerprint: 'abc' })
+
+  it('lists rework as computed and no longer lists verbosity', () => {
+    const rules = rulesOf(resolve({}, {}))
+    expect(rules.map((r) => [r.scorer, r.computed])).toEqual([
+      ['efficiency', false],
+      ['task_compliance', false],
+      ['rework', true],
+    ])
+    expect(ratesOf([], NOW).some((r) => r.scorer === 'verbosity')).toBe(false)
+  })
+
+  it('gives rework no calibration row and no LoopTrace series', async () => {
+    const rows = calibrationsOf({
+      latest: new Map(),
+      labelled: new Map(),
+      running: new Set(),
+      current,
+      falsePassMax: 0.2,
+    })
+    expect(rows.map((r) => r.scorer)).toEqual(['efficiency', 'task_compliance'])
+    const views = await loopTraceScoresOf({ read: undefined, current })
+    expect(views.map((v) => v.scorer)).toEqual(['efficiency', 'task_compliance'])
+  })
+})
+
 describe('funnelOf', () => {
   const passes = [
     { runId: 1, role: 'builder' as const },
@@ -165,20 +191,25 @@ describe('funnelOf', () => {
   ]
 
   it('counts every pair a scorer may judge, and at a full sample the ones that have a verdict', () => {
-    // builder: three scorers; reviewer: verbosity; merger: efficiency.
-    expect(funnelOf(passes, new Set(['1:efficiency', '2:verbosity']), () => 100, FIRST)).toEqual({
+    // builder: two scorers; reviewer: none; merger: efficiency.
+    expect(funnelOf(passes, new Set(['1:efficiency']), () => 100, FIRST)).toEqual({
       passes: 3,
-      pairs: 5,
-      sampled: 5,
-      judged: 2,
-      pending: 3,
+      pairs: 3,
+      sampled: 3,
+      judged: 1,
+      pending: 2,
     })
   })
 
   it('samples each scorer at its own rate, and counts every pair whatever the rates', () => {
     expect(
-      funnelOf(passes, new Set(['1:verbosity']), (key) => (key === 'verbosity' ? 100 : 0), FIRST),
-    ).toEqual({ passes: 3, pairs: 5, sampled: 2, judged: 1, pending: 1 })
+      funnelOf(
+        passes,
+        new Set(['1:task_compliance']),
+        (key) => (key === 'task_compliance' ? 100 : 0),
+        FIRST,
+      ),
+    ).toEqual({ passes: 3, pairs: 3, sampled: 1, judged: 1, pending: 0 })
   })
 
   it('counts a task whose first pass ran before the window as a pair of the rework scorer, not as a pass (#1236)', () => {
@@ -189,17 +220,17 @@ describe('funnelOf', () => {
     ]
     expect(funnelOf(withTask, new Set(), () => 100, [...FIRST, ...rework])).toEqual({
       passes: 3,
-      pairs: 6,
-      sampled: 6,
+      pairs: 4,
+      sampled: 4,
       judged: 0,
-      pending: 6,
+      pending: 4,
     })
   })
 
   it('leaves out of the sample what the rate does not take, verdict or not', () => {
     expect(funnelOf(passes, new Set(['1:efficiency']), () => 0, FIRST)).toEqual({
       passes: 3,
-      pairs: 5,
+      pairs: 3,
       sampled: 0,
       judged: 0,
       pending: 0,
@@ -232,15 +263,14 @@ describe('calibrationsOf (#1235)', () => {
       calibrationsOf({
         latest: new Map([['efficiency', latest()]]),
         labelled: new Map([['efficiency', 3]]),
-        running: new Set(['verbosity']),
+        running: new Set(['task_compliance']),
         current,
         falsePassMax: 0.2,
       }),
     )
     expect(rows.map((r) => [r.scorer, r.status, r.labelled, r.running])).toEqual([
       ['efficiency', 'above_threshold', 3, false],
-      ['task_compliance', 'never', 0, false],
-      ['verbosity', 'never', 0, true],
+      ['task_compliance', 'never', 0, true],
     ])
     expect(rows[0]!.last).toMatchObject({
       id: 9,
@@ -452,7 +482,7 @@ describe('loopTraceScoresOf (#1893)', () => {
       current: judge,
       scorers: FIRST,
     })
-    expect(views.map((v) => v.state)).toEqual(['unknown', 'unknown', 'unknown'])
+    expect(views.map((v) => v.state)).toEqual(['unknown', 'unknown'])
     expect(views[0]).toMatchObject({ evaluator: efficiency, points: [] })
     expect(views[0]!.reason).toMatch(/ECONNREFUSED/)
 
@@ -477,7 +507,7 @@ describe('loopTraceScoresOf (#1893)', () => {
       current: judge,
       scorers: FIRST,
     })
-    expect(off.map((v) => v.state)).toEqual(['off', 'off', 'off'])
+    expect(off.map((v) => v.state)).toEqual(['off', 'off'])
     expect(off[0]).toMatchObject({ reason: null, points: [] })
   })
 })
