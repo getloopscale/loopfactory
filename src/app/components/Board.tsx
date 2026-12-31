@@ -1,6 +1,6 @@
 import { Table, Tooltip } from '@getloopscale/ui'
 import { Bot, FlaskConical as FlaskIcon, ListTodo, User } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { MetaLine } from 'loopzero-ui/meta-line'
 
@@ -14,7 +14,6 @@ import {
 } from '../../shared/panel'
 import { FLOW_LANES, laneOf, LANES, type Lane, type Need } from '../lib/board-lanes'
 import { useCopy } from '../lib/copy'
-import { useWidth } from '../lib/media'
 import type { Copy } from '../lib/copy/en'
 import {
   ago,
@@ -32,7 +31,8 @@ import { PriorityBadge, ReturnedBadge, StageBadge } from './Badges'
 import { CiSummary } from './Ci'
 import { AgentIcon } from './cockpit/AgentIcon'
 import { ItemId } from './ui/ItemId'
-import { LANE_WIDTH, LaneSheet } from './ui/Lane'
+import { LaneSheet } from './ui/Lane'
+import { LaneBoard } from './ui/LaneBoard'
 import { Surface, type Tone } from './ui/Surface'
 
 /** The board's address with a task open in the side panel. */
@@ -527,69 +527,25 @@ export function Board({
   fill?: boolean
 }) {
   const { t } = useCopy()
-  const compact = useWidth() === 'compact'
-  const [picked, pick] = useState<Lane>('needs_you')
-  if (compact) {
-    const inColumn = (id: Lane) =>
-      ordered(
-        id,
-        tasks.filter((task) => laneOf(task) === id),
-      )
-    return (
-      <div>
-        <div
-          role="tablist"
-          aria-label={t.board.stages}
-          className="-mx-4 mb-3 flex gap-1 overflow-x-auto px-4"
-        >
-          {LANES.map((lane) => (
-            <button
-              key={lane}
-              type="button"
-              role="tab"
-              aria-selected={lane === picked}
-              onClick={() => pick(lane)}
-              className={`shrink-0 rounded-full px-3 text-sm ${lane === picked ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground'}`}
-            >
-              {t.lanes[lane]}{' '}
-              <span className="tabular-nums">
-                {tasks.filter((task) => laneOf(task) === lane).length}
-              </span>
-            </button>
-          ))}
-        </div>
-        <Column id={picked} title={t.lanes[picked]} tasks={inColumn(picked)} needs={needs} />
-      </div>
-    )
-  }
   return (
-    <div
-      className={
-        fill
-          ? 'min-h-0 flex-1 overflow-x-auto pb-2'
-          : 'max-h-[calc(100vh-170px)] overflow-auto pb-2'
-      }
-    >
-      {/* The columns are as tall as the tallest: a title sticks only inside its own column, so a short one would let it go. */}
-      <div
-        className={`grid gap-2.5 ${fill ? 'h-full grid-rows-[minmax(0,1fr)]' : ''}`}
-        style={{ gridTemplateColumns: `repeat(${LANES.length}, ${LANE_WIDTH})` }}
-      >
-        {LANES.map((lane) => (
-          <Column
-            key={lane}
-            id={lane}
-            title={t.lanes[lane]}
-            fill={fill}
-            needs={needs}
-            tasks={ordered(
-              lane,
-              tasks.filter((task) => laneOf(task) === lane),
-            )}
-          />
-        ))}
-      </div>
-    </div>
+    <LaneBoard
+      label={t.board.stages}
+      fill={fill}
+      lanes={LANES.map((lane) => {
+        const inLane = ordered(
+          lane,
+          tasks.filter((task) => laneOf(task) === lane),
+        )
+        return {
+          id: lane,
+          title: t.lanes[lane],
+          count: inLane.length,
+          render: (full: boolean) => (
+            <Column id={lane} title={t.lanes[lane]} fill={full} needs={needs} tasks={inLane} />
+          ),
+        }
+      })}
+    />
   )
 }
 

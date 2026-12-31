@@ -158,7 +158,7 @@ describe('board', () => {
       en.lanes.cancelled,
     ])
     const grid = regions[0].parentElement as HTMLElement
-    expect(grid.style.gridTemplateColumns).toBe('repeat(7, minmax(208px, 1fr))')
+    expect(grid.style.gridTemplateColumns).toBe('repeat(7, minmax(188px, 1fr))')
     for (const name of [
       en.lanes.todo,
       en.lanes.integrating,
