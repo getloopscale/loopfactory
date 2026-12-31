@@ -90,9 +90,11 @@ export function pickHarness(
 
 /**
  * The agent that writes a task's change plan, apart from the builder: a `planner:<name>` label, else the one
- * the owner configured, else the default planner when it can start. Nothing when that agent is the builder,
- * so planning and building stay in one session. A configured or labelled agent that is unknown is refused,
- * as for the other roles; only the default falls back, because nobody asked for it.
+ * the owner configured, else the default planner when it can start. When that agent is the builder's, it is built
+ * again with the planner's own model and effort (#1964), and Run still plans and builds in one session because the
+ * two have the same name; with no model or effort for the planner it is nothing, and the builder plans. A configured
+ * or labelled agent that is unknown is refused, as for the other roles; only the default falls back, because nobody
+ * asked for it.
  */
 export function plannerFor(
   registry: HarnessRegistry,
@@ -106,9 +108,13 @@ export function plannerFor(
 ): CodingHarness | undefined {
   const labelled = choice.labels.some((l) => /^planner:/i.test(l))
   const fallback = choice.configured || defaultPlannerName(choice.builder, choice.ready)
-  if (!labelled && fallback === choice.builder) return undefined
+  const options = choice.optionsFor?.(choice.builder)
+  const ownOptions = Boolean(options?.model || options?.effort)
+  if (!labelled && fallback === choice.builder) {
+    return ownOptions ? pickHarness(registry, fallback, [], 'planner', () => options) : undefined
+  }
   const planner = pickHarness(registry, fallback, choice.labels, 'planner', choice.optionsFor)
-  return planner.name === choice.builder ? undefined : planner
+  return planner.name === choice.builder && !ownOptions ? undefined : planner
 }
 
 /**

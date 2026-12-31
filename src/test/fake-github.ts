@@ -1392,4 +1392,18 @@ export class FakeGithub implements GithubApi {
           .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()),
     )
   }
+
+  /** Every comment of the repository's issues since `since`, oldest first, each with its issue's number. */
+  async listRepositoryIssueComments(repo: string, token: string, since: Date) {
+    return this.call(
+      { method: 'listRepositoryIssueComments', repo, token, args: [since], failed: false },
+      (r) => ({
+        comments: [...r.issues.values()]
+          .flatMap((issue) => issue.comments.map((c) => ({ ...c, issueNumber: issue.number })))
+          .filter((comment) => comment.createdAt.getTime() >= since.getTime())
+          .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()),
+        complete: true,
+      }),
+    )
+  }
 }

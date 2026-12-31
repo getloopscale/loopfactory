@@ -1,3 +1,5 @@
+import { createHmac } from 'node:crypto'
+
 import { and, count, desc, eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { PostgresJobBackend, createOutbox, createQueueClient } from 'loopzero/server/jobs'
@@ -8,10 +10,14 @@ import { createPool, getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
 import { decision, finding, ingress, stageEvent, task } from '../db/schema'
 import { FakeGithub, githubAnswered } from '../../test/fake-github'
+import { fetchIssue } from '../github/issues'
+import { createRateGate } from '../github/rate-limit'
 
-import type { CurrentIssue } from './current-issue'
+import { currentIssueOf, type CurrentIssue } from './current-issue'
+import { replayDeferred } from './deferred'
 import { recordAndQueue } from './queue'
-import type { Delivery } from './record'
+import { DEFERRED_READ, type Delivery } from './record'
+import { handleGithubDelivery } from './webhook'
 
 /** The GitHub a send-back turns auto-merge off on (#1073), faked: `recordAndQueue` builds its own client. */
 const github = vi.hoisted(() => ({ api: undefined as unknown }))
@@ -610,4 +616,111 @@ it('does not read GitHub or queue a run for disabled intake', async () => {
   })
   expect(reads).toEqual([])
   expect((await getPool().query('select * from loopzero_jobs')).rows).toEqual([])
+})
+
+describe('a delivery while the rate limit is spent (#1926)', () => {
+  const SECRET = 'test-secret'
+  const signed = (id: string, payload: unknown): Request => {
+    const body = JSON.stringify(payload)
+    return new Request('http://localhost/api/webhooks/github', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-github-delivery': id,
+        'x-github-event': 'issues',
+        'x-hub-signature-256': `sha256=${createHmac('sha256', SECRET).update(body).digest('hex')}`,
+      },
+      body,
+    })
+  }
+  /** GitHub as it answers once the installation's hour is spent: 403, nothing left. */
+  let spent = true
+  const github403 = async (url: string) =>
+    spent
+      ? new Response('{"message":"API rate limit exceeded for installation."}', {
+          status: 403,
+          headers: {
+            'x-ratelimit-remaining': '0',
+            'x-ratelimit-limit': '5000',
+            'x-ratelimit-reset': String(Math.ceil(Date.now() / 1000) + 600),
+            'x-ratelimit-resource': 'core',
+          },
+        })
+      : new Response(
+          JSON.stringify({
+            number: Number(/issues\/(\d+)$/.exec(url)![1]),
+            title: 'Fix it',
+            body: '',
+            state: 'open',
+            labels: [{ name: 'factory' }],
+          }),
+          { status: 200 },
+        )
+  const readIssue = async (repo: string, number: number) =>
+    currentIssueOf(repo, await fetchIssue(repo, number, 'ghs_t', github403, async () => {}))
+  const recordReal = (d: Delivery) => recordAndQueue(d, queue, undefined, readIssue)
+  beforeEach(() => {
+    spent = true
+  })
+
+  it('answers 2xx and records the delivery when GitHub answers 403 for the rate limit', async () => {
+    const response = await handleGithubDelivery(signed('d-limit', labeled()), {
+      secret: SECRET,
+      record: recordReal,
+    })
+
+    expect(response.status).toBeGreaterThanOrEqual(200)
+    expect(response.status).toBeLessThan(300)
+    expect(await response.json()).toMatchObject({ status: 'ignored', code: DEFERRED_READ })
+    const [row] = await getDb().select().from(ingress)
+    expect(row).toMatchObject({ deliveryId: 'd-limit', outcome: 'ignored', code: DEFERRED_READ })
+    expect(row.reason).toContain('rate limit')
+    expect(await getDb().select().from(task)).toEqual([])
+    expect(await jobs()).toEqual([])
+  })
+
+  it('takes the task on the next pass once the budget is back, and only once', async () => {
+    await recordReal(delivery('d-limit'))
+
+    // Still spent: the delivery stays deferred and nothing is taken.
+    const again = await replayDeferred({ db: getDb(), record: recordReal, gate: createRateGate() })
+    expect(again.deferred).toEqual(['d-limit'])
+    expect(await getDb().select().from(task)).toEqual([])
+
+    spent = false
+    const replay = await replayDeferred({ db: getDb(), record: recordReal, gate: createRateGate() })
+
+    expect(replay).toEqual({ replayed: ['d-limit'], deferred: [], errors: [] })
+    const [created] = await getDb().select().from(task)
+    expect(created).toMatchObject({ repository: 'paulo/app', issueNumber: 7 })
+    expect(await jobs()).toEqual([{ name: 'run-task', input: { taskId: created.id } }])
+    expect((await getDb().select().from(ingress))[0]).toMatchObject({
+      outcome: 'task_created',
+      code: 'issue_labeled',
+    })
+
+    // Applied: a redelivery or a later pass changes nothing more.
+    expect(await recordReal(delivery('d-limit'))).toEqual({ status: 'duplicate' })
+    expect(
+      (await replayDeferred({ db: getDb(), record: recordReal, gate: createRateGate() })).replayed,
+    ).toEqual([])
+  })
+
+  it('waits while the installation budget is under its reserve', async () => {
+    await recordReal(delivery('d-limit'))
+    const gate = createRateGate()
+    gate.observe('installation:core', {
+      remaining: 10,
+      limit: 5000,
+      resetAt: new Date(Date.now() + 600_000),
+    })
+    const read = vi.fn(recordReal)
+
+    expect(await replayDeferred({ db: getDb(), record: read, gate })).toEqual({
+      replayed: [],
+      deferred: [],
+      errors: [],
+    })
+    expect(read).not.toHaveBeenCalled()
+  })
 })

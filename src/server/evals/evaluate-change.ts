@@ -17,7 +17,7 @@ import { NEEDS_APPROVAL } from '../factory/run-types'
 import { enterStage, refuseUnlessRunMayRecord } from '../factory/stages'
 import { outcome } from '../factory/transitions'
 import { evaluationAccess, runCandidate, type EvaluationAccess } from './candidate-sandbox'
-import type { EvalCase } from './cases'
+import { reviewConfigurationChanged, type EvalCase } from './cases'
 import { recordPass, receiptsFolder, type TrialReceipt } from './check-receipt'
 import { compareWithBaseline, THRESHOLDS, type Baseline, type CaseResult } from './compare'
 import { judgeCase, type Judgement } from './judge-case'
@@ -33,6 +33,8 @@ type Draft = {
   cause: 'agent_configuration'
   /** What the work enters `merge` with when its evaluation passes in `auto` (#1482); absent in `trial`. */
   merge?: MergeDetail
+  /** The agent configuration the change touches, which decides whether a case counted apart refuses a pass (#1949). */
+  configuration?: string[]
 } & Record<string, unknown>
 
 export async function queueEvaluation(taskId: number, draft: Draft, comment: string) {
@@ -114,24 +116,35 @@ export async function judgeTrial(
 ) {
   const results: TrialReceipt['results'] = []
   const measured: CaseResult[] = []
+  const apart: NonNullable<TrialReceipt['apart']> = []
   for (const c of cases) {
+    // The trusted judge holds a delivery against the tests of the case's reference merge. A case without one (a
+    // planted case of the quick set) cannot be judged: it is counted apart, never run, never compared (#1949).
+    if (c.original.mergedSha === NO_REFERENCE_MERGE) {
+      apart.push({ id: c.id, reason: 'No reference merge for this case' })
+      continue
+    }
     signal.throwIfAborted()
     if (!(await stillPending())) throw new Error('Approval superseded')
     const start = Date.now()
-    const candidate = await run(access, repository, sha, c, signal).catch(() => undefined)
+    const unavailable = (step: string, error: unknown): Judgement => ({
+      status: 'unmeasured',
+      reason: `Could not ${step} the delivery: ${unavailableCause(error)}`,
+    })
+    let verdict: Judgement | undefined
+    const candidate = await run(access, repository, sha, c, signal).catch((error) => {
+      verdict = unavailable('obtain', error)
+      return undefined
+    })
     signal.throwIfAborted()
     if (!(await stillPending())) throw new Error('Approval superseded')
-    const unavailable: Judgement = {
-      status: 'unmeasured',
-      reason: 'Could not obtain or judge the delivery',
-    }
-    const verdict = candidate
-      ? await judge(
-          { sandbox: access.sandbox, signal, evaluationReadToken: access.github },
-          c,
-          candidate.delivery,
-        ).catch(() => unavailable)
-      : unavailable
+    if (candidate)
+      verdict = await judge(
+        { sandbox: access.sandbox, signal, evaluationReadToken: access.github },
+        c,
+        candidate.delivery,
+      ).catch((error) => unavailable('judge', error))
+    verdict ??= unavailable('obtain', 'no delivery')
     signal.throwIfAborted()
     results.push({ id: c.id, verdict })
     // Only the judge's `passed` attests a pass: every withheld reference test passed in reports the
@@ -149,8 +162,15 @@ export async function judgeTrial(
       reviewRounds: 0,
     })
   }
-  return { results, comparison: compareWithBaseline(measured, baseline, THRESHOLDS) }
+  return {
+    results,
+    comparison: compareWithBaseline(measured, baseline, THRESHOLDS),
+    ...(apart.length ? { apart } : {}),
+  }
 }
+
+/** The id a planted case carries for its reference merge. Any other id is judged, a malformed one included. */
+const NO_REFERENCE_MERGE = '0'.repeat(40)
 
 type Github = {
   api: HoldApi & Pick<GithubApi, 'branchHead' | 'readFile' | 'contains' | 'defaultBranch'>
@@ -389,7 +409,7 @@ async function settle(
   }
   const auto = process.env.FACTORY_EVALUATION_MODE === 'auto'
   const merge = held.draft.merge
-  if (auto && protectedPull && merge?.sha === input.sha && evaluationPassed(evaluation)) {
+  if (auto && protectedPull && merge?.sha === input.sha && evaluationPassed(evaluation, held.draft.configuration)) {
     const receipt = evaluation as TrialReceipt
     const number = pullRequestNumber(held.draft.pullRequestUrl)
     let stale: boolean | undefined
@@ -429,7 +449,7 @@ async function settle(
       })
     }
   }
-  const summary = describe(evaluation, auto, input.sha)
+  const summary = describe(evaluation, auto, input.sha, held.draft.configuration)
   return db.transaction(async (tx) => {
     const current = await pending(tx, input)
     if (!current) return
@@ -464,12 +484,21 @@ export function unavailableCause(error: unknown): string {
 }
 
 /** What a person reads of an evaluation: its comparison, why it was refused, and any error after it. */
-function describe(evaluation: Evaluation, auto: boolean, sha: string): string {
+function describe(
+  evaluation: Evaluation,
+  auto: boolean,
+  sha: string,
+  configuration?: unknown,
+): string {
   if (!('comparison' in evaluation)) return evaluation.error
   const { comparison } = evaluation
-  const refused = comparison.reasons.length ? ` Refused: ${comparison.reasons.join('; ')}.` : ''
+  const reasons = [...comparison.reasons, apartRefusal(evaluation, configuration)].filter(Boolean)
+  const refused = reasons.length ? ` Refused: ${reasons.join('; ')}.` : ''
   const error = 'error' in evaluation ? ` ${String(evaluation.error)}` : ''
-  return `${auto ? 'Evaluation' : 'Trial evaluation'} of ${sha} measured ${comparison.now.cases} cases with ${comparison.now.passed} passing and ${comparison.unmeasured.length} unmeasured.${refused}${error}`
+  const apart = evaluation.apart?.length
+    ? ` ${evaluation.apart.length} counted apart, which the judge cannot measure: ${evaluation.apart.map((c) => `${c.id} (${c.reason})`).join(', ')}.`
+    : ''
+  return `${auto ? 'Evaluation' : 'Trial evaluation'} of ${sha} measured ${comparison.now.cases} cases with ${comparison.now.passed} passing and ${comparison.unmeasured.length} unmeasured.${apart}${refused}${error}`
 }
 
 /**
@@ -504,6 +533,23 @@ async function integrateOrRequeue(
   }
 }
 
+/**
+ * Why cases counted apart refuse a pass, or nothing (#1949). The planted quick cases are the only evidence that the
+ * reviewer, the security review, the merger and the lenses still catch a planted defect, so a change that touches
+ * their instructions or skills (`REVIEW_CONFIGURATION`), or whose touched files are not known, does not pass while
+ * any case was counted apart.
+ */
+export function apartRefusal(evaluation: TrialReceipt, configuration?: unknown): string | undefined {
+  if (!evaluation.apart?.length) return undefined
+  const ids = evaluation.apart.map((c) => c.id).join(', ')
+  // The draft is read back from the database: anything but a list of paths is a change not known.
+  if (!Array.isArray(configuration) || !configuration.every((p) => typeof p === 'string'))
+    return `the change's agent configuration is not known, and ${ids} counted apart could not show that the reviewer and the security review still catch a planted defect`
+  const touched = reviewConfigurationChanged(configuration)
+  if (!touched.length) return undefined
+  return `the change touches the instructions or skills of the reviewer, security, merger or lens roles (${touched.join(', ')}), and ${ids} counted apart could not show that they still catch a planted defect`
+}
+
 const NOT_A_PASS = new Set<Judgement['status']>(['failed', 'unverified', 'unmeasured'])
 
 /**
@@ -514,10 +560,11 @@ const NOT_A_PASS = new Set<Judgement['status']>(['failed', 'unverified', 'unmeas
  * never left out, since the candidate can cause most of those too. `judgeTrial` records a case as passed only when
  * the judge answered `passed` (#1755). An error, or a receipt not written, is never a pass.
  */
-export function evaluationPassed(evaluation: Evaluation): boolean {
+export function evaluationPassed(evaluation: Evaluation, configuration?: unknown): boolean {
   if ('error' in evaluation || !('comparison' in evaluation)) return false
   const { comparison, results } = evaluation
   return (
+    !apartRefusal(evaluation, configuration) &&
     comparison.ok &&
     comparison.now.cases > 0 &&
     comparison.now.passed === comparison.now.cases &&

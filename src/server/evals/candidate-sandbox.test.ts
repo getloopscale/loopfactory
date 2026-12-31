@@ -157,3 +157,21 @@ it('finds HEAD after a long prerequisite subject in a bounded bundle', async () 
   )
   expect(result.delivery.sha).toBe(head)
 })
+
+// "Could not obtain the delivery" carries this message, so it says where the delivery was lost (#1949).
+it.each([
+  ['fetch', { exitCode: 128 }, 'fetching the candidate and the case exited with 128'],
+  ['pnpm install', { exitCode: 0, timedOut: true }, 'checking out and installing the candidate timed out'],
+])('names the step that failed when %s fails', async (step, outcome, message) => {
+  const sandbox = new FakeSandbox((command) => (command.includes(step) ? outcome : undefined))
+  await expect(
+    runCandidate(
+      { sandbox, github: 'read', login: 'agent' },
+      'owner/factory',
+      sha,
+      c,
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow(`Evaluation command failed: ${message}`)
+  expect(sandbox.stopped).toBe(1)
+})

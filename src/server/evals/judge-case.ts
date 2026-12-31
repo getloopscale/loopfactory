@@ -125,9 +125,15 @@ function* entries(...args) {
     yield { mode, type, id, name: row.subarray(tab + 1) }
   }
 }
-function refuse(path) {
-  console.log(JSON.stringify({ reason: 'Cannot safely overlay ' + path }))
-  process.exit(0)
+// The first path the overlay cannot take, and why. Named once the delivery is known, with whether it changed it too.
+let refused
+function refuse(path, why) {
+  refused ??= { path, why }
+}
+// Documents run nowhere: the judged tree keeps the base copy, and the withheld tests alone decide (#1949).
+function document(name) {
+  return /\.(md|mdx|markdown|txt|rst|adoc)$/i.test(name) ||
+    /^(README|CHANGELOG|LICEN[CS]E|NOTICE|AUTHORS|CONTRIBUTING|COPYING)$/i.test(name)
 }
 
 git('init', '-q')
@@ -144,8 +150,14 @@ for (const raw of records('diff', '--name-only', '-z', '--no-renames', base, mer
     tests.push(path)
     continue
   }
-  if (!extensions.has(extname(name)) || testFile.test(path) || /config|setup/i.test(name)) refuse(path)
-  overlay.push(path)
+  if (document(name)) continue
+  if (testFile.test(path)) refuse(path, 'a test file')
+  else if (runsVitest(name)) refuse(path, 'a file that decides how Vitest runs')
+  // pnpm loads it on install, and an install step reaches the network.
+  else if (/^\.pnpmfile\./i.test(name)) refuse(path, 'a file the package manager loads')
+  else if (!extensions.has(extname(name))) refuse(path, 'not a source file')
+  else if (/config|setup/i.test(name)) refuse(path, 'a configuration or setup file')
+  else overlay.push(path)
 }
 
 function regular(mode) {
@@ -181,10 +193,14 @@ for (const entry of entries('-r', merge)) {
   const path = utf8.decode(entry.name)
   const name = basename(path)
   if (name !== 'package.json' && !/config/i.test(name)) continue
-  if (!regular(entry.mode)) refuse(path)
+  if (!regular(entry.mode)) {
+    refuse(path, 'a configuration file that is not a regular file')
+    continue
+  }
+  // Anything a manifest or configuration names, in any script or setting, never comes from the delivery.
   const text = git('cat-file', 'blob', entry.id).toString()
   for (const file of overlay) {
-    if (text.includes(basename(file))) refuse(file)
+    if (text.includes(basename(file))) refuse(file, 'named by ' + path)
   }
   if (!runsVitest(name)) continue
   const dir = posix.dirname(path)
@@ -219,6 +235,15 @@ function fileAt(commit, path) {
 const heads = git('bundle', 'unbundle', '../../delivery.bundle').toString().split('\n')
 if (!heads.some(line => line.startsWith(delivered + ' ')) ||
     git('cat-file', '-t', delivered).toString().trim() !== 'commit') throw Error('Missing delivered commit')
+if (refused) {
+  const wanted = Buffer.from(refused.path)
+  let changed = false
+  for (const raw of records('diff', '--name-only', '-z', '--no-renames', base, delivered, '--'))
+    if (raw.equals(wanted)) changed = true
+  const delivery = changed ? 'the delivery changed it too' : 'the delivery left it alone'
+  console.log(JSON.stringify({ reason: 'Cannot safely overlay ' + refused.path + ': ' + refused.why + '; ' + delivery }))
+  process.exit(0)
+}
 // Delivered files outside the overlay never reach the checkout. A delivery that tries to change how
 // Vitest runs is still named and left unverified (#1755). Every other delivered file goes through.
 for (const raw of records('diff', '--name-only', '-z', '--no-renames', base, delivered, '--')) {
@@ -348,7 +373,7 @@ export default class JudgeReporter extends JsonReporter {
  * AppArmor profile for Bubblewrap denies capabilities to everything a Bubblewrap starts, so a jail nested in another
  * cannot set itself up there.
  */
-function jail(root: string) {
+function jail(root: string, online = false) {
   return [
     'bwrap --die-with-parent --unshare-pid --ro-bind / / --dev /dev --proc /proc',
     `--bind ${root} /tmp`,
@@ -361,9 +386,12 @@ function jail(root: string) {
     // The pinned Node image ships Yarn Classic under /opt. Corepack's shim
     // shadows it on PATH and only pnpm is prepared in the offline cache.
     `--setenv PATH "${MODULES}/.bin:/opt/yarn-v1.22.22/bin:$PATH"`,
-    '--setenv YARN_OFFLINE true --setenv YARN_DISABLE_SELF_UPDATE_CHECK true',
+    // Only an install step reaches the registry; every other step runs offline.
+    online
+      ? '--unsetenv YARN_OFFLINE --unsetenv npm_config_offline --setenv YARN_DISABLE_SELF_UPDATE_CHECK true'
+      : '--setenv YARN_OFFLINE true --setenv YARN_DISABLE_SELF_UPDATE_CHECK true',
     '--setenv COREPACK_HOME "$HOME/.cache/node/corepack" --setenv COREPACK_ENABLE_NETWORK 0',
-    '--setenv npm_config_offline true',
+    ...(online ? [] : ['--setenv npm_config_offline true']),
     `--chdir ${WORK}`,
   ].join(' ')
 }
@@ -617,8 +645,16 @@ function directVitest(words: string[]): Runner | undefined {
   const prefix = words.slice(0, run).join(' ')
   if (run < 0 || !['vitest', 'npx vitest', 'pnpm vitest', 'pnpm exec vitest'].includes(prefix))
     return
-  if (!words.slice(run + 1).every(literal)) return
-  return { args: words.slice(run).join(' '), filtered: words.length > run + 1 }
+  // The factory's config has no projects: a project selection is dropped, and the withheld paths select the tests.
+  const rest = words.slice(run + 1)
+  const kept: string[] = []
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === '--project' && i + 1 < rest.length && literal(rest[i + 1])) i++
+    else if (!(rest[i].startsWith('--project=') && literal(rest[i].slice('--project='.length))))
+      kept.push(rest[i])
+  }
+  if (!kept.every(literal)) return
+  return { args: ['run', ...kept].join(' '), filtered: kept.length > 0 }
 }
 
 function vitestCommand(command: string, scripts?: Record<string, string>) {
@@ -639,6 +675,52 @@ function vitestCommand(command: string, scripts?: Record<string, string>) {
       ? `${manager} run ${stage}${name}`
       : undefined
   return { ...direct, pre: hook('pre'), post: hook('post') }
+}
+
+const PNPM_INSTALL = 'pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile'
+/**
+ * The install steps a check list may start with, and what the judge runs for each, in a jail of its own (#1949).
+ * `corepack enable` writes outside the checkout, where a jail cannot, and the image has already enabled it. The jail
+ * reaches the registry, so the install runs no code of the checkout's or its dependencies': no lifecycle script and
+ * no pnpmfile.
+ */
+const INSTALLS: Record<string, string> = {
+  'corepack enable && pnpm install --frozen-lockfile': PNPM_INSTALL,
+  'pnpm install --frozen-lockfile': PNPM_INSTALL,
+  'npm ci': 'npm ci --ignore-scripts',
+}
+
+/** What the package manager itself does, never a script of the project's. */
+const MANAGER_VERBS = new Set(['install', 'i', 'ci', 'add', 'exec', 'dlx', 'x', 'run', 'run-script'])
+
+/** The script a check runs through a package manager, when it runs one by name and nothing else. */
+function scriptOf(command: string) {
+  const [manager, verb, name, ...rest] = command.trim().split(/\s+/)
+  if (!['npm', 'pnpm', 'yarn'].includes(manager) || !verb) return
+  if (verb === 'run') return name && !rest.length && literal(name) ? name : undefined
+  if (name !== undefined || !literal(verb) || (verb !== 'test' && MANAGER_VERBS.has(verb))) return
+  // npm runs only `test` without `run`.
+  if (manager === 'npm' && verb !== 'test') return
+  return verb
+}
+
+/** What the judge does with one check: run it with the trusted Vitest, run it as the install, or leave it out. */
+type Step = { command: string } & ({ runner: Runner } | { install: string })
+
+function stepOf(
+  command: string,
+  scripts?: Record<string, string>,
+): Step | { command: string; skip: true } | { reason: string } {
+  const runner = vitestCommand(command, scripts)
+  if (runner) return { command, runner }
+  const normal = command.trim().split(/\s+/).join(' ')
+  if (Object.hasOwn(INSTALLS, normal)) return { command, install: INSTALLS[normal] }
+  const script = scriptOf(command)
+  // A package script that is not a test (types, lint, format, build) is not the judge's: it measures withheld tests.
+  if (script && !/^test/i.test(script) && !/vitest/i.test(script)) return { command, skip: true }
+  const text = script && scripts && Object.hasOwn(scripts, script) ? scripts[script] : undefined
+  const shown = typeof text === 'string' ? ` (script: ${text.replace(/\s+/g, ' ').trim().slice(0, 200)})` : ''
+  return { reason: `Unsupported Vitest command: ${command}${shown}` }
 }
 
 const noVitest = {
@@ -734,13 +816,18 @@ async function measureCase(
       if (result.reason) return { status: 'unverified', reason: result.reason }
       if (!/^[a-f0-9]{40}$/.test(result.head)) throw new Error('Incomplete judge checkout')
       const tests: string[] = result.tests
-      const runners: Runner[] = []
+      const steps: Step[] = []
       for (const { command } of c.checks) {
-        const runner = vitestCommand(command, result.scripts)
-        if (!runner)
-          return { status: 'unmeasured', command, reason: `Unsupported Vitest command: ${command}` }
-        runners.push(runner)
+        const step = stepOf(command, result.scripts)
+        if ('reason' in step) return { status: 'unmeasured', command, reason: step.reason }
+        // The install reaches the registry: it must come before any step that runs delivered code, which could
+        // leave in the checkout what it reads (a `.npmrc`, a pnpmfile).
+        if ('install' in step && steps.some((earlier) => 'runner' in earlier))
+          return { status: 'unmeasured', command, reason: `An install step after a test command: ${command}` }
+        if (!('skip' in step)) steps.push(step)
       }
+      if (!steps.some((step) => 'runner' in step))
+        return { status: 'unmeasured', reason: 'No Vitest command among the checks' }
       if (!tests.length) return noVitest
 
       const archive = await (runnerArchive ??= packVitest().catch((error) => {
@@ -783,8 +870,35 @@ async function measureCase(
         // for builds outside the checkout. Each command sees its own phase's prior output.
         // Only Vitest's main process sees the report directory. Workers and lifecycle scripts see a tmpfs.
         const jailed = jail(root)
-        for (const [i, { command }] of c.checks.entries()) {
-          const runner = runners[i]
+        for (const [i, step] of steps.entries()) {
+          const { command } = step
+          if ('install' in step) {
+            // Apart from Vitest, in a jail of its own that may reach the registry and never sees the report (#1949).
+            const errors = `${MAIN}/${randomUUID()}.err`
+            const { exitCode, timedOut, stdout } = await backend.execute(
+              `${ALONE} ${jail(root, true)} -- sh -c ${shellEscapePosix(step.install)} >/dev/null 2>>${errors}; status=$?; grep -a -m 5 ${shellEscapePosix('^' + JAIL_ERROR)} ${errors} | head -c 2000; exit $status`,
+              { timeoutMs },
+            )
+            if (phase === 'reference') evidence.push({ command, referenceExitCode: exitCode })
+            else evidence[i].exitCode = exitCode
+            if (stdout.trim()) {
+              return {
+                status: 'unverified',
+                command,
+                reason: `A jail of the ${phase} run could not start: ${stdout.trim()}`,
+              }
+            }
+            if (timedOut) return { status: 'unverified', command, reason: 'Command timed out' }
+            if (exitCode !== 0) {
+              return {
+                status: 'unverified',
+                command,
+                reason: `The install step exited with ${exitCode} in the ${phase} run`,
+              }
+            }
+            continue
+          }
+          const { runner } = step
           const file = `${randomUUID()}.json`
           // Vitest unions positional filters. Only supply withheld paths to an
           // unfiltered command. The reference reports together must cover every path.
