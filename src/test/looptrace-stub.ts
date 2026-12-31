@@ -138,6 +138,7 @@ export function stubLoopTrace(options: { evaluators?: { id: string; name: string
         windowSize,
         rateThreshold,
         webhookUrl,
+        filter: [],
       })
     }
     if (method === 'GET' && path === '/monitors') {
@@ -218,6 +219,8 @@ export function stubLoopTrace(options: { evaluators?: { id: string; name: string
           rateThreshold,
           webhookUrl,
           webhookSecret,
+          // A monitor with no span attribute clause, as LoopTrace answers one (loop-trace#115).
+          filter: [],
         }),
       )
     }

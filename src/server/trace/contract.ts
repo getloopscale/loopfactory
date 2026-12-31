@@ -80,10 +80,9 @@ export const TRACE_ROUTES = {
     method: 'GET',
     path: '/traces/{traceId}',
     reads: {
-      component: 'Span',
+      component: 'TraceTreeNode',
       at: [],
       fields: ['name', 'inputValue', 'outputValue', 'attributes', 'children'],
-      undocumented: ['children'],
     },
   },
   /**
@@ -227,20 +226,28 @@ export const TRACE_ROUTES = {
   /**
    * Runs a native evaluator once over the given traces (#1754): `{traceIds, limit?}` in, at most `RUN_BATCH` ids a
    * call. The document gives this route no request body. Rate limited per workspace: 429 with `Retry-After`.
-   * LoopTrace with loop-trace#130 answers 202 with a run job; the recorded document documents only this 200 result,
-   * so the entry reads the job (`status: '202'`) once a recording that has it is checked in (#1929).
+   * LoopTrace answers 202 with a run job to poll; the job's counts are read when it is done (#1929).
    */
   evaluatorRun: {
     method: 'POST',
     path: '/evaluators/{id}/run',
     reads: {
-      component: 'RunResultResponse',
+      status: '202',
+      component: 'EvaluatorRunJob',
       at: [],
-      fields: ['evaluator', 'total', 'written', 'skipped', 'truncated'],
+      fields: ['id', 'status'],
     },
   },
-  /** A run LoopTrace answered with a job for (#1754); the document gives the job no schema, so nothing is checked. */
-  evaluatorRunJob: { method: 'GET', path: '/evaluator-run-jobs/{id}' },
+  /** The job LoopTrace answered a run with (#1754), polled until done: its status, its counts and why it failed. */
+  evaluatorRunJob: {
+    method: 'GET',
+    path: '/evaluator-run-jobs/{id}',
+    reads: {
+      component: 'EvaluatorRunJob',
+      at: [],
+      fields: ['id', 'status', 'total', 'scored', 'skipped', 'errors', 'truncated', 'errorMessage'],
+    },
+  },
   /**
    * The verdicts an evaluator wrote over a period (loop-trace #105), read for a native evaluator whose calibration
    * passes (#1745). Called with `?from=&to=&label=&limit=` and `cursor` for the next page.
@@ -294,13 +301,13 @@ export const TRACE_ROUTES = {
     reads: { component: 'CreatedMonitorRecord', at: [], fields: ['id'] },
   },
   /**
-   * The monitors of the workspace (#1887). The document gives this route no schema; LoopTrace answers
-   * `{monitors: MonitorRecord[]}`, so each is read against `MonitorRecord`.
+   * The monitors of the workspace (#1887): `{monitors: [...]}`, a component LoopTrace names `GuardsListResponse` after
+   * the alias the route had.
    */
   listMonitors: {
     method: 'GET',
     path: '/monitors',
-    reads: { component: 'MonitorRecord', at: [], fields: ['id'] },
+    reads: { component: 'GuardsListResponse', at: ['monitors'], fields: ['id'] },
   },
   /** Deletes the monitor of a watch that ended (#1887). Needs a key with `observability:delete`. */
   deleteMonitor: { method: 'DELETE', path: '/monitors/{id}' },
@@ -343,7 +350,7 @@ export const TRACE_ROUTES = {
  * The LoopTrace the recorded OpenAPI copy (`src/test/recorded/looptrace-<gitSha>-openapi.json`) came from. The
  * document itself says only `dev`, so the version is the release it was recorded at and the sha its file name.
  */
-export const RECORDED_LOOPTRACE = { version: 'v0.72.1', gitSha: 'c2702b1' } as const
+export const RECORDED_LOOPTRACE = { version: 'develop-8f25e8c', gitSha: '8f25e8c' } as const
 
 /**
  * The file name of the recorded copy under `src/test/recorded/`: every reader builds it from here, so a new recording

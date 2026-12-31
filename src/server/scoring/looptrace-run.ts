@@ -5,6 +5,7 @@ import {
   type JudgeIdentity,
   type LoopTraceJudges,
   type RunAnswer,
+  type RunJob,
   type RunResult,
 } from '../trace/evaluators'
 import { traceIdOf } from '../trace/spans'
@@ -94,6 +95,18 @@ const added = (run: NativeRun, result: RunResult) => ({
 
 const isResult = (answer: RunAnswer): answer is RunResult => 'evaluator' in answer
 
+/** The counts of a finished job, read from its top as LoopTrace's `EvaluatorRunJob` sends them; none when it sent none. */
+function countsOf(job: RunJob): RunResult | undefined {
+  if (job.total === undefined || job.scored === undefined) return undefined
+  return {
+    evaluator: '',
+    total: job.total,
+    written: job.scored,
+    skipped: job.skipped ?? 0,
+    truncated: job.truncated ?? false,
+  }
+}
+
 /**
  * Sends the passes of the run's period after `throughRunId`, `RUN_BATCH` at a time, and records each answer. Ends
  * with the run `ran`, `running` on a job, `deferred` on a 429 or an answered error, or still `asked` when an answer
@@ -166,7 +179,8 @@ async function poll(deps: RunDeps, scorer: Scorer, run: NativeRun): Promise<void
   }
   const status = job.status.toLowerCase()
   if (job.result || DONE_JOB.has(status)) {
-    const patch = job.result ? added(run, job.result) : {}
+    const counts = job.result ?? countsOf(job)
+    const patch = counts ? added(run, counts) : {}
     await deps.store.update(run.evaluatorName, { ...patch, state: 'asked', jobId: null })
     await sendFrom(deps, scorer, { ...run, ...patch, state: 'asked', jobId: null })
     return
@@ -174,7 +188,7 @@ async function poll(deps: RunDeps, scorer: Scorer, run: NativeRun): Promise<void
   if (FAILED_JOB.has(status)) {
     await deps.store.update(run.evaluatorName, {
       state: 'failed',
-      reason: `LoopTrace's run job ${job.id} ended ${job.status}`,
+      reason: `LoopTrace's run job ${job.id} ended ${job.status}${job.errorMessage ? `: ${job.errorMessage}` : ''}`,
     })
   }
 }

@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "LoopTrace API",
-    "version": "dev",
+    "version": "develop-8f25e8c5e364f5c286cd923be67874962d92e0fc",
     "description": "Tenant-isolated observability engine. Errors use the {code,message,details?} envelope. List responses are paginated as {items,total,limit,offset}. Query params are snake_case; JSON response fields are camelCase. A 400 covers both syntactic and semantic validation failures at the engine boundary (the edge/BFF maps browser-actionable upstreams separately)."
   },
   "paths": {
@@ -174,7 +174,23 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "period",
+            "in": "query",
+            "required": false,
+            "description": "The bucket of each point.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "day",
+                "week"
+              ],
+              "default": "day"
+            }
+          }
+        ]
       }
     },
     "/v1/analytics/prompt-usage": {
@@ -186,7 +202,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/PromptUsageResponse"
                 }
               }
             }
@@ -231,7 +247,32 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "prompt",
+            "in": "query",
+            "required": true,
+            "description": "The prompt's name.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "windowDays",
+            "in": "query",
+            "required": false,
+            "description": "Days before now the report covers.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "exclusiveMinimum": true,
+              "maximum": 90,
+              "default": 7
+            }
+          }
+        ]
       }
     },
     "/v1/analytics/tools": {
@@ -412,7 +453,59 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "description": "Days before now the report covers.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "exclusiveMinimum": true,
+              "maximum": 365,
+              "default": 30
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Users per page.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "exclusiveMinimum": true,
+              "maximum": 500,
+              "default": 50
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Users to skip.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10000,
+              "default": 0
+            }
+          },
+          {
+            "name": "bucket",
+            "in": "query",
+            "required": false,
+            "description": "`day` adds each user's consumption per day.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "day"
+              ]
+            }
+          }
+        ]
       }
     },
     "/v1/datasets": {
@@ -524,6 +617,16 @@
               }
             }
           }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DatasetNameBody"
+              }
+            }
+          }
         }
       }
     },
@@ -531,15 +634,8 @@
       "delete": {
         "summary": "DELETE /v1/datasets/:datasetId",
         "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object"
-                }
-              }
-            }
+          "204": {
+            "description": "No Content"
           },
           "400": {
             "description": "Validation failure \u2014 see details[]",
@@ -721,7 +817,17 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DatasetNameBody"
+              }
+            }
+          }
+        }
       }
     },
     "/v1/datasets/{datasetId}/items": {
@@ -1037,7 +1143,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/EvaluatorRunJob"
                 }
               }
             }
@@ -1221,15 +1327,8 @@
       "delete": {
         "summary": "DELETE /v1/evaluators/:id",
         "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object"
-                }
-              }
-            }
+          "204": {
+            "description": "No Content"
           },
           "400": {
             "description": "Validation failure \u2014 see details[]",
@@ -1411,7 +1510,17 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvaluatorUpdateBody"
+              }
+            }
+          }
+        }
       }
     },
     "/v1/evaluators/{id}/calibrations": {
@@ -1626,7 +1735,8 @@
             "required": true,
             "description": "Start of the period over the time each verdict was written (ISO 8601, inclusive).",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "date-time"
             }
           },
           {
@@ -1635,7 +1745,8 @@
             "required": true,
             "description": "End of the period (ISO 8601, exclusive).",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "date-time"
             }
           },
           {
@@ -1644,7 +1755,9 @@
             "required": false,
             "description": "Only verdicts with this label.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
             }
           },
           {
@@ -1653,16 +1766,21 @@
             "required": false,
             "description": "The nextCursor of the previous page.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
             }
           },
           {
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "Verdicts per page, 1 to 500 (100 by default).",
+            "description": "Verdicts per page.",
             "schema": {
-              "type": "number"
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 100
             }
           }
         ]
@@ -1672,12 +1790,12 @@
       "post": {
         "summary": "POST /v1/evaluators/:id/run",
         "responses": {
-          "200": {
-            "description": "OK",
+          "202": {
+            "description": "Accepted: the run is queued. Poll GET /v1/evaluator-run-jobs/{id}.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RunResultResponse"
+                  "$ref": "#/components/schemas/EvaluatorRunJob"
                 }
               }
             }
@@ -1732,7 +1850,17 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvaluatorRunRequestBody"
+              }
+            }
+          }
+        }
       }
     },
     "/v1/experiment-runs": {
@@ -1789,7 +1917,18 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "datasetId",
+            "in": "query",
+            "required": false,
+            "description": "Only the runs of this dataset.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       },
       "post": {
         "summary": "POST /v1/experiment-runs",
@@ -1911,7 +2050,19 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "ids",
+            "in": "query",
+            "required": true,
+            "description": "Comma-separated run ids, at least 2; the first 5 are compared.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
       }
     },
     "/v1/experiment-runs/paired-comparison": {
@@ -1976,7 +2127,8 @@
             "required": true,
             "description": "The baseline run id.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1
             }
           },
           {
@@ -1985,7 +2137,8 @@
             "required": true,
             "description": "The candidate run id.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1
             }
           },
           {
@@ -1994,7 +2147,8 @@
             "required": false,
             "description": "Non-inferiority margin for the pass rate, as a proportion (0.1 is 10 points).",
             "schema": {
-              "type": "number"
+              "type": "number",
+              "minimum": 0
             }
           },
           {
@@ -2003,7 +2157,8 @@
             "required": false,
             "description": "Non-inferiority margin for the mean score.",
             "schema": {
-              "type": "number"
+              "type": "number",
+              "minimum": 0
             }
           },
           {
@@ -2012,7 +2167,8 @@
             "required": false,
             "description": "Non-inferiority margin for the mean cost per item, in USD (higher cost is worse).",
             "schema": {
-              "type": "number"
+              "type": "number",
+              "minimum": 0
             }
           },
           {
@@ -2021,7 +2177,8 @@
             "required": false,
             "description": "Non-inferiority margin for the mean latency per item, in ms (higher latency is worse).",
             "schema": {
-              "type": "number"
+              "type": "number",
+              "minimum": 0
             }
           }
         ]
@@ -2347,6 +2504,16 @@
               }
             }
           }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MonitorCreateBody"
+              }
+            }
+          }
         }
       }
     },
@@ -2354,15 +2521,8 @@
       "delete": {
         "summary": "DELETE /v1/guards/:id",
         "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object"
-                }
-              }
-            }
+          "204": {
+            "description": "No Content"
           },
           "400": {
             "description": "Validation failure \u2014 see details[]",
@@ -2426,7 +2586,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/MonitorBreachWindowResponse"
                 }
               }
             }
@@ -2480,6 +2640,17 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "window",
+            "in": "query",
+            "required": true,
+            "description": "The window, in whole seconds before now (400 INVALID_WINDOW without it).",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "exclusiveMinimum": true
+            }
           }
         ]
       }
@@ -2493,7 +2664,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/MonitorBreachesResponse"
                 }
               }
             }
@@ -2627,7 +2798,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/LivenessResponse"
                 }
               }
             }
@@ -2684,7 +2855,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/ReadinessResponse"
                 }
               }
             }
@@ -2786,7 +2957,40 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "Only items in this state; any other value lists every item.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "resolved"
+              ]
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 50
+            }
+          }
+        ]
       }
     },
     "/v1/labeling-queue/export-as-dataset": {
@@ -2798,7 +3002,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/Dataset"
                 }
               }
             }
@@ -2840,6 +3044,16 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiError"
                 }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LabelingExportBody"
               }
             }
           }
@@ -2922,7 +3136,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/LabelingQueueItem"
                 }
               }
             }
@@ -2977,7 +3191,17 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LabelResolutionBody"
+              }
+            }
+          }
+        }
       }
     },
     "/v1/metrics/catalog": {
@@ -3091,7 +3315,25 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "range",
+            "in": "query",
+            "required": false,
+            "description": "The period the figures cover.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1h",
+                "24h",
+                "7d",
+                "30d"
+              ],
+              "default": "24h"
+            }
+          }
+        ]
       }
     },
     "/v1/metrics/north-star": {
@@ -3205,7 +3447,25 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "range",
+            "in": "query",
+            "required": false,
+            "description": "The period the figures cover.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1h",
+                "24h",
+                "7d",
+                "30d"
+              ],
+              "default": "24h"
+            }
+          }
+        ]
       }
     },
     "/v1/metrics/scores": {
@@ -3262,7 +3522,25 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "range",
+            "in": "query",
+            "required": false,
+            "description": "The period the figures cover.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1h",
+                "24h",
+                "7d",
+                "30d"
+              ],
+              "default": "24h"
+            }
+          }
+        ]
       }
     },
     "/v1/metrics/span-attributes": {
@@ -3319,7 +3597,18 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "key",
+            "in": "query",
+            "required": false,
+            "description": "An attribute key: its values are listed. Without it, the attribute keys are listed.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/v1/monitors": {
@@ -3331,7 +3620,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/GuardsListResponse"
                 }
               }
             }
@@ -3431,6 +3720,16 @@
               }
             }
           }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MonitorCreateBody"
+              }
+            }
+          }
         }
       }
     },
@@ -3438,15 +3737,8 @@
       "delete": {
         "summary": "DELETE /v1/monitors/:id",
         "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object"
-                }
-              }
-            }
+          "204": {
+            "description": "No Content"
           },
           "400": {
             "description": "Validation failure \u2014 see details[]",
@@ -3510,7 +3802,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/MonitorBreachWindowResponse"
                 }
               }
             }
@@ -3564,6 +3856,17 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "window",
+            "in": "query",
+            "required": true,
+            "description": "The window, in whole seconds before now (400 INVALID_WINDOW without it).",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "exclusiveMinimum": true
+            }
           }
         ]
       }
@@ -3577,7 +3880,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/MonitorBreachesResponse"
                 }
               }
             }
@@ -3711,7 +4014,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/ReplaySessionRecorded"
                 }
               }
             }
@@ -3756,6 +4059,16 @@
               }
             }
           }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaySessionBody"
+              }
+            }
+          }
         }
       }
     },
@@ -3768,7 +4081,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/OtlpExportResponse"
                 }
               }
             }
@@ -3810,6 +4123,16 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiError"
                 }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunIngestBody"
               }
             }
           }
@@ -3870,7 +4193,27 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Sessions per page.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Sessions to skip.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ]
       }
     },
     "/v1/sessions/{sessionId}": {
@@ -3949,7 +4292,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/SessionCoherenceResponse"
                 }
               }
             }
@@ -4014,7 +4357,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/SessionCoherenceResponse"
                 }
               }
             }
@@ -4193,7 +4536,183 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "ok",
+                "error"
+              ]
+            }
+          },
+          {
+            "name": "model",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "Only traces updated at or after this time (ISO 8601).",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "description": "Only traces updated before this time (ISO 8601).",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "order_by",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "recent",
+                "latency",
+                "tokens",
+                "cost"
+              ]
+            }
+          },
+          {
+            "name": "dir",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "description": "`csv` answers the same page as a CSV attachment.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "json",
+                "csv"
+              ]
+            }
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "required": false,
+            "description": "Only traces carrying this tag.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Full-text search over span input and output; empty means no filter.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "span_query",
+            "in": "query",
+            "required": false,
+            "description": "A span query (`kind:llm status:error model:...`); empty means no filter.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "min_cost_usd",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "max_cost_usd",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "min_tokens",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "max_tokens",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
       },
       "post": {
         "summary": "POST /v1/traces",
@@ -4203,7 +4722,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/OtlpExportResponse"
                 }
               }
             }
@@ -4248,6 +4767,21 @@
               }
             }
           }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OtlpTraceRequest"
+              }
+            },
+            "application/x-protobuf": {
+              "schema": {
+                "$ref": "#/components/schemas/OtlpTraceRequestProtobuf"
+              }
+            }
+          }
         }
       }
     },
@@ -4260,7 +4794,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/TraceTreeNode"
                 }
               }
             }
@@ -4378,6 +4912,35 @@
             "name": "traceId",
             "in": "path",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": true,
+            "description": "The name of the annotation to remove (400 INVALID_QUERY without it).",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "annotatorKind",
+            "in": "query",
+            "required": true,
+            "description": "The annotator of the annotation to remove: HUMAN, LLM or CODE, as written (400 INVALID_QUERY without it).",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "spanId",
+            "in": "query",
+            "required": false,
+            "description": "The annotated span; absent removes the trace-level annotation.",
             "schema": {
               "type": "string"
             }
@@ -4512,7 +5075,17 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnnotationBody"
+              }
+            }
+          }
+        }
       }
     },
     "/v1/traces/{traceId}/ask": {
@@ -4579,22 +5152,25 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AskCopilotBody"
+              }
+            }
+          }
+        }
       }
     },
     "/v1/traces/{traceId}/ask/feedback": {
       "delete": {
         "summary": "DELETE /v1/traces/:traceId/ask/feedback",
         "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object"
-                }
-              }
-            }
+          "204": {
+            "description": "No Content"
           },
           "400": {
             "description": "Validation failure \u2014 see details[]",
@@ -4644,6 +5220,16 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "turnId",
+            "in": "query",
+            "required": true,
+            "description": "The answer whose feedback to remove.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
             }
           }
         ]
@@ -4711,7 +5297,17 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AskFeedbackBody"
+              }
+            }
+          }
+        }
       }
     },
     "/v1/traces/{traceId}/cost": {
@@ -4790,7 +5386,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/LabelingQueueItem"
                 }
               }
             }
@@ -4845,7 +5441,17 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnqueueForLabelingBody"
+              }
+            }
+          }
+        }
       }
     },
     "/v1/traces/{traceId}/replay": {
@@ -4912,7 +5518,17 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplayRequestBody"
+              }
+            }
+          }
+        }
       }
     },
     "/v1/traces/{traceId}/tags": {
@@ -4977,6 +5593,17 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "required": true,
+            "description": "The tag to remove (1 to 64 characters after trim).",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
             }
           }
         ]
@@ -5109,7 +5736,17 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TraceTagBody"
+              }
+            }
+          }
+        }
       }
     },
     "/v1/version": {
@@ -5121,7 +5758,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/VersionResponse"
                 }
               }
             }
@@ -5283,6 +5920,10 @@
               "mixed"
             ]
           },
+          "errorSpanCount": {
+            "type": "integer",
+            "minimum": 0
+          },
           "reportedCostUsd": {
             "type": "number",
             "minimum": 0
@@ -5407,6 +6048,10 @@
                 },
                 "statusCode": {
                   "type": "string"
+                },
+                "errorSpanCount": {
+                  "type": "integer",
+                  "minimum": 0
                 },
                 "totalTokens": {
                   "type": "integer"
@@ -6564,6 +7209,10 @@
                 "statusCode": {
                   "type": "string"
                 },
+                "errorSpanCount": {
+                  "type": "integer",
+                  "minimum": 0
+                },
                 "totalTokens": {
                   "type": "integer"
                 },
@@ -7629,6 +8278,68 @@
           "rateThreshold": {
             "type": "number"
           },
+          "filter": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "attribute": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+                    },
+                    "op": {
+                      "type": "string",
+                      "enum": [
+                        "eq"
+                      ]
+                    },
+                    "value": {
+                      "type": "string",
+                      "maxLength": 1024
+                    }
+                  },
+                  "required": [
+                    "attribute",
+                    "op",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "attribute": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+                    },
+                    "op": {
+                      "type": "string",
+                      "enum": [
+                        "anyOf"
+                      ]
+                    },
+                    "value": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 1024
+                      },
+                      "minItems": 1,
+                      "maxItems": 50
+                    }
+                  },
+                  "required": [
+                    "attribute",
+                    "op",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
           "webhookUrl": {
             "type": "string"
           }
@@ -7639,7 +8350,8 @@
           "evaluatorId",
           "operator",
           "enabled",
-          "severity"
+          "severity",
+          "filter"
         ],
         "additionalProperties": false
       },
@@ -7689,6 +8401,68 @@
           "rateThreshold": {
             "type": "number"
           },
+          "filter": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "attribute": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+                    },
+                    "op": {
+                      "type": "string",
+                      "enum": [
+                        "eq"
+                      ]
+                    },
+                    "value": {
+                      "type": "string",
+                      "maxLength": 1024
+                    }
+                  },
+                  "required": [
+                    "attribute",
+                    "op",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "attribute": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+                    },
+                    "op": {
+                      "type": "string",
+                      "enum": [
+                        "anyOf"
+                      ]
+                    },
+                    "value": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 1024
+                      },
+                      "minItems": 1,
+                      "maxItems": 50
+                    }
+                  },
+                  "required": [
+                    "attribute",
+                    "op",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
           "webhookUrl": {
             "type": "string"
           },
@@ -7702,7 +8476,8 @@
           "evaluatorId",
           "operator",
           "enabled",
-          "severity"
+          "severity",
+          "filter"
         ],
         "additionalProperties": false
       },
@@ -7815,6 +8590,68 @@
                 "rateThreshold": {
                   "type": "number"
                 },
+                "filter": {
+                  "type": "array",
+                  "items": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "attribute": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+                          },
+                          "op": {
+                            "type": "string",
+                            "enum": [
+                              "eq"
+                            ]
+                          },
+                          "value": {
+                            "type": "string",
+                            "maxLength": 1024
+                          }
+                        },
+                        "required": [
+                          "attribute",
+                          "op",
+                          "value"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "attribute": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+                          },
+                          "op": {
+                            "type": "string",
+                            "enum": [
+                              "anyOf"
+                            ]
+                          },
+                          "value": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "maxLength": 1024
+                            },
+                            "minItems": 1,
+                            "maxItems": 50
+                          }
+                        },
+                        "required": [
+                          "attribute",
+                          "op",
+                          "value"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                },
                 "webhookUrl": {
                   "type": "string"
                 }
@@ -7825,7 +8662,8 @@
                 "evaluatorId",
                 "operator",
                 "enabled",
-                "severity"
+                "severity",
+                "filter"
               ],
               "additionalProperties": false
             }
@@ -7878,6 +8716,68 @@
                 "rateThreshold": {
                   "type": "number"
                 },
+                "filter": {
+                  "type": "array",
+                  "items": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "attribute": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+                          },
+                          "op": {
+                            "type": "string",
+                            "enum": [
+                              "eq"
+                            ]
+                          },
+                          "value": {
+                            "type": "string",
+                            "maxLength": 1024
+                          }
+                        },
+                        "required": [
+                          "attribute",
+                          "op",
+                          "value"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "attribute": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+                          },
+                          "op": {
+                            "type": "string",
+                            "enum": [
+                              "anyOf"
+                            ]
+                          },
+                          "value": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "maxLength": 1024
+                            },
+                            "minItems": 1,
+                            "maxItems": 50
+                          }
+                        },
+                        "required": [
+                          "attribute",
+                          "op",
+                          "value"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                },
                 "webhookUrl": {
                   "type": "string"
                 }
@@ -7888,7 +8788,8 @@
                 "evaluatorId",
                 "operator",
                 "enabled",
-                "severity"
+                "severity",
+                "filter"
               ],
               "additionalProperties": false
             }
@@ -10494,6 +11395,133 @@
           }
         ]
       },
+      "MonitorCreateBody": {
+        "type": "object",
+        "properties": {
+          "evaluatorId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "operator": {
+            "type": "string",
+            "enum": [
+              "lt",
+              "lte",
+              "gt",
+              "gte",
+              "eq",
+              "label_eq"
+            ]
+          },
+          "threshold": {
+            "type": "number"
+          },
+          "labelValue": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "info",
+              "warning",
+              "critical"
+            ],
+            "default": "warning"
+          },
+          "windowSize": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "rateThreshold": {
+            "type": "number",
+            "minimum": 0,
+            "exclusiveMinimum": true,
+            "maximum": 1
+          },
+          "filter": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "attribute": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+                    },
+                    "op": {
+                      "type": "string",
+                      "enum": [
+                        "eq"
+                      ]
+                    },
+                    "value": {
+                      "type": "string",
+                      "maxLength": 1024
+                    }
+                  },
+                  "required": [
+                    "attribute",
+                    "op",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "attribute": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+                    },
+                    "op": {
+                      "type": "string",
+                      "enum": [
+                        "anyOf"
+                      ]
+                    },
+                    "value": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 1024
+                      },
+                      "minItems": 1,
+                      "maxItems": 50
+                    }
+                  },
+                  "required": [
+                    "attribute",
+                    "op",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "maxItems": 10,
+            "default": []
+          },
+          "webhookUrl": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "webhookSecret": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "evaluatorId",
+          "operator"
+        ],
+        "additionalProperties": false
+      },
       "SyntheticCasesRequestBody": {
         "type": "object",
         "properties": {
@@ -10727,6 +11755,875 @@
           "totalTokens",
           "latencyMs",
           "model"
+        ],
+        "additionalProperties": false
+      },
+      "TraceTreeNode": {
+        "type": "object",
+        "properties": {
+          "spanId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "traceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "parentSpanId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "startTimeUnixNano": {
+            "type": "string",
+            "pattern": "^\\d+$"
+          },
+          "endTimeUnixNano": {
+            "type": "string",
+            "pattern": "^\\d+$"
+          },
+          "statusCode": {
+            "type": "string"
+          },
+          "statusMessage": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "inputTokens": {
+            "type": "integer"
+          },
+          "outputTokens": {
+            "type": "integer"
+          },
+          "toolName": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "inputValue": {
+            "type": "string"
+          },
+          "outputValue": {
+            "type": "string"
+          },
+          "ttftMs": {
+            "type": "integer"
+          },
+          "cacheReadTokens": {
+            "type": "integer"
+          },
+          "cacheCreationTokens": {
+            "type": "integer"
+          },
+          "costUsd": {
+            "type": "number"
+          },
+          "costSource": {
+            "type": "string",
+            "enum": [
+              "reported",
+              "estimated",
+              "mixed"
+            ]
+          },
+          "errorSpanCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reportedCostUsd": {
+            "type": "number",
+            "minimum": 0
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "timeUnixNano": {
+                  "type": "string"
+                },
+                "attributes": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "nullable": true
+                  }
+                }
+              },
+              "required": [
+                "name"
+              ]
+            }
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "traceId": {
+                  "type": "string"
+                },
+                "spanId": {
+                  "type": "string"
+                },
+                "traceState": {
+                  "type": "string"
+                },
+                "attributes": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "nullable": true
+                  }
+                },
+                "droppedAttributesCount": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "traceId",
+                "spanId"
+              ]
+            }
+          },
+          "attributes": {
+            "type": "object",
+            "additionalProperties": {
+              "nullable": true
+            }
+          },
+          "evaluations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "score": {
+                  "type": "number"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "explanation": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name"
+              ]
+            }
+          },
+          "children": {
+            "type": "array",
+            "description": "The spans whose parent is this span.",
+            "items": {
+              "$ref": "#/components/schemas/TraceTreeNode"
+            }
+          }
+        },
+        "required": [
+          "spanId",
+          "traceId",
+          "name",
+          "startTimeUnixNano",
+          "endTimeUnixNano",
+          "children"
+        ]
+      },
+      "EvaluatorUpdateBody": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9_-]{1,64}$"
+          },
+          "target": {
+            "type": "string"
+          },
+          "passLabel": {
+            "type": "string"
+          },
+          "failLabel": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "autoEnabled": {
+            "type": "boolean"
+          },
+          "sampling": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "filter": {
+            "type": "array",
+            "items": {
+              "nullable": true
+            }
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "rule",
+              "llm_judge",
+              "metric",
+              "decisions"
+            ]
+          },
+          "config": {
+            "type": "object",
+            "additionalProperties": {
+              "nullable": true
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "EvaluatorRunRequestBody": {
+        "type": "object",
+        "properties": {
+          "traceIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Only the spans of these traces; every span the evaluator targets when absent."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "exclusiveMinimum": true,
+            "description": "At most this many spans."
+          }
+        },
+        "description": "What to score; send no body to score with the defaults."
+      },
+      "ReplayRequestBody": {
+        "type": "object",
+        "properties": {
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "role": {
+                  "type": "string",
+                  "enum": [
+                    "system",
+                    "user",
+                    "assistant"
+                  ]
+                },
+                "content": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "role",
+                "content"
+              ]
+            },
+            "minItems": 1,
+            "maxItems": 100,
+            "description": "The edited messages; their content is at most 262144 bytes of UTF-8 in all."
+          },
+          "model": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Trimmed; blank means the server's model."
+          },
+          "responseSchema": {
+            "type": "object",
+            "additionalProperties": {
+              "nullable": true
+            },
+            "description": "A JSON schema for structured output, at most 32768 bytes serialized (else INVALID_SCHEMA)."
+          }
+        },
+        "required": [
+          "messages"
+        ],
+        "description": "The messages to run again against the provider."
+      },
+      "TraceTagBody": {
+        "type": "object",
+        "properties": {
+          "tag": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Trimmed first; 1 to 64 characters after trim. Case is kept."
+          }
+        },
+        "required": [
+          "tag"
+        ],
+        "description": "The tag to add."
+      },
+      "DatasetNameBody": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Trimmed first; must not be blank. A longer name is cut to 120 characters."
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "description": "The dataset's name."
+      },
+      "AnnotationBody": {
+        "type": "object",
+        "properties": {
+          "spanId": {
+            "type": "string",
+            "description": "The annotated span; absent for an annotation of the whole trace."
+          },
+          "name": {
+            "type": "string",
+            "default": "feedback",
+            "description": "The annotation's name, cut to 64 characters."
+          },
+          "annotatorKind": {
+            "type": "string",
+            "default": "HUMAN",
+            "description": "Who wrote it: HUMAN, LLM or CODE, cut to 32 characters."
+          },
+          "label": {
+            "type": "string",
+            "description": "Cut to 64 characters."
+          },
+          "note": {
+            "type": "string",
+            "description": "Cut to 2000 characters."
+          }
+        },
+        "description": "An annotation needs a label or a note (400 when both are blank). Strings are trimmed; an annotation with the same spanId, name and annotatorKind is replaced."
+      },
+      "EnqueueForLabelingBody": {
+        "type": "object",
+        "properties": {
+          "spanId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "The span to label."
+          }
+        },
+        "required": [
+          "spanId"
+        ],
+        "description": "The span of the trace to put in the labeling queue."
+      },
+      "LabelResolutionBody": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Required; trimmed, then cut to 64 characters."
+          },
+          "score": {
+            "type": "number",
+            "description": "Clamped to 0..1; anything but a finite number is dropped."
+          },
+          "note": {
+            "type": "string",
+            "description": "Trimmed, then cut to 2000 characters."
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "description": "The reviewer's verdict on the item."
+      },
+      "LabelingExportBody": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "The new dataset's name: 1 to 120 characters after trim."
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "description": "Export the resolved items of the queue as a dataset."
+      },
+      "AskCopilotBody": {
+        "type": "object",
+        "properties": {
+          "question": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Not blank, at most 4096 bytes of UTF-8."
+          },
+          "spanId": {
+            "type": "string",
+            "description": "The span the question is about; absent for the whole trace."
+          }
+        },
+        "required": [
+          "question"
+        ],
+        "description": "A question about one trace."
+      },
+      "AskFeedbackBody": {
+        "type": "object",
+        "properties": {
+          "turnId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "The answer the feedback is about; trimmed."
+          },
+          "label": {
+            "type": "string",
+            "enum": [
+              "up",
+              "down"
+            ]
+          },
+          "spanId": {
+            "type": "string"
+          },
+          "question": {
+            "type": "string",
+            "description": "Cut to 2000 characters."
+          }
+        },
+        "required": [
+          "turnId",
+          "label"
+        ],
+        "description": "A thumbs up or down on one copilot answer."
+      },
+      "ReplaySessionBody": {
+        "type": "object",
+        "properties": {
+          "traceId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "traceId"
+        ],
+        "description": "The trace a replay was opened on."
+      },
+      "RunIngestBody": {
+        "type": "object",
+        "properties": {
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": {
+                "nullable": true
+              }
+            },
+            "description": "The run's SDKMessage events, in order."
+          },
+          "result": {
+            "type": "object",
+            "additionalProperties": {
+              "nullable": true
+            },
+            "description": "The run's result message."
+          },
+          "startTimeMs": {
+            "type": "number",
+            "description": "Epoch milliseconds the first span starts at, in [0, now + 1 day]. Another type is ignored."
+          }
+        },
+        "required": [
+          "messages"
+        ],
+        "description": "A run to ingest as spans."
+      },
+      "OtlpTraceRequest": {
+        "type": "object",
+        "properties": {
+          "resourceSpans": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": {
+                "nullable": true
+              }
+            },
+            "description": "OTLP ResourceSpans, as OTLP/JSON writes them."
+          }
+        },
+        "required": [
+          "resourceSpans"
+        ],
+        "description": "An OTLP/HTTP ExportTraceServiceRequest. Send it as OTLP/JSON or as protobuf (`application/x-protobuf`), optionally with `content-encoding: gzip`."
+      },
+      "OtlpTraceRequestProtobuf": {
+        "type": "string",
+        "format": "binary",
+        "description": "An OTLP ExportTraceServiceRequest, protobuf encoded."
+      },
+      "OtlpExportResponse": {
+        "type": "object",
+        "properties": {
+          "partialSuccess": {
+            "type": "object",
+            "properties": {
+              "rejectedSpans": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Spans dropped for failing validation."
+              },
+              "errorMessage": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "description": "Empty when every span was saved."
+          }
+        },
+        "required": [
+          "partialSuccess"
+        ],
+        "additionalProperties": false
+      },
+      "ReplaySessionRecorded": {
+        "type": "object",
+        "properties": {
+          "recorded": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          }
+        },
+        "required": [
+          "recorded"
+        ],
+        "additionalProperties": false
+      },
+      "MonitorBreachWindowResponse": {
+        "type": "object",
+        "properties": {
+          "breachCount": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Distinct traces in the window that breached the monitor."
+          },
+          "evaluatedCount": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Distinct traces in the window with a verdict of its evaluator."
+          },
+          "hasData": {
+            "type": "boolean",
+            "description": "False when the window held nothing to evaluate: absence, not a zero."
+          },
+          "monitorExists": {
+            "type": "boolean",
+            "description": "False when no monitor with this id exists in the workspace."
+          },
+          "guardExists": {
+            "type": "boolean",
+            "description": "Deprecated: the same as monitorExists."
+          },
+          "windowSeconds": {
+            "type": "integer",
+            "minimum": 0,
+            "exclusiveMinimum": true,
+            "description": "The window the counts cover, as asked."
+          }
+        },
+        "required": [
+          "breachCount",
+          "evaluatedCount",
+          "hasData",
+          "monitorExists",
+          "guardExists",
+          "windowSeconds"
+        ],
+        "additionalProperties": false
+      },
+      "MonitorBreachesResponse": {
+        "type": "object",
+        "properties": {
+          "traceIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Traces whose verdict breaches the monitor's threshold."
+          }
+        },
+        "required": [
+          "traceIds"
+        ],
+        "additionalProperties": false
+      },
+      "EvaluatorRunJob": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "evaluatorId": {
+            "type": "string"
+          },
+          "evaluatorName": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "failed"
+            ]
+          },
+          "total": {
+            "type": "number"
+          },
+          "scored": {
+            "type": "number"
+          },
+          "skipped": {
+            "type": "number"
+          },
+          "errors": {
+            "type": "number"
+          },
+          "errorDetails": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "spanId": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "spanId",
+                "reason"
+              ]
+            },
+            "default": []
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "errorMessage": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "evaluatorId",
+          "evaluatorName",
+          "status",
+          "total",
+          "scored",
+          "skipped",
+          "errors",
+          "truncated",
+          "createdAt",
+          "updatedAt"
+        ],
+        "additionalProperties": false
+      },
+      "PromptUsageResponse": {
+        "type": "object",
+        "properties": {
+          "promptName": {
+            "type": "string",
+            "minLength": 1
+          },
+          "windowDays": {
+            "type": "integer",
+            "minimum": 0,
+            "exclusiveMinimum": true
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "revision": {
+                  "type": "integer"
+                },
+                "resolutions": {
+                  "type": "integer"
+                },
+                "totalTokens": {
+                  "type": "integer"
+                },
+                "costUsd": {
+                  "type": "number",
+                  "nullable": true
+                },
+                "p50LatencyMs": {
+                  "type": "number",
+                  "nullable": true
+                }
+              },
+              "required": [
+                "revision",
+                "resolutions",
+                "totalTokens",
+                "costUsd",
+                "p50LatencyMs"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "promptName",
+          "windowDays",
+          "rows"
+        ],
+        "additionalProperties": false
+      },
+      "SessionCoherenceResponse": {
+        "type": "object",
+        "properties": {
+          "verdict": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "coherent",
+              "incoherent"
+            ]
+          },
+          "score": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "reasoning": {
+            "type": "string"
+          },
+          "cached": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "verdict"
+        ],
+        "additionalProperties": false
+      },
+      "LivenessResponse": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok"
+            ]
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "version"
+        ],
+        "additionalProperties": false
+      },
+      "ReadinessResponse": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "not_ready"
+            ]
+          },
+          "checks": {
+            "type": "object",
+            "properties": {
+              "db": {
+                "type": "string",
+                "enum": [
+                  "ok",
+                  "skipped",
+                  "fail"
+                ]
+              }
+            },
+            "required": [
+              "db"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "status",
+          "checks"
+        ],
+        "additionalProperties": false
+      },
+      "VersionResponse": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "enum": [
+              "looptrace"
+            ]
+          },
+          "version": {
+            "type": "string"
+          },
+          "git_sha": {
+            "type": "string"
+          },
+          "built_at": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "version",
+          "git_sha",
+          "built_at",
+          "node"
         ],
         "additionalProperties": false
       }
