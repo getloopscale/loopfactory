@@ -14,15 +14,12 @@ import { ownMessage as message } from './error-message'
 
 type Facts = DoctorFacts['loopTrace']
 
-/** What `/v1/version` answers. The recorded document gives it no schema, so the spellings of the sha and time are taken loosely. */
+/** What `/v1/version` answers: the fields of `VersionResponse` in the recorded document that the doctor reads. */
 const versionAnswer = z.object({
   name: z.string().optional(),
   version: z.string().optional(),
-  gitSha: z.string().optional(),
   git_sha: z.string().optional(),
-  sha: z.string().optional(),
-  buildTime: z.string().optional(),
-  build_time: z.string().optional(),
+  built_at: z.string().optional(),
 })
 
 /**
@@ -52,7 +49,7 @@ export async function readLoopTrace(env: TraceEnv, request: typeof fetch): Promi
       throw new Error(`LoopTrace answered ${versionResponse.status} for ${versionUrl}`)
     }
     const answer = versionAnswer.parse(await versionResponse.json())
-    const gitSha = answer.gitSha ?? answer.git_sha ?? answer.sha ?? ''
+    const gitSha = answer.git_sha ?? ''
     const version = answer.version ?? ''
     if (!gitSha && !version)
       throw new Error(`LoopTrace answered no version or git sha at ${versionUrl}`)
@@ -60,7 +57,7 @@ export async function readLoopTrace(env: TraceEnv, request: typeof fetch): Promi
       name: answer.name ?? '',
       version,
       gitSha,
-      buildTime: answer.buildTime ?? answer.build_time ?? '',
+      buildTime: answer.built_at ?? '',
       ready: readyResponse.ok,
       recorded: { ...RECORDED_LOOPTRACE },
     })

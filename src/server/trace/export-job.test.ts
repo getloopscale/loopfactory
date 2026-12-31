@@ -5,6 +5,12 @@ const db = { tag: 'db' }
 
 vi.mock('../db', () => ({ getDb: () => db }))
 vi.mock('./sent-store', () => ({ releaseSent }))
+// The destination's gate (#1906) lives in Postgres: here it is always open.
+vi.mock('./rate-limit-store', () => ({
+  admitTrace: async () => ({ kind: 'go', probe: false }),
+  closeGate: async () => new Date(),
+  openGate: async () => {},
+}))
 vi.mock('./record', async (actual) => ({
   ...(await actual<typeof import('./record')>()),
   loadPass: async () => ({ run: {}, task: {}, events: [] }),

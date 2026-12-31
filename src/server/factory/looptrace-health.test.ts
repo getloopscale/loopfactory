@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { loopTraceItem, readOf } from './doctor'
 import { cachedLoopTrace, readLoopTrace } from './looptrace-health'
+import { RECORDED_LOOPTRACE } from '../trace/contract'
 
 const BASE = 'https://console.example.com/v1/lens'
 const env = { FACTORY_TRACE_BASE_URL: BASE, FACTORY_TRACE_TOKEN: 'loopscale_live_x' }
@@ -16,11 +17,13 @@ function console_(version: unknown, readyStatus = 200) {
   )
 }
 
+/** `/v1/version` as LoopTrace answers it (`VersionResponse` in the recorded document). */
 const answer = {
   name: 'looptrace',
-  version: 'v0.72.1',
-  gitSha: 'c2702b1aa',
-  buildTime: '2026-12-28T10:00:00Z',
+  version: 'develop-8f25e8c',
+  git_sha: '8f25e8c5e364',
+  built_at: '2026-12-28T10:00:00Z',
+  node: 'v22.24.0',
 }
 
 afterEach(() => vi.useRealTimers())
@@ -35,7 +38,14 @@ it('asks the Console for the version and readiness with its key', async () => {
   const request = console_(answer)
   const facts = await readLoopTrace(env, request as never)
   expect(facts).toEqual(
-    readOf({ ...answer, ready: true, recorded: { version: 'v0.72.1', gitSha: 'c2702b1' } }),
+    readOf({
+      name: 'looptrace',
+      version: 'develop-8f25e8c',
+      gitSha: '8f25e8c5e364',
+      buildTime: '2026-12-28T10:00:00Z',
+      ready: true,
+      recorded: RECORDED_LOOPTRACE,
+    }),
   )
   expect(request.mock.calls.map(([url]) => String(url)).sort()).toEqual([
     `${BASE}/health/ready`,
@@ -53,10 +63,10 @@ it('says LoopTrace is not ready when readiness answers 503', async () => {
   expect(loopTraceItem(facts).status).toBe('warn')
 })
 
-it('takes the snake_case spelling of the sha and build time', async () => {
+it('reads the sha and the build time LoopTrace documents, git_sha and built_at', async () => {
   const facts = await readLoopTrace(
     env,
-    console_({ version: 'develop-fff0776', git_sha: 'fff0776', build_time: 't' }) as never,
+    console_({ ...answer, version: 'develop-fff0776', git_sha: 'fff0776', built_at: 't' }) as never,
   )
   expect(facts).toMatchObject({ read: true, value: { gitSha: 'fff0776', buildTime: 't' } })
   expect(loopTraceItem(facts).status).toBe('warn')

@@ -77,17 +77,22 @@ describe('tagTrace', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
-  it("posts the tags to the trace's tags route under the base, with the bearer key", async () => {
+  it("posts each tag on its own as `{tag}` to the trace's tags route, with the bearer key", async () => {
     const send = vi.fn().mockResolvedValue({ ok: true, status: 200 })
     const env = { FACTORY_TRACE_BASE_URL: BASE, FACTORY_TRACE_TOKEN: 't' }
     expect(await tagTrace('abc', ['outcome:released', 'config:abcdef1'], env, send as never)).toBe(
       true,
     )
-    const [url, init] = send.mock.calls[0]!
-    expect(url).toBe(`${BASE}/traces/abc/tags`)
-    expect(init.method).toBe('POST')
-    expect(init.headers.authorization).toBe('Bearer t')
-    expect(JSON.parse(init.body)).toEqual({ tags: ['outcome:released', 'config:abcdef1'] })
+    expect(send).toHaveBeenCalledTimes(2)
+    for (const [url, init] of send.mock.calls) {
+      expect(url).toBe(`${BASE}/traces/abc/tags`)
+      expect(init.method).toBe('POST')
+      expect(init.headers.authorization).toBe('Bearer t')
+    }
+    expect(send.mock.calls.map(([, init]) => JSON.parse(init.body))).toEqual([
+      { tag: 'outcome:released' },
+      { tag: 'config:abcdef1' },
+    ])
   })
 
   it('throws on a refusal so the queue retries', async () => {

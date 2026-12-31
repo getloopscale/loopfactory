@@ -4,6 +4,7 @@
  */
 
 import { traceBase, traceHeaders, traceUrl, TRACE_ROUTES, type TraceEnv } from './contract'
+import { limitOf, TraceRateLimited } from './rate-limit'
 
 export type { TraceEnv } from './contract'
 
@@ -48,14 +49,30 @@ async function bodyOf(response: Response): Promise<unknown> {
 }
 
 /**
+ * `send`, throwing `TraceRateLimited` on a refusal for the rate limit (a 429, or a 503 with `Retry-After`): a wait,
+ * not a failure (#1906). Every other answer comes back as it is.
+ */
+function rateLimited(send: typeof fetch): typeof fetch {
+  return async (input, init) => {
+    const response = await send(input, init)
+    const wait = response.ok
+      ? undefined
+      : limitOf(response.status, response.headers?.get('retry-after') ?? null)
+    if (wait !== undefined) throw new TraceRateLimited(response.status, wait)
+    return response
+  }
+}
+
+/**
  * Throws on any answer but a 2xx, so the queue retries the job, and with `TraceRejectedError` on a 2xx that rejected
  * spans. With no base set, sends nothing.
  */
 export async function exportTrace(
   payload: unknown,
   env: TraceEnv = process.env,
-  send: typeof fetch = fetch,
+  rawSend: typeof fetch = fetch,
 ): Promise<boolean> {
+  const send = rateLimited(rawSend)
   const base = traceBase(env)
   if (!base) return false
   const response = await send(traceUrl(base, TRACE_ROUTES.ingest), {
@@ -71,23 +88,29 @@ export async function exportTrace(
 }
 
 /**
- * Adds tags to one trace (#1891). LoopTrace keeps a tag once, so a retry sends the same tags again harmlessly.
- * Throws on any answer but a 2xx, so the queue retries the job. With no base set, sends nothing.
+ * Adds tags to one trace (#1891), one call per tag since LoopTrace's route takes `{tag}`. LoopTrace keeps a tag
+ * once, so a retry sends the same tags again harmlessly. Throws on any answer but a 2xx, naming the tag, so the
+ * queue retries the job. With no base set, sends nothing.
  */
 export async function tagTrace(
   traceId: string,
   tags: readonly string[],
   env: TraceEnv = process.env,
-  send: typeof fetch = fetch,
+  rawSend: typeof fetch = fetch,
 ): Promise<boolean> {
+  const send = rateLimited(rawSend)
   const base = traceBase(env)
   if (!base || tags.length === 0) return false
-  const response = await send(traceUrl(base, TRACE_ROUTES.tags, { traceId }), {
-    method: TRACE_ROUTES.tags.method,
-    headers: { 'content-type': 'application/json', ...traceHeaders(env) },
-    body: JSON.stringify({ tags }),
-    signal: AbortSignal.timeout(30_000),
-  })
-  if (!response.ok) throw new Error(`the trace tags route answered ${response.status}`)
+  for (const tag of tags) {
+    const response = await send(traceUrl(base, TRACE_ROUTES.tags, { traceId }), {
+      method: TRACE_ROUTES.tags.method,
+      headers: { 'content-type': 'application/json', ...traceHeaders(env) },
+      body: JSON.stringify({ tag }),
+      signal: AbortSignal.timeout(30_000),
+    })
+    if (!response.ok) {
+      throw new Error(`the trace tags route answered ${response.status} for the tag ${tag}`)
+    }
+  }
   return true
 }

@@ -24,6 +24,7 @@ import {
 import { settleOutcome, settleOutcomes } from './outcome-store'
 import { spanIdOf, traceIdOf } from './spans'
 import { tagRevertedConfigurations } from './tags-store'
+import { documented } from '../../test/looptrace-stub'
 
 type Queued = {
   name: string
@@ -39,7 +40,7 @@ vi.mock('../factory/job-backend', () => ({ jobBackend: () => ({ enqueueInTransac
 
 let server: Server
 let received: string[]
-// The tags posted, as `<trace id>: <tags>`.
+// The tags posted, one per call as LoopTrace takes them, as `<trace id>: <tag>`.
 let tagged: string[]
 let base: string
 
@@ -63,7 +64,15 @@ beforeEach(async () => {
     req.on('end', () => {
       const tags = /\/v1\/lens\/traces\/([0-9a-f]+)\/tags$/.exec(req.url ?? '')
       if (req.method === 'POST' && tags) {
-        tagged.push(`${tags[1]}: ${(JSON.parse(body) as { tags: string[] }).tags.join(' ')}`)
+        // LoopTrace answers 400 to a body that is not its `TraceTagBody`.
+        try {
+          const sent = documented('TraceTagBody', JSON.parse(body)) as { tag: string }
+          tagged.push(`${tags[1]}: ${sent.tag}`)
+        } catch {
+          res.statusCode = 400
+          res.end('{"code":"INVALID_BODY","message":"tag is required (1-64 chars after trim)"}')
+          return
+        }
       } else received.push(body)
       res.statusCode = 200
       res.end('{}')
@@ -250,7 +259,7 @@ describe('task outcome to Looptrace', () => {
     expect(attr(span!, 'eval.outcome.explanation')).toBe(
       'merge abcdef1 (pull request #7) reverted by https://github.com/o/outcome/pull/8',
     )
-    expect(tagged).toEqual([`${traceIdOf(last)}: outcome:reverted reverted`])
+    expect(tagged).toEqual([`${traceIdOf(last)}: outcome:reverted`, `${traceIdOf(last)}: reverted`])
   })
 
   it('a released task that is later reverted gets both outcomes on the same pass trace', async () => {
@@ -384,7 +393,10 @@ describe('task outcome to Looptrace', () => {
 
     await runQueued()
     expect(sentSpans()).toHaveLength(1)
-    expect(tagged).toEqual([`${traceIdOf(builder)}: outcome:released config:cafe000`])
+    expect(tagged).toEqual([
+      `${traceIdOf(builder)}: outcome:released`,
+      `${traceIdOf(builder)}: config:cafe000`,
+    ])
   })
 
   it('a configuration revert tags every pass that ran under the reverted configuration, once', async () => {
