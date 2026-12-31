@@ -34,6 +34,8 @@ export const DOCTOR_SAY_CODES = [
   'looptrace_not_ready',
   'ok_looptrace',
   'ok_looptrace_off',
+  'ok_trust',
+  'ok_trust_off',
   'security_model_missing',
   'provider_checks_failed',
   'provider_checks_untried',
@@ -93,6 +95,7 @@ export const DOCTOR_TRIED_CODES = [
   'file',
   'monitor_deliveries',
   'looptrace',
+  'trust',
 ] as const
 
 export type DoctorTriedCode = (typeof DOCTOR_TRIED_CODES)[number]
@@ -124,6 +127,7 @@ export const DOCTOR_TRIED_EN: DoctorTriedSentences = {
   monitor_deliveries: (v) =>
     `reading the deliveries of the LoopTrace monitors of the open configuration watches of ${v.repo}`,
   looptrace: (v) => `reading LoopTrace's version and readiness behind the Console at ${v.urls}`,
+  trust: (v) => `reading the trust layer's version behind the Console at ${v.urls}`,
 }
 
 /** Why a recipe cannot be used, as the three ways `RecipeError` has of saying it. */
@@ -363,6 +367,11 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
     repair: () => '',
   },
   ok_looptrace_off: { cause: () => 'The factory does not send to LoopTrace.', repair: () => '' },
+  ok_trust: {
+    cause: (v) => `The trust layer behind the Console answered as build ${v.build}.`,
+    repair: () => '',
+  },
+  ok_trust_off: { cause: () => 'The factory does not call the trust layer.', repair: () => '' },
   security_model_missing: {
     cause: () => 'The latest security review has no recorded model.',
     repair: () => 'Choose a supported security model on the Agents page and run the review again.',

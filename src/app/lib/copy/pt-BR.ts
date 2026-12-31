@@ -34,6 +34,7 @@ const TRIED: DoctorTriedSentences = {
   monitor_deliveries: (v) =>
     `ler as entregas dos monitores do LoopTrace das observações de configuração abertas de ${v.repo}`,
   looptrace: (v) => `ler a versão e a prontidão do LoopTrace atrás do Console em ${v.urls}`,
+  trust: (v) => `ler a versão da camada de confiança atrás do Console em ${v.urls}`,
 }
 
 /** What was tried, in Portuguese when the code is one this panel knows, and as the server said it otherwise. */
@@ -1404,6 +1405,14 @@ export const ptBR: Copy = {
       },
       ok_looptrace_off: {
         cause: () => 'A fábrica não envia ao LoopTrace.',
+        repair: () => '',
+      },
+      ok_trust: {
+        cause: (v) => `A camada de confiança atrás do Console respondeu como a build ${v.build}.`,
+        repair: () => '',
+      },
+      ok_trust_off: {
+        cause: () => 'A fábrica não chama a camada de confiança.',
         repair: () => '',
       },
       security_model_missing: {
