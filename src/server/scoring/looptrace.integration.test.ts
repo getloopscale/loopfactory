@@ -448,7 +448,9 @@ async function truthPass() {
 describe('verdicts reach LoopTrace (#1670)', () => {
   it('queues one span per verdict, once, and sends a judge that could not tell as abstain', async () => {
     const taskId = await aTask(1)
-    const passes = [await aPass(taskId), await aPass(taskId), await aPass(taskId, 'reviewer')]
+    const passes = [await aPass(taskId), await aPass(taskId)]
+    // No scorer judges a reviewer since verbosity retired (#1947): its pass gets no verdict, so queues no span.
+    const reviewerPass = await aPass(taskId, 'reviewer')
     const fake = new Fake()
     fake.answer = () => '{"label":"insufficient_evidence","reason":"cut"}'
     const deps = fake.deps({ rate: () => 100 })
@@ -463,6 +465,7 @@ describe('verdicts reach LoopTrace (#1670)', () => {
       })),
     )
     expect(new Set(verdicts.map((v) => v.runId))).toEqual(new Set(passes))
+    expect(verdicts.some((v) => v.runId === reviewerPass)).toBe(false)
     // A second pass judges nothing new, so it queues nothing.
     await scorePasses(deps, 'trial')
     expect(queued).toHaveLength(verdicts.length)
