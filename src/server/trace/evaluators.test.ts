@@ -231,7 +231,7 @@ describe('the native Decisions evaluator of a scorer (#1744)', () => {
   it('is none for a judge that is not on Decisions, a scorer with no band measured, or no key variable', () => {
     const text = { judgeModel: 'anthropic/claude-haiku-5.5', fingerprint: 'a1b2c3d4e5f60718' }
     expect(nativeEvaluatorOf(efficiency, text, 30, KEY)).toBeUndefined()
-    expect(nativeEvaluatorOf(scorerOf('verbosity')!, decisions, 30, KEY)).toBeUndefined()
+    expect(nativeEvaluatorOf(scorerOf('rework')!, decisions, 30, KEY)).toBeUndefined()
     expect(nativeEvaluatorOf(efficiency, decisions, 30, undefined)).toBeUndefined()
     expect(nativeEvaluatorOf(scorerOf('task_compliance')!, decisions, 100, KEY)?.roles).toEqual(
       scorerOf('task_compliance')!.roles,

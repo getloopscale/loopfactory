@@ -42,7 +42,7 @@ describe('the evaluators a pass asks LoopTrace about (#1744)', () => {
     for (const scorer of SCORERS) {
       expect(evaluatorsToAsk(scorer, text, 40, KEY).map((a) => a.kind)).toEqual(['exported'])
     }
-    for (const key of ['verbosity', 'rework'] as const) {
+    for (const key of ['rework'] as const) {
       expect(evaluatorsToAsk(scorerOf(key)!, decisions(key), 40, KEY).map((a) => a.kind)).toEqual([
         'exported',
       ])
@@ -139,6 +139,46 @@ describe('the native evaluators of past judges a pass stops (#1885)', () => {
           native('my_efficiency_native_594ebba4'),
         ],
         currentNative,
+      ),
+    ).toEqual([])
+  })
+})
+
+describe('the evaluators of a scorer no model judges any more (#1947)', () => {
+  const judge = { judgeModel: 'anthropic/claude-haiku-5.5', fingerprint: 'a1b2c3d4e5f60718' }
+  const verbosity = judgeEvaluatorName('verbosity', judge)
+  const rework = judgeEvaluatorName('rework', judge)
+  const reworkNative = nativeEvaluatorName('rework', judge)
+  const evaluator = (name: string, over: Record<string, unknown> = {}) => ({
+    id: `ev-${name}`,
+    name,
+    kind: 'rule',
+    enabled: false,
+    autoEnabled: true,
+    ...over,
+  })
+
+  it('stops every one that runs on its own, of any kind, so it is kept with its verdicts and never deleted', () => {
+    const stopped = pastNativeEvaluators(
+      [
+        evaluator(verbosity),
+        evaluator(rework, { kind: 'llm_judge' }),
+        evaluator(reworkNative, { kind: 'decisions' }),
+      ],
+      () => undefined,
+    )
+    expect(stopped.map((e) => e.name)).toEqual([verbosity, rework, reworkNative])
+  })
+
+  it('leaves one already stopped and a name that only starts like it', () => {
+    expect(
+      pastNativeEvaluators(
+        [
+          evaluator(verbosity, { autoEnabled: false }),
+          evaluator(`${verbosity}_copy`),
+          evaluator(`my_${rework}`),
+        ],
+        () => undefined,
       ),
     ).toEqual([])
   })

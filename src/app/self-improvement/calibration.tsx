@@ -391,7 +391,8 @@ function Candidates({ rules, onSaved }: { rules: ScorerRuleView[]; onSaved: () =
                 ))}
               </div>
               {rules
-                .filter((rule) => rule.roles.includes(candidate.role))
+                // A scorer computed from history (#1947) has no judge to calibrate: it takes no label.
+                .filter((rule) => !rule.computed && rule.roles.includes(candidate.role))
                 .map((rule) => (
                   <LabelPicker
                     key={rule.scorer}

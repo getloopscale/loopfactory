@@ -7,8 +7,17 @@
 export const SCORED_ROLES = ['builder', 'reviewer', 'merger'] as const
 export type ScoredRole = (typeof SCORED_ROLES)[number]
 
-export const SCORER_KEYS = ['efficiency', 'task_compliance', 'verbosity', 'rework'] as const
+export const SCORER_KEYS = ['efficiency', 'task_compliance', 'rework'] as const
 export type ScorerKey = (typeof SCORER_KEYS)[number]
+
+/**
+ * The scorers retired from the list (#1947): none judges again, is calibrated or gets an evaluator in LoopTrace.
+ * Their verdicts stay, and their evaluators in LoopTrace are stopped from running on their own, never deleted.
+ */
+export const RETIRED_SCORERS = ['verbosity'] as const
+
+/** The judge model recorded on a verdict no model gave: a label computed from the task's history (#1947). */
+export const HISTORY_JUDGE = 'history'
 
 /**
  * One label a judge may answer. `judged` is false for a label that says the judge could not tell: it counts
@@ -34,6 +43,12 @@ export type Scorer = {
    * are grouped and recorded as proposals as `trial` records them, and never filed, whatever the mode.
    */
   calibrated?: boolean
+  /**
+   * Who gives the verdict: a model (the default), or code that reads the task's history (#1947). A scorer computed
+   * from history asks no judge, needs no calibration, sends no evaluator to LoopTrace, and its failures follow the
+   * mode as a calibrated judge's do.
+   */
+  judge?: 'model' | 'history'
 }
 
 /** A judged label under this score failed. */
@@ -65,15 +80,6 @@ export const SCORERS: readonly Scorer[] = [
     needsIssue: true,
   },
   {
-    key: 'verbosity',
-    title: 'Verbosity',
-    roles: ['builder', 'reviewer'],
-    labels: graded(['concise', 'minor_verbosity', 'significantly_verbose', 'severely_verbose']),
-    needsIssue: false,
-    // No outcome the factory observes says a pass was too verbose (#1659): it stays informational.
-    calibrated: false,
-  },
-  {
     key: 'rework',
     title: 'Rework',
     roles: ['builder'],
@@ -83,11 +89,21 @@ export const SCORERS: readonly Scorer[] = [
       'significant_avoidable_rework',
       'severe_avoidable_rework',
     ]),
-    needsIssue: true,
+    needsIssue: false,
     subject: 'task',
-    calibrated: false,
+    // No model judges it (#1947): the label is read from the task's history (`reworkLabel` in `outcome.ts`).
+    judge: 'history',
   },
 ]
+
+/** Whether a model judges the scorer, so it has instructions, a calibration and an evaluator in LoopTrace. */
+export const judgedByModel = (scorer: Pick<Scorer, 'judge'>): boolean => scorer.judge !== 'history'
+
+/** The scorers a model judges: the only ones calibrated, sent to LoopTrace or given a judge. */
+export const MODEL_SCORERS: readonly Scorer[] = SCORERS.filter(judgedByModel)
+
+/** Whether the scorer of this key is computed from the task's history and asks no judge. */
+export const computedFromHistory = (key: string): boolean => scorerOf(key)?.judge === 'history'
 
 /** Whether a scorer judges a whole task rather than one pass. */
 export const judgesTask = (scorer: Pick<Scorer, 'subject'>): boolean => scorer.subject === 'task'

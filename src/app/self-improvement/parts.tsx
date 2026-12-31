@@ -539,11 +539,15 @@ export function Rules({
           <dt className={HEAD}>{r.judges}</dt>
           <dd>{rule.roles.map((role) => c.roles[role] ?? role).join(', ')}</dd>
           <dt className={HEAD}>{r.reads}</dt>
-          <dd>{rule.needsIssue ? r.readsIssue : r.readsPass}</dd>
+          <dd>{rule.computed ? r.readsHistory : rule.needsIssue ? r.readsIssue : r.readsPass}</dd>
           <dt className={HEAD}>{r.sampleLine}</dt>
           <dd>{rule.enabled ? r.sampleText(rule.sample) : c.scorerOff}</dd>
           <dt className={HEAD}>{r.modelLine}</dt>
-          <dd className="font-mono text-xs">{rule.model}</dd>
+          {rule.computed ? (
+            <dd>{r.computed}</dd>
+          ) : (
+            <dd className="font-mono text-xs">{rule.model}</dd>
+          )}
         </dl>
       </section>
       <section>

@@ -91,13 +91,17 @@ function ScorerRow({ rule, onSaved }: { rule: ScorerRuleView; onSaved: () => Pro
         />
       </Table.Cell>
       <Table.Cell>
-        <Input
-          aria-label={s.modelOf(name)}
-          value={model}
-          placeholder={s.modelDefault(rule.defaultModel)}
-          onChange={(e) => changed(setModel)(e.target.value)}
-          className="h-8 min-w-48 font-mono text-xs"
-        />
+        {rule.computed ? (
+          <span className="text-xs text-muted-foreground">{s.computed}</span>
+        ) : (
+          <Input
+            aria-label={s.modelOf(name)}
+            value={model}
+            placeholder={s.modelDefault(rule.defaultModel)}
+            onChange={(e) => changed(setModel)(e.target.value)}
+            className="h-8 min-w-48 font-mono text-xs"
+          />
+        )}
         {error ? <p className="mt-1 text-xs text-destructive">{error}</p> : null}
       </Table.Cell>
       <Table.Cell align="right" className="whitespace-nowrap">
