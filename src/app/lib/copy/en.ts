@@ -140,6 +140,7 @@ export const en = {
     mayTakeMoreRounds: 'This kind of request often needs more than one round.',
     acceptLive: 'Accept',
     acceptedLive: (actor: string, when: string) => `Accepted by ${actor} on ${when}`,
+    shippedUnrequested: 'Shipped with no request to accept: nobody asked for it on this board.',
     askChanges: 'Ask for changes',
     changeNote: 'What is missing?',
     submitChanges: 'Send request',

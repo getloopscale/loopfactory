@@ -600,6 +600,7 @@ function LiveActions({
   const [error, setError] = useState<string>()
   const [reused, setReused] = useState<number>()
   const review = card.review
+  if (card.unrequested) return <p data-unrequested="">{copy.shippedUnrequested}</p>
   if (review?.kind === 'accepted')
     return <p>{copy.acceptedLive(review.actor, new Date(review.at).toLocaleString())}</p>
   const allowed =
