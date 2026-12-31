@@ -143,6 +143,25 @@ describe('the floor', () => {
     expect((await section('moving')).getByText(en.cockpit.waitsMerge)).toBeDefined()
   })
 
+  it('says a task whose held configuration is evaluated, with when it started, or its place in line', async () => {
+    const started = new Date(Date.now() - 67 * 60_000).toISOString()
+    serve({
+      tasks: [
+        card({ id: 1, stage: 'pr', evaluation: { state: 'running', since: started } }),
+        card({ id: 2, stage: 'pr', evaluation: { state: 'waiting', position: 1 } }),
+      ],
+    })
+
+    show()
+
+    const moving = await section('moving')
+    expect(moving.getByText('Evaluating its held configuration, started 1h ago')).toBeDefined()
+    expect(
+      moving.getByText('Waits for the evaluation of its held configuration, place 1 in line'),
+    ).toBeDefined()
+    expect(moving.queryByText(en.cockpit.waitsMerge)).toBeNull()
+  })
+
   it('says what holds a task on the line when something does', async () => {
     serve({
       tasks: [card({ stage: 'merge', queue: { position: 2, reasons: null, readiness: null } })],

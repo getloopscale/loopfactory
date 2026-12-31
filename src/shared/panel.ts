@@ -581,6 +581,11 @@ export type TaskCard = {
   /** Where a queued task stands in the line of runs and why the scheduler put it there; null once it left `intake`. */
   queue: QueueView | null
   /**
+   * The evaluation of the task's held agent configuration (`evaluate-change`): running since when, or waiting at
+   * which place behind the other evaluations. Null or absent when no evaluation of it is live.
+   */
+  evaluation?: EvaluationView | null
+  /**
    * Delivered without a pull request: the agent changed nothing, the checks passed at the commit and the
    * reviewer confirmed the code already does what the issue asks. The factory closed the issue.
    */
@@ -642,6 +647,13 @@ export type QueueView = {
   /** The scheduler's verdict on the issue, when it judged it. */
   readiness: { verdict: 'ready' | 'needs_refinement' | 'blocked'; missing: string } | null
 }
+
+/**
+ * An evaluation of held configuration (#1968): running, since its first lease, or waiting at a place from 1 among
+ * the evaluations not yet started. Evaluations run one at a time, so place 1 runs once the running one ends.
+ */
+export type EvaluationView =
+  { state: 'running'; since: string } | { state: 'waiting'; position: number }
 
 /** A release that waits for the release branch's required checks, or why it did not happen. */
 export type ReleaseWaitView = {

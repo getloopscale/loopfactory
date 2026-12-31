@@ -49,6 +49,7 @@ import { ciOf, readPullRequestCi } from '../factory/pull-request-ci'
 import { pendingSendBack } from '../factory/send-back'
 import { cardAgent, STEP_STAGES, type ReportedModels, type StepEvent } from './card-agent'
 import { headChecks, issueFactsOf } from './card-issue'
+import { readEvaluations } from './evaluation-view'
 import { EMPTY_QUEUE, queueViews } from './queue-view'
 import { returnedOf } from './returned'
 import {
@@ -230,6 +231,7 @@ async function cards(db: Database, rows: TaskRow[]): Promise<TaskCard[]> {
   const issues = await issueFactsOf(db, rows)
   const checks = await headChecks(db, ids)
   const ci = await readPullRequestCi(db, ids)
+  const evaluations = await readEvaluations(db)
   const now = new Date()
   return rows.map((r) => {
     const seen = byTask.get(r.id)
@@ -265,6 +267,7 @@ async function cards(db: Database, rows: TaskRow[]): Promise<TaskCard[]> {
       risk: risks.get(r.id) ?? null,
       returned: returns.get(r.id) ?? null,
       queue: r.stage === 'intake' ? (queues.get(r.id) ?? EMPTY_QUEUE) : null,
+      evaluation: evaluations.get(r.id) ?? null,
       resolved: r.resolvedSha !== null,
       retryable: again?.retryable ?? null,
       retryAt: again?.at.toISOString() ?? null,
