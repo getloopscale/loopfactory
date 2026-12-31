@@ -6,7 +6,7 @@
  * a second reaches a destination that is still limiting. Pure: `rate-limit-store.ts` keeps the gate in Postgres.
  */
 
-import { DEFAULT_RETRY_AFTER_MS, retryAfterMs } from './evaluators'
+import { DEFAULT_RETRY_AFTER_MS, LoopTraceRateLimited, retryAfterMs } from './evaluators'
 
 /** The attempts of an `export-trace`, counted across its waits for the rate limit. */
 export const EXPORT_MAX_ATTEMPTS = 5
@@ -138,7 +138,8 @@ export type UnderLimit = { kind: 'done'; sent: boolean } | { kind: 'deferred'; u
 
 /**
  * Runs one export under its destination's gate. `work` reads the payload and sends it, and says whether it sent; a
- * `TraceRateLimited` it throws closes the gate and defers the export. Any other error goes to the caller.
+ * `TraceRateLimited` or `LoopTraceRateLimited` it throws closes the gate and defers the export. Any other error goes
+ * to the caller.
  */
 export async function sendUnderLimit(
   destination: string | undefined,
@@ -157,9 +158,11 @@ export async function sendUnderLimit(
   try {
     sent = await work()
   } catch (error) {
-    if (!(error instanceof TraceRateLimited)) throw error
+    // `LoopTraceRateLimited` is a 429 of another route the job calls, such as an annotation's (#1890).
+    if (!(error instanceof TraceRateLimited || error instanceof LoopTraceRateLimited)) throw error
     const refusedAt = deps.now()
-    const until = await deps.close(destination, error.retryAfterMs, refusedAt)
+    const waitMs = Math.min(MAX_WAIT_MS, error.retryAfterMs)
+    const until = await deps.close(destination, waitMs, refusedAt)
     await deps.defer(until, refusedAt)
     return { kind: 'deferred', until }
   }

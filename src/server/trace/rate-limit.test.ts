@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
+import { LoopTraceRateLimited } from './evaluators'
+
 import {
   admitExport,
   DEFAULT_RETRY_AFTER_MS,
@@ -189,6 +191,32 @@ describe('sendUnderLimit', () => {
     const { d } = deps(gate, at(30_000))
     await sendUnderLimit(HOST, async () => true, d)
     expect(gate.get()).toBeNull()
+  })
+
+  it('closes the gate on a 429 of another LoopTrace route the job calls, such as an annotation', async () => {
+    const { d, deferred, gate } = deps()
+    const result = await sendUnderLimit(
+      HOST,
+      async () => {
+        throw new LoopTraceRateLimited('the annotation endpoint answered 429', 20_000)
+      },
+      d,
+    )
+    expect(result).toEqual({ kind: 'deferred', until: at(20_000) })
+    expect(deferred).toEqual([{ until: at(20_000), now: NOW }])
+    expect(gate.get()?.until).toBe(at(20_000).toISOString())
+  })
+
+  it('never closes the gate for longer than MAX_WAIT_MS', async () => {
+    const { d } = deps()
+    const result = await sendUnderLimit(
+      HOST,
+      async () => {
+        throw new LoopTraceRateLimited('the annotation endpoint answered 429', 10 * MAX_WAIT_MS)
+      },
+      d,
+    )
+    expect(result).toEqual({ kind: 'deferred', until: at(MAX_WAIT_MS) })
   })
 
   it('passes any other failure to the queue', async () => {
