@@ -104,6 +104,7 @@ const board = (over: Partial<SelfImprovementBoard> = {}): SelfImprovementBoard =
       title: 'Efficiency',
       roles: ['builder', 'merger'],
       needsIssue: false,
+      computed: false,
       labels: EFFICIENCY_LABELS.map((label) => ({
         ...label,
         passes: label.judged && label.score >= 0.5,
@@ -119,6 +120,7 @@ const board = (over: Partial<SelfImprovementBoard> = {}): SelfImprovementBoard =
       title: 'Verbosity',
       roles: ['reviewer'],
       needsIssue: false,
+      computed: false,
       labels: [{ label: 'concise', score: 1, judged: true, passes: true }],
       enabled: false,
       sample: 25,
@@ -301,7 +303,8 @@ describe('the self-improvement page', () => {
             scorer: 'rework',
             title: 'Rework',
             roles: ['builder'],
-            needsIssue: true,
+            needsIssue: false,
+            computed: true,
             labels: [
               { label: 'significant_avoidable_rework', score: 0.25, judged: true, passes: false },
             ],
@@ -333,6 +336,38 @@ describe('the self-improvement page', () => {
     expect(rows).toHaveLength(2)
     expect(rows[1]?.textContent).toContain(c.labels.significant_avoidable_rework)
     expect(rows[1]?.textContent).toContain(c.results.failed)
+  })
+
+  it('shows rework as computed from history, with no judge model, in its rules and its settings (#1947)', async () => {
+    const computedRule = {
+      scorer: 'rework',
+      title: 'Rework',
+      roles: ['builder'],
+      needsIssue: false,
+      computed: true,
+      labels: [{ label: 'no_avoidable_rework', score: 1, judged: true, passes: true }],
+      enabled: true,
+      sample: 10,
+      model: 'judge/model',
+      modelChosen: false,
+      defaultModel: 'judge/model',
+    }
+    answer(
+      board({
+        rules: [computedRule],
+        rates: [rate(), rate({ scorer: 'rework', title: 'Rework' })],
+        verdicts: [verdict()],
+      }),
+    )
+    render(<Page />)
+    await screen.findByRole('table')
+    fireEvent.click(card(c.scorers.rework ?? '').button)
+    fireEvent.click(await screen.findByRole('tab', { name: c.tabs.rules }))
+    expect(screen.getByText(c.rules.readsHistory)).toBeDefined()
+    expect(screen.getByText(c.rules.computed)).toBeDefined()
+    expect(screen.queryByText('judge/model')).toBeNull()
+    expect(screen.getByText(c.assesses.rework ?? '')).toBeDefined()
+    expect(c.about.verbosity).toBeUndefined()
   })
 
   it("shows LoopTrace's 7-day series on each scorer's card, beside its own rates (#1893)", async () => {
@@ -423,6 +458,7 @@ describe('the self-improvement page', () => {
             title: 'Later Scorer',
             roles: ['builder'],
             needsIssue: false,
+            computed: false,
             labels: [],
             enabled: true,
             sample: 10,
@@ -599,6 +635,34 @@ describe('the settings of the self-improvement page', () => {
       expect((row.getByRole('button', { name: s.save }) as HTMLButtonElement).disabled).toBe(true)
     }
     expect(calls).toEqual([])
+  })
+
+  it('offers no judge model for a scorer computed from history (#1947)', async () => {
+    panel(
+      board({
+        rules: [
+          {
+            scorer: 'rework',
+            title: 'Rework',
+            roles: ['builder'],
+            needsIssue: false,
+            computed: true,
+            labels: [],
+            enabled: true,
+            sample: 10,
+            model: 'judge/model',
+            modelChosen: false,
+            defaultModel: 'judge/model',
+          },
+        ],
+      }),
+    )
+    render(<Page />)
+    await openSettings()
+    const name = c.scorers.rework ?? ''
+    expect(screen.queryByLabelText(s.modelOf(name))).toBeNull()
+    expect(screen.getByText(s.computed)).toBeDefined()
+    expect(screen.getByLabelText(s.sampleOf(name))).toBeDefined()
   })
 
   it('sends the model the owner typed, and keeps the one already chosen in the field', async () => {

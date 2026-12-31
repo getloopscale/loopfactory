@@ -28,7 +28,14 @@ import {
   type LoopTraceAnswer,
 } from './looptrace-calibration'
 import { runNativeOnce, type NativeRun, type NativeRunStore } from './looptrace-run'
-import { SCORERS, type Scorer, type ScorerKey } from './scorers'
+import {
+  MODEL_SCORERS,
+  RETIRED_SCORERS,
+  SCORERS,
+  judgedByModel,
+  type Scorer,
+  type ScorerKey,
+} from './scorers'
 
 /** The reads and writes of a judge's calibration in LoopTrace (#1670); what they mean is decided in `looptrace-calibration.ts`. */
 
@@ -183,7 +190,8 @@ export async function askLoopTrace(deps: {
   /** The share of passes each scorer judges, a percentage: the native evaluator's sample. */
   rate: (scorer: ScorerKey) => number
 }): Promise<void> {
-  for (const scorer of SCORERS) {
+  // Only a scorer a model judges has an evaluator: one computed from history (#1947) sends LoopTrace none.
+  for (const scorer of MODEL_SCORERS) {
     const judge = deps.current(scorer.key)
     for (const asked of evaluatorsToAsk(
       scorer,
@@ -209,18 +217,32 @@ export async function askLoopTrace(deps: {
   await retirePastNatives(deps)
 }
 
+/** The scorers no model judges any more: retired ones and those computed from history (#1947). */
+const UNJUDGED_KEYS: readonly string[] = [
+  ...RETIRED_SCORERS,
+  ...SCORERS.filter((s) => !judgedByModel(s)).map((s) => s.key),
+]
+
 /**
- * The native evaluators of past judges that still run on their own (#1885): a `decisions` evaluator named
- * `<scorer>_native_<hash>` for a scorer whose current judge's native evaluator is another one, or that has none.
- * LoopTrace queues a job for every evaluator that runs on its own, so each of these still spends the key.
+ * The evaluators that still run on their own and should not (#1885, #1947): a `decisions` evaluator named
+ * `<scorer>_native_<hash>` for a scorer whose current judge's native evaluator is another one, or that has none,
+ * and any evaluator of a scorer no model judges any more (`<scorer>_<hash>` or `<scorer>_native_<hash>` of a
+ * retired scorer or one computed from history). LoopTrace queues a job for every evaluator that runs on its own,
+ * so each of these still spends the key.
  */
 export function pastNativeEvaluators(
   listed: readonly EvaluatorAnswer[],
   currentNative: (scorer: ScorerKey) => string | undefined,
 ): EvaluatorAnswer[] {
   return listed.filter((evaluator) => {
-    if (evaluator.kind !== 'decisions' || evaluator.autoEnabled !== true) return false
-    const scorer = SCORERS.find((s) =>
+    if (evaluator.autoEnabled !== true) return false
+    if (
+      UNJUDGED_KEYS.some((key) => new RegExp(`^${key}_(native_)?[0-9a-f]{8}$`).test(evaluator.name))
+    ) {
+      return true
+    }
+    if (evaluator.kind !== 'decisions') return false
+    const scorer = MODEL_SCORERS.find((s) =>
       new RegExp(`^${s.key}_native_[0-9a-f]{8}$`).test(evaluator.name),
     )
     return scorer !== undefined && evaluator.name !== currentNative(scorer.key)
@@ -238,7 +260,7 @@ async function retirePastNatives(deps: {
   rate: (scorer: ScorerKey) => number
 }): Promise<void> {
   const current = new Map(
-    SCORERS.map((scorer) => [
+    MODEL_SCORERS.map((scorer) => [
       scorer.key,
       evaluatorsToAsk(
         scorer,
@@ -346,7 +368,7 @@ async function standings(
   which: (scorer: ScorerKey, judge: JudgeIdentity) => SQL | undefined,
 ): Promise<Map<ScorerKey, LoopTraceStanding>> {
   const out = new Map<ScorerKey, LoopTraceStanding>()
-  for (const scorer of SCORERS) {
+  for (const scorer of MODEL_SCORERS) {
     const judge = current(scorer.key)
     const rows = await db
       .select()
@@ -480,7 +502,7 @@ export async function answeredDays(
 ): Promise<Map<ScorerKey, Date[]>> {
   const since = new Date(now.getTime() - LOOPTRACE_ALONE_DAYS * 86_400_000)
   const out = new Map<ScorerKey, Date[]>()
-  for (const scorer of SCORERS) {
+  for (const scorer of MODEL_SCORERS) {
     const judge = current(scorer.key)
     const rows = await db
       .select({ createdAt: scorerLooptraceCalibration.createdAt })

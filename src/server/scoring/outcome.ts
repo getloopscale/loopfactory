@@ -2,8 +2,16 @@ import { BANDS } from '../metrics/config'
 import { statsOf } from '../metrics/bands'
 
 import { isSendBack, lastPassesBefore, outOfTime, type TaskPass } from './calibration'
+import { reworkSeen, type TaskHistory } from './evidence'
 import { FINISHED_STAGES } from './facts'
-import { scorerOf, type Scorer, type ScorerKey } from './scorers'
+import {
+  cannotTellOf,
+  labelOf,
+  scorerOf,
+  type Scorer,
+  type ScorerKey,
+  type ScorerLabel,
+} from './scorers'
 
 /**
  * Outcome labels (#1659): what happened to a pass after it settled, read from facts the factory already records,
@@ -13,8 +21,8 @@ import { scorerOf, type Scorer, type ScorerKey } from './scorers'
  */
 
 /**
- * The scorers an outcome labels. `verbosity` has no outcome the factory observes, and `rework` already passes a
- * clean task with no judge (`reworkSeen`) and cannot tell avoidable rework from the rest, so neither is here.
+ * The scorers an outcome labels. `rework` is not here: no model judges it, its verdict is read from the task's
+ * history itself (`reworkLabel`, #1947), so there is no judge to calibrate.
  */
 export const OUTCOME_SCORERS = [
   'task_compliance',
@@ -65,6 +73,42 @@ export function outcomeValues(scorer: Scorer): { pass: string; fail: string } {
   const judged = scorer.labels.filter((label) => label.judged)
   const byScore = [...judged].sort((a, b) => b.score - a.score)
   return { pass: byScore[0]!.value, fail: byScore[byScore.length - 1]!.value }
+}
+
+/** The label a scorer computed from history records, with why; no judge is asked. */
+export type HistoryVerdict = { label: ScorerLabel; reason: string }
+
+/**
+ * The verdict of a scorer computed from a finished task's history (#1947), with no model: a send-back that stood
+ * (`isSendBack`) fails, with the scorer's lowest judged label; a history with an approved first round and no
+ * rework, send-back or retry (`reworkSeen` false) passes with its highest; any other history, a retry of the
+ * environment among them, is the label that could not tell.
+ */
+export function reworkLabel(scorer: Scorer, history: TaskHistory): HistoryVerdict | undefined {
+  const values = outcomeValues(scorer)
+  const sentBack = history.stages.some(
+    (event) => event.stage === 'intake' && isSendBack(event.detail),
+  )
+  const pick = (value: string | undefined, reason: string) => {
+    const label = value === undefined ? undefined : labelOf(scorer, value)
+    return label ? { label, reason } : undefined
+  }
+  if (sentBack) {
+    return pick(
+      values.fail,
+      'a send-back of the work stood: computed from the history, no judge was asked',
+    )
+  }
+  if (!reworkSeen(history)) {
+    return pick(
+      values.pass,
+      'approved in its first review round with no rework: computed from the history, no judge was asked',
+    )
+  }
+  return pick(
+    cannotTellOf(scorer)?.value,
+    'the history shows rework but no send-back that stood: computed from the history, it cannot tell',
+  )
 }
 
 /** The mean of a series and its upper control band. */

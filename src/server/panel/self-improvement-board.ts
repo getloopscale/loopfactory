@@ -61,9 +61,11 @@ import {
 } from '../trace/evaluators'
 import { instructionsFingerprint } from '../scoring/judge'
 import {
+  MODEL_SCORERS,
   PASSING_SCORE,
   SCORERS,
   failed,
+  judgedByModel,
   scorerOf,
   type Scorer,
   type ScorerKey,
@@ -144,6 +146,7 @@ export const rulesOf = (settings: Settings): ScorerRuleView[] =>
     title: scorer.title,
     roles: [...scorer.roles],
     needsIssue: scorer.needsIssue,
+    computed: !judgedByModel(scorer),
     labels: scorer.labels.map((label) => ({
       label: label.value,
       score: label.score,
@@ -230,7 +233,8 @@ export function calibrationsOf(input: {
   now?: Date
   scorers?: readonly Scorer[]
 }): ScorerCalibrationView[] {
-  return (input.scorers ?? SCORERS).map((scorer) => {
+  // Only a scorer a model judges is calibrated (#1947): one computed from history has no row here.
+  return (input.scorers ?? MODEL_SCORERS).map((scorer) => {
     const last = input.latest.get(scorer.key)
     const standing = input.looptrace?.get(scorer.key)
     const native = input.native?.get(scorer.key)
@@ -304,7 +308,7 @@ export async function loopTraceScoresOf(input: {
   current: (scorer: ScorerKey) => { judgeModel: string; fingerprint: string }
   scorers?: readonly Scorer[]
 }): Promise<LoopTraceScoresView[]> {
-  const scorers = input.scorers ?? SCORERS
+  const scorers = input.scorers ?? MODEL_SCORERS
   let answer: ScoresAnswer | undefined
   let reason: string | null = null
   if (input.read) {

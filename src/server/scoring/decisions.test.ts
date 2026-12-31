@@ -269,8 +269,6 @@ describe('the abstention band', () => {
   })
 
   it('refuses a scorer with no measured band rather than judge it with a guessed one', () => {
-    expect(() => decisionsJudge(scorerOf('verbosity')!, { apiKey: KEY })).toThrow(
-      /no abstention band/,
-    )
+    expect(() => decisionsJudge(scorerOf('rework')!, { apiKey: KEY })).toThrow(/no abstention band/)
   })
 })

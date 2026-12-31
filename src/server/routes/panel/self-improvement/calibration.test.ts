@@ -47,8 +47,8 @@ describe('what the calibration routes take (#1235)', () => {
 
   it('reads the evidence of a pass by its id and scorer', () => {
     const query = (EVIDENCE as { query?: unknown }).query as Schema
-    expect(query.safeParse({ runId: '12', scorer: 'verbosity' }).success).toBe(true)
-    expect(query.safeParse({ runId: 'x', scorer: 'verbosity' }).success).toBe(false)
+    expect(query.safeParse({ runId: '12', scorer: 'task_compliance' }).success).toBe(true)
+    expect(query.safeParse({ runId: 'x', scorer: 'task_compliance' }).success).toBe(false)
   })
 
   it('records who acted from the session', () => {

@@ -280,10 +280,12 @@ describe('the passes offered for a label (#1235)', () => {
 
   it('shows what the judge reads of a pass', async () => {
     const runId = await aPass(await aTask(1))
-    const message = await evidenceOf(getDb(), runId, 'verbosity')
-    expect(message).toContain('Scorer: verbosity')
+    const message = await evidenceOf(getDb(), runId, 'task_compliance')
+    expect(message).toContain('Scorer: task_compliance')
     expect(message).toContain('[1] message: starting')
     expect(await evidenceOf(getDb(), runId, 'taste')).toBeUndefined()
+    // A retired scorer (#1947) is no scorer any more.
+    expect(await evidenceOf(getDb(), runId, 'verbosity')).toBeUndefined()
   })
 
   it("shows an efficiency judge its role's band, and no other judge (#1812)", async () => {
@@ -291,7 +293,7 @@ describe('the passes offered for a label (#1235)', () => {
     expect(await evidenceOf(getDb(), runId, 'efficiency')).toContain(
       'band of the builder role over the period',
     )
-    expect(await evidenceOf(getDb(), runId, 'verbosity')).not.toContain('band of the')
+    expect(await evidenceOf(getDb(), runId, 'task_compliance')).not.toContain('band of the')
   })
 })
 
@@ -375,7 +377,7 @@ describe('requestCalibration (#1235)', () => {
   it('refuses a scorer with nothing labelled', async () => {
     await expect(
       requestCalibration(getDb(), {
-        scorer: 'verbosity',
+        scorer: 'task_compliance',
         judgeModel: 'm',
         fingerprint: 'f',
         by: 'owner',
@@ -488,6 +490,31 @@ describe('outcome labels (#1659)', () => {
     expect(entries).toHaveLength(CALIBRATION_MIN_LABELS)
     // No change of the judge, no second run.
     expect(await queueStale(getDb(), current, NOW)).toBe(0)
+  })
+
+  it('queues no calibration for rework, computed from history, however many labels it holds (#1947)', async () => {
+    const current = () => JUDGE
+    const runs = []
+    for (let i = 1; i <= CALIBRATION_MIN_LABELS; i++) runs.push(await aPass(await aTask(200 + i)))
+    await getDb()
+      .insert(scorerCalibrationLabel)
+      .values(
+        runs.map((runId, i) => ({
+          runId,
+          scorer: 'rework',
+          label: i === 0 ? 'severe_avoidable_rework' : 'no_avoidable_rework',
+          labelledBy: 'owner',
+        })),
+      )
+    expect(await queueStale(getDb(), current, NOW)).toBe(0)
+    expect(await getDb().select().from(scorerCalibration)).toEqual([])
+  })
+
+  it('takes no label of a person for rework, which has no judge to calibrate (#1947)', async () => {
+    const runId = await aPass(await aTask(300))
+    await expect(
+      saveLabel(getDb(), { runId, scorer: 'rework', label: 'no_avoidable_rework', by: 'owner' }),
+    ).rejects.toBeInstanceOf(LabelRefused)
   })
 })
 

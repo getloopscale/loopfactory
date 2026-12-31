@@ -6,7 +6,7 @@ import { oneShotAssistant, type AssistantSpec } from '../factory/assistant'
 import type { DecidedAnswer } from './answer'
 import { decisionsFingerprint, decisionsJudge, decisionsKey, isDecisionsModel } from './decisions'
 import { scorerModel } from './judge-model'
-import { SCORERS, scorerOf, type Scorer, type ScorerKey } from './scorers'
+import { MODEL_SCORERS, judgedByModel, scorerOf, type Scorer, type ScorerKey } from './scorers'
 
 /**
  * What a judge answers about one finished pass, with what the answer cost: the text a model wrote, which
@@ -29,9 +29,20 @@ const spec = (scorer: Scorer): AssistantSpec => ({
   knowledge: false,
 })
 
-export const SCORER_SPECS: Record<ScorerKey, AssistantSpec> = Object.fromEntries(
-  SCORERS.map((scorer) => [scorer.key, spec(scorer)]),
-) as Record<ScorerKey, AssistantSpec>
+/** The judge of each scorer a model judges; a scorer computed from history (#1947) has none. */
+export const SCORER_SPECS: Partial<Record<ScorerKey, AssistantSpec>> = Object.fromEntries(
+  MODEL_SCORERS.map((scorer) => [scorer.key, spec(scorer)]),
+)
+
+/** The judge of a scorer, or an error for one no model judges (#1947): asking it would be a bug. */
+function specOf(key: ScorerKey): AssistantSpec {
+  const found = SCORER_SPECS[key]
+  if (!found) throw new Error(`the ${key} scorer is computed from history: no model judges it`)
+  return found
+}
+
+/** What a scorer computed from history has in place of a judge's fingerprint: it never changes. */
+export const HISTORY_FINGERPRINT = 'history'
 
 /**
  * A hash of what a scorer's judge is told (#1235): a calibration run records it, and a run for other instructions
@@ -40,9 +51,11 @@ export const SCORER_SPECS: Record<ScorerKey, AssistantSpec> = Object.fromEntries
  * (`decisionsFingerprint`), so it never shares a calibration or an evaluator with a text judge (#1706).
  */
 export const instructionsFingerprint = (key: ScorerKey, model: string): string =>
-  isDecisionsModel(model)
-    ? decisionsFingerprint(scorerOf(key)!)
-    : createHash('sha256').update(SCORER_SPECS[key].system).digest('hex').slice(0, 16)
+  !judgedByModel(scorerOf(key)!)
+    ? HISTORY_FINGERPRINT
+    : isDecisionsModel(model)
+      ? decisionsFingerprint(scorerOf(key)!)
+      : createHash('sha256').update(specOf(key).system).digest('hex').slice(0, 16)
 
 /** The most one verdict may spend. */
 const JUDGE_BUDGET_USD = 0.25
@@ -66,7 +79,7 @@ export function modelScorerJudges(
     if (!judge) {
       judge = isDecisionsModel(model)
         ? decisionsJudge(scorerOf(key)!, { apiKey: decisionsKey(env) })
-        : oneShotAssistant(`scorer-${key}`, model, SCORER_SPECS[key], JUDGE_BUDGET_USD)
+        : oneShotAssistant(`scorer-${key}`, model, specOf(key), JUDGE_BUDGET_USD)
       built.set(id, judge)
     }
     return judge
