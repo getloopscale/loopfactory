@@ -11,7 +11,7 @@ import {
 } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 
-import { CHECK_IMPLEMENTATION, AGENT_CONFIGURATION, FACTORY_REPOSITORY } from './cases'
+import { CHECK_IMPLEMENTATION, AGENT_CONFIGURATION, ownRepository } from './cases'
 import { bundles, checkoutGroups, executablePaths } from '../factory/skill-source'
 import type { Judgement } from './judge-case'
 import type { LooptraceRecord } from './looptrace-experiment'
@@ -86,7 +86,7 @@ function skillFiles(root: string) {
 const skillMode = (mode: number) => (mode & 0o100 ? '100755' : '100644')
 
 /** Deploy checks measure the working tree, including edits not yet committed. */
-export function factoryCheckout(root: string, target = FACTORY_REPOSITORY) {
+export function factoryCheckout(root: string, target = ownRepository()) {
   const files: Record<string, string> = Object.create(null)
   const entries = skillFiles(root).map((path) => {
     const stat = lstatSync(join(root, path))

@@ -4,7 +4,7 @@ import { modeFromEnv } from '../coordinator/mode'
 import { gateFromEnv } from '../self-deploy/gate'
 import { readTags } from '../self-deploy/tags'
 import { getDb } from '../db'
-import { FACTORY_REPOSITORY } from '../evals/cases'
+import { ownRepository } from '../evals/cases'
 import { readServed } from '../release-check/staging'
 import { mainProcessOnly } from '../factory/worker-only'
 import { githubPass } from '../github/budget-pass'
@@ -38,7 +38,7 @@ const decide = githubPass(
     const decision = await selfDeployPass(
       getDb(),
       source,
-      FACTORY_REPOSITORY,
+      ownRepository(),
       {
         mode,
         served: 'commit' in health ? health.commit : null,
