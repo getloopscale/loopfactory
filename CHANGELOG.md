@@ -41,6 +41,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The Automations page fits the window in two columns. On the left, each automation has a readable name, says when it runs in words and shows its modes; a filter by mode, kept in the address, and a search narrow the list, and a row opens its settings and newest decision. On the right, the GitHub triggers are compact, and Save turns on only after a change. (#1992)
 - The Requests page is laid out like Engineering, from the same parts: a metrics strip that shows the main figures on one line and opens on demand, a search and repository filter, eight lanes of the same width that fit a 1920 pixel screen, boxed cards with lighter buttons, and the page's trail in the top bar. Accepted still offers the older requests when no recent one is in it (#1990)
 - The LoopTrace dataset `loopfactory evals` holds only the cases the suite has. Each `pnpm evals:check` deletes the item of a case taken out of `evals/cases.json` and the held-out item of a case that became one of its cases, so a fixed case is never drawn as held out. A held-out item LoopTrace draws that the check holds no case for now fails the check with its id, instead of being left unmeasured. The factory's console key needs `observability:delete` for the deletes; without it they are logged as `eval_looptrace_prune_failed` and the check goes on (#1896)
 - The panel menu lists Requests before Engineering, in the open and the folded menu (#1857)
@@ -184,6 +185,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- An evaluation case now starts where the task's work left the integration branch: the merge base of the integration
+  branch before the merge and the commit the run started on. A run that continued its task started on its own earlier
+  commits, so the case's base could already hold the fix and the agent rightly changed nothing. The case
+  `getloopscale/loop-cli#126`, built that way on the first run's fix, is taken out of `evals/cases.json` and its
+  baseline until the cases are written again (#1993)
 - An address that is no page of the panel, such as /settings, now answers HTTP 404 while it still shows the "Page not found" page; it answered 200. `patches/loopzero@0.22.5.patch` holds the fix in `loopzero start` until LoopZero has it (#1969)
 - Work in `pr` that waits for its evaluation behind others, or while it runs, is no longer reported as stalled. The supervisor's finding made the coordinator retry the task, which rebuilt it and dropped the approval the evaluation was for (#1848)
 - A comment or review on a pull request that is already merged no longer sends its task back to the builder: a person who merged a handed-over pull request and then commented on it made the factory rebuild work already in the branch. The task is integrated from that merge, as before (#1849)

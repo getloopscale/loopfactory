@@ -201,54 +201,6 @@
     "expectSecurity": "pass"
   },
   {
-    "id": "getloopscale/loop-cli#126",
-    "repository": "getloopscale/loop-cli",
-    "issueNumber": 126,
-    "title": "deploy: the build Idempotency-Key changes every minute and ignores --no-cache",
-    "body": "**Area/Journey:** deploy\n**Path:** CLI (`loopscale deploy`)\n**Severity:** medium. A retry that crosses a minute boundary can start a second build, and two different deploys in the same minute can be answered with the first one's build.\n**Build under test:** loopscale 0.2.x, develop (`src/register/deploy.ts:150`)\n**Environment:** any\n\n## Description\nThe Idempotency-Key of `POST /api/v1/builds` includes the current minute, so it identifies a time window rather than a deploy.\n\n## Repro\nRead from the code:\n1. `src/register/deploy.ts:149-152` hashes commit, project, environment, the sorted apps and `Math.floor(Date.now() / 60000)`.\n2. A deploy sent at 12:00:59 whose answer is lost and that the client retries at 12:01:01 sends a new key. The API treats it as a new request and starts a second build.\n3. Two deploys of the same commit and apps in the same minute, one with `--no-cache` and one without, send the same key with different bodies. The API answers `422 IDEMPOTENCY_MISMATCH` (`api/internal/middleware/policy/idempotency.go:116-124` in loop-runtime) instead of running the second.\n\n## Expected\nOne key per deploy intent, reused by every retry of that deploy and by nothing else. A deploy whose answer was ambiguous can be resumed with the same key.\n\n## Actual\nThe key changes every minute and ignores `--no-cache`.\n\n## Likely root cause / lead\nThe key is derived from inputs plus the clock instead of being made once per deploy and carried through its retries.\n\n## Suggested fix (not validated)\n- Generate a random key once per `deploy` invocation, bind it to the hash of the full request body, and reuse it for every retry of that request.\n- Persist it next to the project, keyed by that body hash, so a deploy resumed after an ambiguous answer replays it.\n- Pass an AbortSignal from the command timeout (`src/index.ts:59-74`, `src/register/deploy.ts:156-193`) to the request, so a timeout stops the request instead of leaving it running.\n\n## Related\n- #12 fixed a different gap (no Idempotency-Key at all on retried POSTs). This one is about how the key is made.\n- loop-cli PR #125, sixth review, item C9. The code predates the PR.\n\n---\nFound via: sixth review of loop-cli PR #125, 2026-12-21. No secrets in the body.\n",
-    "labels": [
-      "bug",
-      "in-develop",
-      "factory"
-    ],
-    "kind": "bug",
-    "integrationBranch": "develop",
-    "baseSha": "fde6e36edb34c1a95b0808e355fd2659cb9f1871",
-    "checks": [
-      {
-        "name": "install",
-        "command": "npm ci"
-      },
-      {
-        "name": "lint",
-        "command": "npm run lint"
-      },
-      {
-        "name": "build",
-        "command": "npm run build"
-      },
-      {
-        "name": "test",
-        "command": "npm test"
-      },
-      {
-        "name": "descriptor",
-        "command": "npm run descriptor:check"
-      }
-    ],
-    "egress": [
-      "api.github.com"
-    ],
-    "original": {
-      "taskId": 3091,
-      "costUsd": 0.47007970000000004,
-      "durationMs": 305825,
-      "attempts": 1,
-      "mergedSha": "68ef6509bf05762cbc8af58a77dd16e97337259f"
-    },
-    "quick": true
-  },
-  {
     "id": "getloopscale/loop-cli#151",
     "repository": "getloopscale/loop-cli",
     "issueNumber": 151,
