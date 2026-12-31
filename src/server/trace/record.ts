@@ -6,6 +6,8 @@ import { isFactoryRepository } from '../evals/cases'
 import { buildCommit } from '../factory/build-identity'
 import { jobBackend } from '../factory/job-backend'
 
+import { queueEndedConversation } from '../trust/conversation-store'
+
 import { traceDestination, type TraceEnv } from './contract'
 import { claimSent } from './sent-store'
 import { agentVersionOf, type PassEvent, type PassRun, type PassTask } from './spans'
@@ -76,6 +78,7 @@ export async function passConfigurationVersion(
 /**
  * Stores a finished pass with the configuration it ran under (`passConfigurationVersion`, null when it cannot be read)
  * and, when `FACTORY_TRACE_BASE_URL` is set, queues its export and records it as sent to that destination (`trace_sent`). A queue that fails is logged and never the run's: the pass is on record.
+ * With the trust layer on, it queues the pass's transcript for it as well (`trust/conversation-store.ts`).
  */
 export async function recordPass(
   db: Database,
@@ -106,6 +109,8 @@ export async function recordPass(
   } catch (error) {
     console.warn(`trace_not_queued run=${id}: ${String(error)}`)
   }
+  // The pass's transcript goes to the trust layer's observation plane too, once per destination (#1959).
+  await queueEndedConversation(db, { kind: 'pass', runId: id }, { env })
   return id
 }
 

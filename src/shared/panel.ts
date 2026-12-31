@@ -2007,3 +2007,37 @@ export type MachineKeyView = {
 export type MachineKeysView = { keys: MachineKeyView[] }
 /** The answer to a creation, the only one that ever holds the key's value. */
 export type MachineKeyCreated = { key: string; machineKey: MachineKeyView }
+
+/** A policy violation the trust layer recorded in one of the factory's conversations (#1959), without its text. */
+export type TrustViolationView = {
+  id: string
+  policy: string
+  severity: string | null
+  /** Whether the inline guard blocked it; null when the trust layer did not say. */
+  blocked: boolean | null
+  at: string | null
+  conversationId: string | null
+  /** The task the conversation names, linked on the page; null for a chat or an unknown conversation. */
+  taskId: number | null
+}
+
+export type TrustThemeView = { name: string; count: number | null }
+
+export type TrustTrendView = {
+  period: string
+  sentiment: number | null
+  conversations: number | null
+  violations: number | null
+}
+
+/**
+ * What `GET /api/panel/trust` answers: what the trust layer found in the factory's conversations, `answered`;
+ * `unknown` with why when it was not reached; `off` when the factory sends it nothing.
+ */
+export type TrustBoard = {
+  state: 'answered' | 'unknown' | 'off'
+  reason: string | null
+  violations: TrustViolationView[]
+  themes: TrustThemeView[]
+  trends: TrustTrendView[]
+}

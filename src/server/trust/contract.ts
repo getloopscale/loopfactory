@@ -17,7 +17,10 @@ export const TRUST_TOKEN_VARIABLE = 'FACTORY_TRUST_TOKEN'
 /** The path every base ends in: the console's prefix for the trust layer. */
 export const TRUST_PREFIX = '/v1/trust'
 
-/** A scope a console key holds for the trust layer. */
+/**
+ * A scope a console key holds for the trust layer. `trust:content`, which reads a conversation's text back, is never
+ * one of them (#1959): the factory sends text and reads only findings.
+ */
 export type TrustScope = 'trust:read' | 'trust:write'
 
 export type TrustRoute = {
@@ -46,6 +49,37 @@ export const TRUST_ROUTES = {
     path: '/validators',
     scope: 'trust:read',
     reads: ['catalogVersion', 'validators'],
+  },
+  /**
+   * One conversation the factory held, sent to the observation plane once it ends (#1959): only redacted text. The
+   * service classifies sentiment and intent and records policy violations, which the panel reads back below.
+   */
+  conversations: {
+    method: 'POST',
+    path: '/conversations',
+    scope: 'trust:write',
+    sends: ['conversationId', 'source', 'taskId', 'startedAt', 'endedAt', 'messages'],
+  },
+  /** The policy violations found in the workspace's conversations, without their text. */
+  policyViolations: {
+    method: 'GET',
+    path: '/policy-violations',
+    scope: 'trust:read',
+    reads: ['violations'],
+  },
+  /** The themes the conversations of the workspace hold. */
+  themes: {
+    method: 'GET',
+    path: '/themes',
+    scope: 'trust:read',
+    reads: ['themes'],
+  },
+  /** Sentiment and intent of the conversations over time. */
+  trends: {
+    method: 'GET',
+    path: '/trends',
+    scope: 'trust:read',
+    reads: ['trends'],
   },
 } as const satisfies Record<string, TrustRoute>
 
@@ -102,6 +136,15 @@ export function trustBase(env: TrustEnv = process.env): string | undefined {
   trustCheck(env)
   const base = valueOf(env, TRUST_BASE_VARIABLE)
   return base ? fromBase(base) : undefined
+}
+
+/**
+ * Where trust exports go, the host of the base, or undefined when the trust layer is off. What was sent is recorded
+ * per destination (`trust/conversation-store.ts`), so a move to another tenant sends a period again.
+ */
+export function trustDestination(env: TrustEnv = process.env): string | undefined {
+  const base = trustBase(env)
+  return base ? new URL(base).host : undefined
 }
 
 /** The URL of a route under the base. A parameter of the path that was not given throws. */

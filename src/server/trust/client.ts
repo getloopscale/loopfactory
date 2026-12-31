@@ -174,3 +174,117 @@ export async function readTrustValidators(
     validators: parsed.data.validators,
   }
 }
+
+/** One turn of a conversation as the observation plane reads it: who spoke, what was said (redacted), when. */
+export type TrustMessage = {
+  role: 'user' | 'assistant' | 'tool'
+  content: string
+  at: string | null
+}
+
+/** A conversation the factory sends to `POST conversations` (#1959). Its text is redacted before it gets here. */
+export type TrustConversation = {
+  /** Stable per conversation: a second send of the same conversation names the same id. */
+  conversationId: string
+  source: 'agent_pass' | 'task_conversation' | 'panel_chat'
+  /** The task the conversation is about, when it has one. */
+  taskId: number | null
+  startedAt: string | null
+  endedAt: string | null
+  messages: TrustMessage[]
+}
+
+/** Sends one conversation to the observation plane. */
+export async function sendConversation(
+  conversation: TrustConversation,
+  options: TrustCallOptions = {},
+): Promise<void> {
+  await trustCall(TRUST_ROUTES.conversations, { ...options, body: conversation })
+}
+
+const text = z
+  .string()
+  .nullish()
+  .transform((v) => v ?? null)
+const count = z
+  .number()
+  .nullish()
+  .transform((v) => v ?? null)
+
+const violationAnswer = z
+  .object({
+    id: z.union([z.string(), z.number()]).transform(String),
+    conversationId: z.string().nullish(),
+    conversation_id: z.string().nullish(),
+    taskId: z.number().int().nullish(),
+    task_id: z.number().int().nullish(),
+    policy: z.string().nullish(),
+    validator: z.string().nullish(),
+    severity: text,
+    blocked: z.boolean().nullish(),
+    at: z.string().nullish(),
+    createdAt: z.string().nullish(),
+    created_at: z.string().nullish(),
+  })
+  .transform((v) => ({
+    id: v.id,
+    conversationId: v.conversationId ?? v.conversation_id ?? null,
+    taskId: v.taskId ?? v.task_id ?? null,
+    policy: v.policy ?? v.validator ?? 'unknown',
+    severity: v.severity,
+    blocked: v.blocked ?? null,
+    at: v.at ?? v.createdAt ?? v.created_at ?? null,
+  }))
+
+const themeAnswer = z
+  .object({ name: z.string().nullish(), theme: z.string().nullish(), count, share: count })
+  .transform((v) => ({ name: v.name ?? v.theme ?? '', count: v.count, share: v.share }))
+
+const trendAnswer = z
+  .object({
+    period: z.string().nullish(),
+    date: z.string().nullish(),
+    at: z.string().nullish(),
+    sentiment: count,
+    conversations: count,
+    violations: count,
+  })
+  .transform((v) => ({
+    period: v.period ?? v.date ?? v.at ?? '',
+    sentiment: v.sentiment,
+    conversations: v.conversations,
+    violations: v.violations,
+  }))
+
+/** A list the service answers bare or under a field. */
+const listOf = <T extends z.ZodType>(item: T, field: string) =>
+  z.union([z.array(item), z.object({ [field]: z.array(item) }).transform((v) => v[field]!)])
+
+export type TrustViolation = z.output<typeof violationAnswer>
+export type TrustTheme = z.output<typeof themeAnswer>
+export type TrustTrend = z.output<typeof trendAnswer>
+
+async function readList<T extends z.ZodType>(
+  route: TrustRoute,
+  item: T,
+  field: string,
+  options: TrustCallOptions,
+): Promise<z.output<T>[]> {
+  const parsed = listOf(item, field).safeParse(await trustCall(route, options))
+  if (!parsed.success) {
+    throw new TrustUnreached(`${route.method} ${route.path} answered in another shape`)
+  }
+  return parsed.data as z.output<T>[]
+}
+
+/** The policy violations the trust layer recorded in the workspace's conversations, without their text. */
+export const readPolicyViolations = (options: TrustCallOptions = {}) =>
+  readList(TRUST_ROUTES.policyViolations, violationAnswer, 'violations', options)
+
+/** The themes of the workspace's conversations. */
+export const readThemes = (options: TrustCallOptions = {}) =>
+  readList(TRUST_ROUTES.themes, themeAnswer, 'themes', options)
+
+/** Sentiment and violations of the workspace's conversations over time. */
+export const readTrends = (options: TrustCallOptions = {}) =>
+  readList(TRUST_ROUTES.trends, trendAnswer, 'trends', options)

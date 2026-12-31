@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
-import { TRUST_ROUTES, trustBase, trustCheck, trustHeaders, trustUrl } from './contract'
+import {
+  TRUST_ROUTES,
+  trustBase,
+  trustCheck,
+  trustDestination,
+  trustHeaders,
+  trustUrl,
+} from './contract'
 
 const TOKEN = 'loopscale_live_abc123'
 const env = (base?: string, token?: string) => ({
@@ -67,6 +74,26 @@ describe('TRUST_ROUTES', () => {
       expect(route.path.startsWith('/v1')).toBe(false)
       expect(route.scope).toMatch(/^trust:(read|write)$/)
     }
+  })
+
+  it('reaches the observation plane and its findings with no content scope', () => {
+    const base = 'https://app.getloopscale.com/v1/trust'
+    expect(trustUrl(base, TRUST_ROUTES.conversations)).toBe(`${base}/conversations`)
+    expect(TRUST_ROUTES.conversations).toMatchObject({ method: 'POST', scope: 'trust:write' })
+    expect(trustUrl(base, TRUST_ROUTES.policyViolations)).toBe(`${base}/policy-violations`)
+    expect(trustUrl(base, TRUST_ROUTES.themes)).toBe(`${base}/themes`)
+    expect(trustUrl(base, TRUST_ROUTES.trends)).toBe(`${base}/trends`)
+    for (const route of Object.values(TRUST_ROUTES)) {
+      expect(route.scope).not.toBe('trust:content')
+      expect(route.path).not.toMatch(/content/)
+    }
+  })
+
+  it('names the destination by the host of the base', () => {
+    expect(trustDestination(env('https://app.getloopscale.com/v1/trust', TOKEN))).toBe(
+      'app.getloopscale.com',
+    )
+    expect(trustDestination({})).toBeUndefined()
   })
 
   it('sends the key only as a bearer token', () => {

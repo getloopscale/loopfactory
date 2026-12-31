@@ -216,6 +216,7 @@ export const en = {
     history: 'History',
     releaseCheck: 'Release check',
     selfImprovement: 'Self-improvement',
+    trust: 'Trust',
     board: 'Engineering',
     plans: 'Plans',
     repositories: 'Repositories',
@@ -3186,6 +3187,27 @@ export const en = {
     refused: (n: number, failure: string) => `Created ${n}, then GitHub refused: ${failure}`,
     created: (n: number, start: boolean) =>
       `Created ${n} issue${n === 1 ? '' : 's'}${start ? ' and started them' : ''}.`,
+  },
+  trust: {
+    heading: 'Trust',
+    intro:
+      "What the trust layer found in the factory's conversations: the owner's chats, the messages to a stopped agent and each agent pass, including what the inline guard did not block.",
+    off: 'The factory sends nothing to the trust layer: FACTORY_TRUST_BASE_URL is not set.',
+    unknown: 'unknown',
+    unknownWhy: (reason: string) => `The trust layer was not reached: ${reason}`,
+    violations: 'Policy violations',
+    noViolations: 'No policy violation was found.',
+    themes: 'Themes',
+    noThemes: 'No theme yet.',
+    trends: 'Trends',
+    noTrends: 'No trend yet.',
+    task: (id: number) => `Task #${id}`,
+    noTask: 'No task',
+    blocked: 'blocked',
+    through: 'got through',
+    sentiment: (value: string) => `sentiment ${value}`,
+    conversations: (n: number) => `${n} conversation${n === 1 ? '' : 's'}`,
+    violationCount: (n: number) => `${n} violation${n === 1 ? '' : 's'}`,
   },
 }
 

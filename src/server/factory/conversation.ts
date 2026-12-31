@@ -7,6 +7,7 @@ import { and, asc, eq, isNotNull, isNull, or, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
 import { agentMessage, agentRun, task } from '../db/schema'
+import { queueEndedConversation } from '../trust/conversation-store'
 import { KnowledgeFeed } from '../knowledge/feed'
 import { knowledgeRules } from '../knowledge/prompt'
 import { fetchIssue as defaultFetchIssue } from '../github/issues'
@@ -55,6 +56,8 @@ async function finish(db: Database, id: number, ended: Ended): Promise<void> {
       costUsd: ended.costUsd ?? null,
     })
     .where(eq(agentMessage.id, id))
+  // The exchange has ended: it goes to the trust layer's observation plane, from a job (#1959).
+  await queueEndedConversation(db, { kind: 'message', messageId: id })
 }
 
 /** The repository's state a read-only turn must leave as it found it. */

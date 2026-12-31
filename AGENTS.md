@@ -47,7 +47,7 @@ src/server/         backend — never leaves the machine
   code/             Code Mode: a session's workspace, its event log and its turns
   panel/            what the panel shows and does: queries, actions, owner session, event stream
   crons/            defineCron files (`poll-answers`, `watch-main`, `watch-promotions`, `publish-changesets`, `integrate-after-ci`, `supervise`, `measure`,
-                    `catch-up`, `retry-due`, `knowledge-sync`, `knowledge-curator`, `prune-transcripts`, `prune-ingress`, `coordinate`, `schedule`, `improve`, `release-check`, `conversation-recover`, `push-attention`, `self-improve`)
+                    `catch-up`, `retry-due`, `knowledge-sync`, `knowledge-curator`, `prune-transcripts`, `prune-ingress`, `coordinate`, `schedule`, `improve`, `release-check`, `conversation-recover`, `push-attention`, `self-improve`, `trust-conversations`)
   metrics/          the factory's own indicators, their daily points and control bands (`config.ts`)
   push/             Web Push to the owner's devices: new inbox items (`notify.ts`, pure), the only network call (`send.ts`), the pass
   knowledge/        the owner's knowledge repository: mirror, sync, the slice each agent gets, notes
@@ -64,10 +64,12 @@ src/server/         backend — never leaves the machine
                     `merge-task` opens and integrates the pull request of approved work, `conversation` delivers the
                     owner's messages to a stopped task's agent, `plan-run` splits a goal into issues,
                     `review-pull-request` reviews a pull request the factory did not open, `prove-checks` proves
-                    proposed checks, `evaluate-change` judges held configuration, `release-check-round` runs a release check round on staging
+                    proposed checks, `evaluate-change` judges held configuration, `release-check-round` runs a release check round on staging,
+                    `export-conversation` sends one ended conversation to the trust layer
   line/             a stopped line: the decision over a red promotion and the `line_incident` reads and writes
   work-source/      what the factory asks of a tracker that is not GitHub (`contract.ts`), and which one a task uses
-  trust/            the LoopScale trust layer as a console customer: `TRUST_ROUTES` (`contract.ts`) and its one client
+  trust/            the LoopScale trust layer as a console customer: `TRUST_ROUTES` (`contract.ts`) and its one client,
+                    the conversations it observes (`conversation.ts`) and when each is queued (`conversation-store.ts`)
   linear/           Linear as a work source: signed webhook, GraphQL client, a rate-limit gate of its own
   evals/            the evaluation suite: cases from delivered tasks, `run-case.ts`, the comparison with the baseline
   routes/           file-based HTTP
@@ -815,6 +817,15 @@ reads that file, not a convention.
   (`trustCheck` in `trust/contract.ts`); with neither set nothing calls it. Every call is an entry of `TRUST_ROUTES`
   and goes through `trust/client.ts`: the key only as a bearer token, no key in any error, and a 429 or a 503 with
   `Retry-After` is `TrustRateLimited`, a wait. The doctor's `trust` item names the build `GET version` answered.
+- **The factory's conversations reach the trust layer's observation plane from a job, never from the run (#1959).**
+  `recordPass` queues each pass's transcript, `finish` in `factory/conversation.ts` each answered message to a stopped
+  agent, and the `trust-conversations` cron each panel chat idle for 30 minutes; the `export-conversation` job builds
+  it (`trust/conversation.ts`), passes every text through `redactSecrets` and posts it to `POST conversations`. Each is
+  claimed once per destination in `trace_sent`, under `trust:<host>` and a `trust-` key (`trust/conversation-store.ts`),
+  so a second pass sends nothing and a move to another tenant sends it again. The panel's Trust page
+  (`/api/panel/trust`, `panel/trust-board.ts`) reads `policy-violations`, `themes` and `trends`, links a violation to
+  the task its conversation id names (`pass-<run>`, `task-message-<id>`), and says `unknown` with why when the trust
+  layer is not reached. No route uses `trust:content`: the factory never reads a conversation's text back.
 - **A finished agent pass is exported to Looptrace by the `export-trace` job, never by the run.** `recordPass`
   (`trace/record.ts`) stores the `agent_run` row and, only when `FACTORY_TRACE_BASE_URL` is set, queues the job under
   `trace-<run id>`; `trace/spans.ts` turns the stored, redacted steps into OTLP JSON with ids derived from the run and

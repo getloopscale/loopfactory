@@ -6,6 +6,7 @@ import {
   Download,
   ChevronsUpDown,
   FlaskConical,
+  ShieldCheck,
   Gauge,
   FolderGit2,
   HeartPulse,
@@ -66,6 +67,7 @@ function Place({
     | 'history'
     | 'releaseCheck'
     | 'selfImprovement'
+    | 'trust'
     | 'automations'
     | 'code'
     | 'requests'
@@ -84,6 +86,7 @@ function Place({
     id === 'history' ||
     id === 'releaseCheck' ||
     id === 'selfImprovement' ||
+    id === 'trust' ||
     id === 'automations' ||
     id === 'code' ||
     id === 'requests'
@@ -326,6 +329,7 @@ export function Sidebar({
               icon={Workflow}
               label={t.places.automations}
             />
+            <Place id="trust" to="/trust" icon={ShieldCheck} label={t.places.trust} />
             <Place id="code" to="/code" icon={Code} label={t.places.code} />
           </Section>
           <Section title={t.menu.groups.factory}>

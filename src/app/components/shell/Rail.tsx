@@ -5,6 +5,7 @@ import {
   Code,
   Factory,
   FlaskConical,
+  ShieldCheck,
   Gauge,
   FolderGit2,
   HeartPulse,
@@ -71,6 +72,7 @@ function Place({
     | 'history'
     | 'releaseCheck'
     | 'selfImprovement'
+    | 'trust'
     | 'automations'
     | 'cockpit'
     | 'code'
@@ -91,6 +93,7 @@ function Place({
     id === 'history' ||
     id === 'releaseCheck' ||
     id === 'selfImprovement' ||
+    id === 'trust' ||
     id === 'automations' ||
     id === 'cockpit' ||
     id === 'code' ||
@@ -199,6 +202,7 @@ export function Rail({
           label={t.places.selfImprovement}
         />
         <Place id="automations" to="/automations" icon={Workflow} label={t.places.automations} />
+        <Place id="trust" to="/trust" icon={ShieldCheck} label={t.places.trust} />
         <Place id="code" to="/code" icon={Code} label={t.places.code} />
         <Rule />
         <Place

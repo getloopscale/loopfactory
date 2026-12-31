@@ -4,6 +4,9 @@ import type { AddressInfo } from 'node:net'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  readPolicyViolations,
+  readThemes,
+  readTrends,
   readTrustValidators,
   readTrustVersion,
   trustCall,
@@ -99,6 +102,50 @@ describe('the trust client', () => {
       catalogVersion: 2,
       validators: ['pii', 'shell'],
     })
+  })
+
+  it('reads policy violations, themes and trends, bare or under their field', async () => {
+    handler = (req, res) => {
+      if (req.url === '/v1/trust/policy-violations') {
+        return json(res, 200, {
+          violations: [
+            { id: 1, conversation_id: 'pass-4', policy: 'credential-mask', taskId: 9, at: 'x' },
+            { id: 'v2', conversationId: 'chat-c1', validator: 'pii', blocked: false },
+          ],
+        })
+      }
+      if (req.url === '/v1/trust/themes') return json(res, 200, [{ theme: 'deploys', count: 3 }])
+      if (req.url === '/v1/trust/trends') {
+        return json(res, 200, { trends: [{ date: '2026-12-30', sentiment: 0.4, violations: 1 }] })
+      }
+      return json(res, 404, {})
+    }
+    expect(await readPolicyViolations({ env })).toEqual([
+      {
+        id: '1',
+        conversationId: 'pass-4',
+        taskId: 9,
+        policy: 'credential-mask',
+        severity: null,
+        blocked: null,
+        at: 'x',
+      },
+      {
+        id: 'v2',
+        conversationId: 'chat-c1',
+        taskId: null,
+        policy: 'pii',
+        severity: null,
+        blocked: false,
+        at: null,
+      },
+    ])
+    expect(await readThemes({ env })).toEqual([{ name: 'deploys', count: 3, share: null }])
+    expect(await readTrends({ env })).toEqual([
+      { period: '2026-12-30', sentiment: 0.4, conversations: null, violations: 1 },
+    ])
+    handler = (_req, res) => json(res, 200, { nothing: true })
+    await expect(readThemes({ env })).rejects.toBeInstanceOf(TrustUnreached)
   })
 
   it('sends nothing when trust is off', async () => {
