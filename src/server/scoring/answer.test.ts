@@ -77,3 +77,47 @@ describe('parseVerdict of the rework scorer (#1236)', () => {
     expect(parseVerdict(rework, '{"label":"efficient","reason":"x"}')).toBeUndefined()
   })
 })
+
+describe('parseVerdict of a failed verdict (#1946)', () => {
+  const compliance = scorerOf('task_compliance')!
+
+  it('refuses a failed verdict with no cause, so it is recorded as an error (#1946)', () => {
+    expect(
+      parseVerdict(compliance, '{"label":"partial","reason":"Left out the test [4]."}'),
+    ).toBeUndefined()
+    expect(
+      parseVerdict(
+        compliance,
+        '{"label":"non_compliant","reason":"Did another thing [2].","cause":" "}',
+      ),
+    ).toBeUndefined()
+    expect(
+      parseVerdict(scorer, '{"label":"severely_wasteful","reason":"Looped [3].","cause":""}'),
+    ).toBeUndefined()
+    expect(
+      parseVerdict(
+        compliance,
+        '{"label":"partial","reason":"Left out the test [4].","cause":"It ends before the tests."}',
+      )?.cause,
+    ).toBe('It ends before the tests.')
+  })
+
+  it('reads a passing verdict or one that could not tell without a cause', () => {
+    expect(
+      parseVerdict(compliance, '{"label":"minor_deviation","reason":"A small extra [5]."}')?.cause,
+    ).toBeNull()
+    expect(
+      parseVerdict(compliance, '{"label":"insufficient_evidence","reason":"Two steps only."}')
+        ?.label.value,
+    ).toBe('insufficient_evidence')
+  })
+
+  it('passes a rework that answered every finding of the review that sent it back (#1946)', () => {
+    const parsed = parseVerdict(
+      compliance,
+      '{"label":"fully_compliant","reason":"<task-so-far> shows the first pass built the feature and the review asked for two fixes; [3] and [7] make both.","cause":""}',
+    )!
+    expect(parsed.label.value).toBe('fully_compliant')
+    expect(failed(parsed.label)).toBe(false)
+  })
+})

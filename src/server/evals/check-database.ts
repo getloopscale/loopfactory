@@ -561,7 +561,19 @@ export async function checkDatabase(
 
 /** Vitest can end beforeAll while preparation is still running. Keep ownership
  * of the pending result so teardown also covers a late CREATE or migration. */
+/**
+ * Starts the database of an evaluation. A check reads a copy, so its sandbox leases must go to the database the
+ * running factory's supervisor reads, named by `FACTORY_LEASE_DATABASE_URL`: a lease in the copy is one the
+ * supervisor never finds, and it reaps those sandboxes mid-case. A check without it is refused before anything
+ * starts.
+ */
 export function startCheckDatabase(env: NodeJS.ProcessEnv, io = postgres) {
+  if (env.EVALS_MODE === 'check' && env.EVALS_REVISION === undefined && !readLeaseUrl(env)) {
+    throw new Error(
+      'evals:check reads a copy of the database, so set FACTORY_LEASE_DATABASE_URL to the database the running ' +
+        "factory's supervisor reads (its DATABASE_URL); without it the supervisor reaps the check's sandboxes",
+    )
+  }
   const controller = new AbortController()
   const ready = checkDatabase(env, io, undefined, undefined, controller.signal)
   return {
