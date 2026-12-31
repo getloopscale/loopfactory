@@ -47,14 +47,39 @@ export type Candidate = Version & {
   holdsServed: boolean
   gate: 'gate_passed' | 'gate_failed' | undefined
   attempted: boolean
+  /** When its staging gate passed, for a release whose gate passed. */
+  passedAt?: Date
 }
-export type DeployFacts = { mode: SelfDeployMode; served: string; releases: Candidate[] }
+/** A task in one of `BUSY_STAGES`: a deploy's drain would kill its run. */
+export type BusyTask = { id: number; stage: TaskStage }
+export type DeployFacts = {
+  mode: SelfDeployMode
+  served: string
+  releases: Candidate[]
+  /** The tasks in a busy stage now (#1933). */
+  busy: BusyTask[]
+  now: Date
+  /** How long the oldest undeployed passed release may wait for the busy runs: the longest run limit. */
+  waitLimitMs: number
+}
 export type DeployDecision =
   | { action: 'none'; reason: string }
   | (Version & { action: 'deploy' | 'gate' | 'trial' | 'blocked' | 'read_failed'; reason: string })
+  | (Version & { action: 'waiting'; reason: string; tasks: number[] })
 
-/** Releases arrive newest first. A pending gate never prevents a passed descendant from shipping. */
-export function decideDeploy({ mode, served, releases }: DeployFacts): DeployDecision {
+/**
+ * Releases arrive newest first. A pending gate never prevents a passed descendant from shipping. A passed release
+ * waits while a task is in a busy stage, since the deploy's drain would kill its run (#1933), until the oldest
+ * undeployed passed release has waited `waitLimitMs`; meanwhile newer releases are gated and replace it.
+ */
+export function decideDeploy({
+  mode,
+  served,
+  releases,
+  busy,
+  now,
+  waitLimitMs,
+}: DeployFacts): DeployDecision {
   if (mode === 'off') return { action: 'none', reason: 'off' }
   const eligible = releases.filter((r) => r.commit !== served && r.holdsServed && !r.attempted)
   const passed = eligible.find((r) => r.gate === 'gate_passed')
@@ -62,12 +87,20 @@ export function decideDeploy({ mode, served, releases }: DeployFacts): DeployDec
     .slice()
     .reverse()
     .find((r) => !r.gate)
-  if (passed && mode === 'auto')
+  const passedTimes = eligible.flatMap((r) =>
+    r.gate === 'gate_passed' && r.passedAt ? [r.passedAt.getTime()] : [],
+  )
+  const since = passedTimes.length ? Math.min(...passedTimes) : undefined
+  const waited = since === undefined ? 0 : now.getTime() - since
+  const waits = busy.length > 0 && waited < waitLimitMs
+  if (passed && mode === 'auto' && !waits)
     return {
       action: 'deploy',
       tag: passed.tag,
       commit: passed.commit,
-      reason: 'The staging gate passed on this commit',
+      reason: busy.length
+        ? `The staging gate passed on this commit, and the deploy waited ${Math.round(waited / 60_000)} min for runs, its limit`
+        : 'The staging gate passed on this commit',
     }
   if (pending)
     return {
@@ -76,6 +109,16 @@ export function decideDeploy({ mode, served, releases }: DeployFacts): DeployDec
       commit: pending.commit,
       reason: 'Check the release on staging',
     }
+  if (passed && mode === 'auto') {
+    const tasks = busy.map((t) => t.id)
+    return {
+      action: 'waiting',
+      tag: passed.tag,
+      commit: passed.commit,
+      tasks,
+      reason: `waiting_for_runs: tasks ${tasks.join(', ')} are in ${[...new Set(busy.map((t) => t.stage))].join(', ')}; deploys by ${new Date((since ?? now.getTime()) + waitLimitMs).toISOString()} at the latest`,
+    }
+  }
   if (passed)
     return {
       action: 'trial',

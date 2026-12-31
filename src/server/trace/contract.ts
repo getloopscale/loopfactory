@@ -21,11 +21,13 @@ const TOKEN_VARIABLE = 'FACTORY_TRACE_TOKEN'
 export const CONSOLE_PREFIX = '/v1/lens'
 
 export type TraceRoute = {
-  method: 'GET' | 'POST'
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE'
   /** Under the base, with `{name}` for a parameter. */
   path: string
   /** What the factory reads of the answer: the fields of the object at `at` under an OpenAPI component. */
   reads?: {
+    /** The response the answer is documented under; 200 when not given (a run LoopTrace queues answers 202). */
+    status?: '200' | '202'
     component: string
     at: readonly string[]
     fields: readonly string[]
@@ -47,6 +49,15 @@ export const PAIRED_MEAN_FIELDS = ['baselineMean', 'candidateMean', 'difference'
 export const TRACE_ROUTES = {
   /** OTLP JSON in; the factory reads only the status. */
   ingest: { method: 'POST', path: '/traces' },
+  /**
+   * Adds one tag to a trace (#1891): a fact learned after a pass, which a span cannot carry since LoopTrace never
+   * replaces one. Idempotent. One call per tag: the body is `{tag}`, and LoopTrace answers 400 to anything else.
+   */
+  tags: {
+    method: 'POST',
+    path: '/traces/{traceId}/tags',
+    sends: { component: 'TraceTagBody', fields: ['tag'] },
+  },
   list: {
     method: 'GET',
     path: '/traces',
@@ -65,16 +76,16 @@ export const TRACE_ROUTES = {
   },
   /**
    * The span tree of one trace (`TraceTreeNode` in loop-trace: a `Span` and its `children`). The document gives
-   * this route no schema, so its fields are read against `Span`, and `children` is not described there.
+   * this route no schema, so its fields are read against `Span`, and `children` is not described there. A document
+   * with loop-trace#130 names the answer `TraceTreeNode`; read against that once it is recorded (#1929).
    */
   detail: {
     method: 'GET',
     path: '/traces/{traceId}',
     reads: {
-      component: 'Span',
+      component: 'TraceTreeNode',
       at: [],
       fields: ['name', 'inputValue', 'outputValue', 'attributes', 'children'],
-      undocumented: ['children'],
     },
   },
   /**
@@ -95,6 +106,12 @@ export const TRACE_ROUTES = {
     method: 'POST',
     path: '/datasets/{datasetId}/items',
     reads: { component: 'DatasetDetail', at: ['items'], fields: ['traceId', 'split', 'metadata'] },
+  },
+  /** Deletes the item of a case the suite no longer has (#1896); needs `observability:delete` on the key. */
+  datasetItemDelete: {
+    method: 'DELETE',
+    path: '/datasets/{datasetId}/items/{traceId}',
+    reads: { component: 'DatasetDetail', at: [], fields: ['id', 'version', 'items'] },
   },
   /** Called with `?datasetId=`, which loop-trace's handler reads and its document does not list. */
   experimentRuns: {
@@ -159,6 +176,29 @@ export const TRACE_ROUTES = {
       fields: ['id', 'name', 'kind', 'enabled', 'autoEnabled'],
     },
   },
+  /** Every evaluator LoopTrace holds, read to find the native evaluators of past judges (#1885). */
+  evaluators: {
+    method: 'GET',
+    path: '/evaluators',
+    reads: {
+      component: 'EvaluatorsListResponse',
+      at: ['evaluators'],
+      fields: ['id', 'name', 'kind', 'enabled', 'autoEnabled'],
+    },
+  },
+  /**
+   * Changes an evaluator (#1885): the factory sends only `{autoEnabled: false}`, to stop a past judge's native
+   * evaluator from running on its own. The document gives this route no request body.
+   */
+  evaluatorUpdate: {
+    method: 'PUT',
+    path: '/evaluators/{id}',
+    reads: {
+      component: 'EvaluatorRecord',
+      at: [],
+      fields: ['id', 'name', 'kind', 'enabled', 'autoEnabled'],
+    },
+  },
   /** A calibration of a scorer's verdicts against the outcome of each pass (#1670). */
   calibrate: {
     method: 'POST',
@@ -189,18 +229,28 @@ export const TRACE_ROUTES = {
   /**
    * Runs a native evaluator once over the given traces (#1754): `{traceIds, limit?}` in, at most `RUN_BATCH` ids a
    * call. The document gives this route no request body. Rate limited per workspace: 429 with `Retry-After`.
+   * LoopTrace answers 202 with a run job to poll; the job's counts are read when it is done (#1929).
    */
   evaluatorRun: {
     method: 'POST',
     path: '/evaluators/{id}/run',
     reads: {
-      component: 'RunResultResponse',
+      status: '202',
+      component: 'EvaluatorRunJob',
       at: [],
-      fields: ['evaluator', 'total', 'written', 'skipped', 'truncated'],
+      fields: ['id', 'status'],
     },
   },
-  /** A run LoopTrace answered with a job for (#1754); the document gives the job no schema, so nothing is checked. */
-  evaluatorRunJob: { method: 'GET', path: '/evaluator-run-jobs/{id}' },
+  /** The job LoopTrace answered a run with (#1754), polled until done: its status, its counts and why it failed. */
+  evaluatorRunJob: {
+    method: 'GET',
+    path: '/evaluator-run-jobs/{id}',
+    reads: {
+      component: 'EvaluatorRunJob',
+      at: [],
+      fields: ['id', 'status', 'total', 'scored', 'skipped', 'errors', 'truncated', 'errorMessage'],
+    },
+  },
   /**
    * The verdicts an evaluator wrote over a period (loop-trace #105), read for a native evaluator whose calibration
    * passes (#1745). Called with `?from=&to=&label=&limit=` and `cursor` for the next page.
@@ -224,13 +274,100 @@ export const TRACE_ROUTES = {
       ],
     },
   },
+  /**
+   * A person's label of a pass as a human annotation on its root span (#1890): one per span, name and annotator
+   * kind, the latest write wins. The document gives the route no request body, and the factory reads only the status.
+   */
+  annotate: { method: 'POST', path: '/traces/{traceId}/annotations' },
+  /**
+   * Takes a person's annotation off again when the label is removed; needs `observability:delete` on the key. The
+   * route reads the annotation's key from the query (`name`, `spanId`, `annotatorKind`), never from a body.
+   */
+  annotationDelete: { method: 'DELETE', path: '/traces/{traceId}/annotations' },
+  /**
+   * The score series LoopTrace holds for every evaluator over a range (#1893), shown on the Self-improvement page.
+   * Called with `?range=`; the document lists no parameter, so the factory picks its evaluator out of the answer.
+   */
+  scores: {
+    method: 'GET',
+    path: '/metrics/scores',
+    reads: {
+      component: 'ScoresResponse',
+      at: ['scores'],
+      fields: ['periodStart', 'name', 'sampleCount', 'avgScore', 'labels'],
+    },
+  },
   /** Creates the monitor of a configuration watch, with its webhook (#1669). */
   createMonitor: {
     method: 'POST',
     path: '/monitors',
     reads: { component: 'CreatedMonitorRecord', at: [], fields: ['id'] },
   },
+  /**
+   * The monitors of the workspace (#1887): `{monitors: [...]}`, a component LoopTrace names `GuardsListResponse` after
+   * the alias the route had.
+   */
+  listMonitors: {
+    method: 'GET',
+    path: '/monitors',
+    reads: { component: 'GuardsListResponse', at: ['monitors'], fields: ['id'] },
+  },
+  /** Deletes the monitor of a watch that ended (#1887). Needs a key with `observability:delete`. */
+  deleteMonitor: { method: 'DELETE', path: '/monitors/{id}' },
+  /**
+   * The counts of a monitor over its last seconds (#1887). Called with `?window=<seconds>`, a positive integer, which
+   * LoopTrace requires (400 `INVALID_WINDOW` without it); it answers `{breachCount, evaluatedCount, hasData,
+   * guardExists, monitorExists, windowSeconds}`. The document lists neither (loop-trace#120), so nothing is checked.
+   */
+  breachWindow: { method: 'GET', path: '/monitors/{id}/breach-window' },
+  /**
+   * The traces that breach a monitor (#1887), `{traceIds}`, read by each `measure` pass in case a breach's webhook
+   * never came. The document gives it no schema (loop-trace#120), so nothing is checked.
+   */
+  breaches: { method: 'GET', path: '/monitors/{id}/breaches' },
+  /** The webhook deliveries of a monitor, which the doctor shows (#1887). */
+  monitorDeliveries: {
+    method: 'GET',
+    path: '/monitors/{id}/deliveries',
+    reads: {
+      component: 'MonitorDeliveriesResponse',
+      at: ['deliveries'],
+      fields: [
+        'id',
+        'eventType',
+        'status',
+        'attempts',
+        'lastResponseStatus',
+        'lastError',
+        'createdAt',
+      ],
+    },
+  },
+  /** Whether LoopTrace is ready, read by the repository doctor (#1894); a 2xx is ready. */
+  ready: { method: 'GET', path: '/health/ready' },
+  /** LoopTrace's name, version, git sha and build time, read by the repository doctor (#1894). */
+  version: {
+    method: 'GET',
+    path: '/version',
+    reads: {
+      component: 'VersionResponse',
+      at: [],
+      fields: ['name', 'version', 'git_sha', 'built_at'],
+    },
+  },
 } as const satisfies Record<string, TraceRoute>
+
+/**
+ * The LoopTrace the recorded OpenAPI copy (`src/test/recorded/looptrace-<gitSha>-openapi.json`) came from. The
+ * document itself says only `dev`, so the version is the release it was recorded at and the sha its file name.
+ */
+export const RECORDED_LOOPTRACE = { version: 'develop-8f25e8c', gitSha: '8f25e8c' } as const
+
+/**
+ * The file name of the recorded copy under `src/test/recorded/`: every reader builds it from here, so a new recording
+ * changes only `RECORDED_LOOPTRACE` (#1929).
+ */
+export const RECORDED_OPENAPI_FILE = `looptrace-${RECORDED_LOOPTRACE.gitSha}-openapi.json`
 
 /** The path LoopTrace mounts a route at, behind the console's rewrite of `/v1/lens/*` to `/v1/*`. */
 export const engineRoutePath = (path: string) => `/v1${path}`

@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { RECORDED_OPENAPI_FILE } from '../server/trace/contract'
+
 /**
  * A LoopTrace behind the console prefix that answers the evaluator and monitor routes the factory calls, each
  * answer checked against LoopTrace's own OpenAPI document recorded at loop-trace `v0.72.1`: a field the document
@@ -18,7 +20,7 @@ type Schema = {
 }
 
 const document = JSON.parse(
-  readFileSync(join(__dirname, 'recorded/looptrace-c2702b1-openapi.json'), 'utf8'),
+  readFileSync(join(__dirname, 'recorded', RECORDED_OPENAPI_FILE), 'utf8'),
 ) as { components: { schemas: Record<string, Schema> } }
 
 const resolve = (schema: Schema): Schema =>
@@ -65,11 +67,31 @@ export const STUB_BASE = 'http://127.0.0.1:4320/v1/lens'
 
 export type StubCall = { method: string; path: string; body: unknown; authorization: string | null }
 
-/** The stub: `fetch` for the client, the calls it got, and the evaluators and monitors it holds. */
+/** A delivery of a monitor as `MonitorDeliveriesResponse` lists it. */
+export type StubDelivery = {
+  id: string
+  eventType: string
+  status: 'pending' | 'delivering' | 'delivered' | 'failed'
+  attempts: number
+  lastResponseStatus?: number
+  lastError?: string
+  createdAt: string
+}
+
+/**
+ * The stub: `fetch` for the client, the calls it got, and the evaluators and monitors it holds. A test sets a
+ * monitor's breaching traces (`breaches`) and its deliveries, and `refuse` answers a method and path pattern with a
+ * status instead. `breaches` answers `{traceIds}` and `breach-window` the counts LoopTrace's handler answers, with
+ * the 400 `INVALID_WINDOW` it gives a `window` that is not a positive integer of seconds (loop-trace#120).
+ */
 export function stubLoopTrace(options: { evaluators?: { id: string; name: string }[] } = {}) {
   const calls: StubCall[] = []
   const evaluators = [...(options.evaluators ?? [])]
   const monitors: { id: string; request: Record<string, unknown> }[] = []
+  const breaches = new Map<string, string[]>()
+  const deliveries = new Map<string, StubDelivery[]>()
+  const refuse: { method: string; path: RegExp; status: number }[] = []
+  let made = 0
   const created = '2026-12-28T12:00:00.000Z'
   const evaluatorRecord = (e: { id: string; name: string }) => ({
     id: e.id,
@@ -98,6 +120,66 @@ export function stubLoopTrace(options: { evaluators?: { id: string; name: string
       authorization: new Headers(init?.headers).get('authorization'),
     })
     if (!url.pathname.startsWith('/v1/lens/')) return new Response('not found', { status: 404 })
+    const refused = refuse.find((r) => r.method === method && r.path.test(path))
+    if (refused) {
+      return Response.json({ code: 'REFUSED', message: 'refused' }, { status: refused.status })
+    }
+    const monitorRecord = (m: (typeof monitors)[number]) => {
+      const { evaluatorId, operator, threshold, severity, windowSize, rateThreshold, webhookUrl } =
+        m.request
+      return documented('MonitorRecord', {
+        id: m.id,
+        createdAt: created,
+        evaluatorId,
+        operator,
+        threshold,
+        enabled: true,
+        severity,
+        windowSize,
+        rateThreshold,
+        webhookUrl,
+        filter: [],
+      })
+    }
+    if (method === 'GET' && path === '/monitors') {
+      return Response.json({ monitors: monitors.map(monitorRecord) })
+    }
+    const one = /^\/monitors\/([^/]+)(\/breach-window|\/breaches|\/deliveries)?$/.exec(path)
+    if (one) {
+      const id = decodeURIComponent(one[1])
+      const at = monitors.findIndex((m) => m.id === id)
+      if (at < 0) return Response.json({ code: 'NOT_FOUND', message: 'not found' }, { status: 404 })
+      if (method === 'DELETE' && !one[2]) {
+        monitors.splice(at, 1)
+        return Response.json({ deleted: true })
+      }
+      if (method === 'GET' && one[2] === '/breaches') {
+        return Response.json({ traceIds: breaches.get(id) ?? [] })
+      }
+      if (method === 'GET' && one[2] === '/breach-window') {
+        const window = url.searchParams.get('window') ?? ''
+        if (!/^[1-9]\d*$/.test(window)) {
+          return Response.json(
+            { code: 'INVALID_WINDOW', message: 'window must be a positive integer of seconds' },
+            { status: 400 },
+          )
+        }
+        const count = (breaches.get(id) ?? []).length
+        return Response.json({
+          breachCount: count,
+          evaluatedCount: count,
+          hasData: count > 0,
+          guardExists: true,
+          monitorExists: true,
+          windowSeconds: Number(window),
+        })
+      }
+      if (method === 'GET' && one[2] === '/deliveries') {
+        return Response.json(
+          documented('MonitorDeliveriesResponse', { deliveries: deliveries.get(id) ?? [] }),
+        )
+      }
+    }
     if (method === 'POST' && path === '/evaluators') {
       // LoopTrace upserts an evaluator by name.
       const name = String(body!.name)
@@ -112,7 +194,7 @@ export function stubLoopTrace(options: { evaluators?: { id: string; name: string
       if (!evaluators.some((e) => e.id === body!.evaluatorId)) {
         return Response.json({ code: 'EVALUATOR_NOT_FOUND', message: 'not found' }, { status: 404 })
       }
-      const id = `mon_${monitors.length + 1}`
+      const id = `mon_${++made}`
       monitors.push({ id, request: body! })
       const {
         evaluatorId,
@@ -137,10 +219,12 @@ export function stubLoopTrace(options: { evaluators?: { id: string; name: string
           rateThreshold,
           webhookUrl,
           webhookSecret,
+          // A monitor with no span attribute clause, as LoopTrace answers one (loop-trace#115).
+          filter: [],
         }),
       )
     }
     return new Response('not found', { status: 404 })
   }) as typeof globalThis.fetch
-  return { fetch, calls, evaluators, monitors }
+  return { fetch, calls, evaluators, monitors, breaches, deliveries, refuse }
 }

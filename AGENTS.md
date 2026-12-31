@@ -533,7 +533,12 @@ reads that file, not a convention.
   `recordOutcomeLabels` queues, in its transaction, an `export-trace` with `truth` that sends one new span on the
   pass's trace with the label, or `unsettled` for one removed (`trace/truth.ts`, `truth-store.ts`), timed and keyed by
   when it was written, and the calibration pairs the newest (`TRUTH_RESOLUTION`, `latest`), which is the label the
-  factory holds; a scorer with no outcome labels (`verbosity`, `rework`) gets no truth and is `insufficient` there. The
+  factory holds; a scorer with no outcome labels (`verbosity`, `rework`) gets no truth and is `insufficient` there.
+  A person's label goes as well (#1890): `saveLabel` and `removeLabel` (`calibration-store.ts`) queue, in their
+  transaction, an `export-trace` with `annotation`, and the job posts the label the pass holds when it runs as a
+  `HUMAN` annotation `truth_<scorer>` on the pass's root span (`trace/annotation.ts`), or deletes it when the pass holds
+  no person's label; the delete carries its key in the query, not a body, as LoopTrace reads it, and needs
+  `observability:delete` on the factory's key. The
   period is the last `CANDIDATE_DAYS` (`calibrationPeriod`), a backfill's verdicts on older passes included, since the
   evaluator holds only its judge's verdicts. Every request is a `scorer_looptrace_calibration` row with the
   evaluator it was for (`evaluator_name`): `answered`, `refused` (the evaluator is not the factory's, or LoopTrace
@@ -553,7 +558,11 @@ reads that file, not a convention.
   calibration passes as well, until LoopTrace answered for its native evaluator on each of the last
   `LOOPTRACE_ALONE_DAYS` (14) UTC days (`answeredStreak`, `answeredDays`); from then `trustedWith` needs LoopTrace's
   alone. A scorer LoopTrace does not judge keeps both. The Self-improvement page shows where each scorer is judged
-  (`judgedBy`, `loopTraceDays`).
+  (`judgedBy`, `loopTraceDays`). After its asks, each pass lists LoopTrace's evaluators (`TRACE_ROUTES.evaluators`)
+  and stops every native evaluator of a past judge from running on its own with a `PUT` of `autoEnabled: false`
+  (`pastNativeEvaluators`, #1885): it stays, with its verdicts, and is never deleted. Beside each scorer's own
+  rates the page shows the 7-day score series LoopTrace holds for its current judge's evaluator (`loopTraceScoresOf`, one read of `GET /metrics/scores`, #1893): `unknown` with why when
+  LoopTrace was not reached, `off` with no trace base, and the page renders either way.
 - **A release opens a release check round, and a round merges nothing.** The `release-check` cron (`FACTORY_RELEASE_CHECK_MODE`: `off`,
   `trial` by default, `auto`) opens one round for the newest release of the factory's own repository that has none,
   only when `FACTORY_RELEASE_CHECK_STAGING_URL` and `FACTORY_RELEASE_CHECK_STAGING_KEY` name a staging panel and
@@ -567,7 +576,10 @@ reads that file, not a convention.
   `release-check:<journey>:<symptom>` for a journey or `release-check:<symptom>:<surface>` for free exploration,
   labelled `release-check`, `bug` and `factory`. The second agent classifies the symptom from `SYMPTOMS` and gives
   the page route, which stays in the evidence for each finding grouped under that signature. A later round that
-  reproduces it comments on the open issue with its evidence. A `trial` round writes nothing to GitHub: what it reproduced is `held` on the board.
+  reproduces it comments on the open issue with its evidence. A `trial` round files nothing on GitHub: what it reproduced is `held` on the board.
+  Once a round ends in any state but `running` (`trial` included), `runRound` closes the open `factory` issues opened on the
+  test repositories since it started (`startedIssues`, `closeStartedIssues`, #1927), so staging cancels their tasks
+  through `ingest/withdraw.ts` and none stays waiting on a question; a round the cron ends past its limit is cleaned up the same way by `releaseCheckPass` (`cleanup`), and a GitHub error there is logged and changes no result.
   In `auto` the round also reads the findings earlier rounds filed (`decideVerifications`): one whose issue is closed
   is `verified` only when the tagged commit contains the fixing task’s merge and a fresh pass repeats the finding’s
   steps and sees the expected result. A closed one reproduced again is `reopened`, its issue opened
@@ -670,6 +682,11 @@ reads that file, not a convention.
   One out of its band takes the watch before anything opens, so an integration gets one revert, labels the issue
   `config-regression` and comments with the indicator, the band and the deliveries counted (`factory/config-watch.ts`,
   whose GitHub calls hold no merge).
+  Each watch also has a LoopTrace monitor whose signed webhook opens the same revert (`factory/watch-monitor.ts`).
+  Since a webhook can be lost, every `measure` pass reads each watching watch's `breaches` (`{traceIds}`) and decides it as a
+  delivery (`sweepWatchMonitors`), and deletes the monitor of a watch that ended, clearing its `monitor_id`; a delete
+  needs `observability:delete` on the console key (#1887). The doctor's `watch_monitor` item shows the monitors' last
+  deliveries and warns of a failed one.
 - **A test checks behaviour, never the text of a document.** A test asserts what the system does or what an
   executable configuration says. No test reads or asserts the content of documentation (`README.md`,
   `CHANGELOG.md`, `docs/`, comments), so a fix to a document adds no test and a change of wording never
@@ -801,9 +818,21 @@ reads that file, not a convention.
   trace (`trace/outcome.ts`, `eval.outcome.label/score/explanation`): the `self-improve` cron reads the outcomes
   that settled (`settleOutcomes` in `trace/outcome-store.ts`) and claims each pass and outcome in `trace_outcome`,
   which is what sends it once, queuing `export-trace` with `outcome` in the same transaction.
+  That job also tags the pass's trace (`POST /traces/{traceId}/tags`, `trace/tags.ts`, #1891): `outcome:<label>`,
+  `reverted` for a reverted merge, and `config:<sha>` of the newest `configuration_watch` integrated before the pass.
+  The same cron tags `reverted` on every pass recorded between a reverted configuration watch's integration and its
+  revert, and on its task's last builder pass (`tagRevertedConfigurations` in `trace/tags-store.ts`, once per
+  destination in `trace_sent`).
   A pass of a task still `cancelled`, with no other outcome, carries `cancelled` with the reason of its `cancelled`
   stage event and no `eval.outcome.score` (#1847): `trace_outcome.score` holds a placeholder for it, so a reader of
   scores filters by outcome (`isScored`, `SCORED_LABELS`), as `outcomesBefore` in `factory/watch-monitor.ts` does.
+  A refusal for the Console's rate limit (a 429, or a 503 with `Retry-After`) is a wait, not a failure (#1906):
+  `exportTrace` and `tagTrace` throw `TraceRateLimited`, and `sendUnderLimit` (`trace/rate-limit.ts`) closes the
+  destination's gate in `setting` (`trace.rate_limit`, `trace/rate-limit-store.ts`) and queues the same input again
+  for after it, under a key of its own, with the attempts it spent in `spent`, so the wait spends none. Every export to
+  that destination waits for the gate without sending; once it ends one probes and the others wait `PROBE_GAP_MS` more.
+  The job's `defineJob` is `defineTraceExportJob` (`trace/rate-limit-job.ts`), which runs its handler under that gate;
+  a `LoopTraceRateLimited` of another route the job calls (an annotation's) closes the gate too.
   What is queued is also recorded per destination, the host of the base (`traceDestination`), in `trace_sent`
   (`trace/sent-store.ts`, #1748). When the factory moves to another LoopTrace, the owner's `POST
 /api/panel/trace/resend` (`trace/resend.ts`) queues again a period of at most `CANDIDATE_DAYS`: its passes, then

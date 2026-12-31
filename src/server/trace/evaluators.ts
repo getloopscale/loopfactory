@@ -2,8 +2,8 @@
  * The judges' side of LoopTrace (#1670): one evaluator per judge (#1706), which holds the verdicts the factory sends
  * as `eval.<evaluator>.label`, and its calibration against the scorer's own truth on each pass (`truth.ts`). Reached
  * only through the console contract (`contract.ts`). LoopTrace calibrates an evaluator by id, so each judge gets one,
- * a `rule` evaluator that is off and never runs on its own: LoopTrace's evaluators are `rule` or `llm_judge`, and
- * only an `llm_judge` calls a model. Creating it is idempotent, since LoopTrace upserts an evaluator by name.
+ * a `rule` evaluator that is off and never runs on its own: LoopTrace's evaluators are `rule`, `llm_judge`, `metric`
+ * or `decisions`, and a `rule` calls no model. Creating it is idempotent, since LoopTrace upserts an evaluator by name.
  */
 
 import { createHash } from 'node:crypto'
@@ -128,6 +128,9 @@ export const evaluatorAnswerSchema = z.object({
 })
 export type EvaluatorAnswer = z.infer<typeof evaluatorAnswerSchema>
 
+/** What the factory reads of an `EvaluatorsListResponse` (#1885). */
+export const evaluatorsListSchema = z.object({ evaluators: z.array(evaluatorAnswerSchema) })
+
 const rate = z.number().nullable()
 
 /** What the factory reads of a `CalibrationRecord`. */
@@ -167,6 +170,29 @@ const evaluationsPageSchema = z.object({
   evaluations: z.array(evaluationAnswerSchema),
   nextCursor: z.string().nullable(),
 })
+
+/** The ranges LoopTrace answers a score series over (`ScoresResponse.range`). */
+export const SCORE_RANGES = ['1h', '24h', '7d', '30d'] as const
+export type ScoreRange = (typeof SCORE_RANGES)[number]
+
+/** One point of a score series of `ScoresResponse` (#1893): an evaluator's verdicts over one period. */
+export const scorePointSchema = z.object({
+  periodStart: z.string(),
+  name: z.string(),
+  sampleCount: z.number().int().nonnegative(),
+  avgScore: z.number().optional(),
+  labels: z.record(z.string(), z.number().int().nonnegative()),
+})
+export type ScorePoint = z.infer<typeof scorePointSchema>
+
+const scoresAnswerSchema = z.object({
+  range: z.enum(SCORE_RANGES),
+  scores: z.array(scorePointSchema),
+})
+export type ScoresAnswer = z.infer<typeof scoresAnswerSchema>
+
+/** How long the page waits for the score series: it is read while the owner waits for the page. */
+const SCORES_TIMEOUT_MS = 5_000
 
 /** The most verdicts one page asks for: LoopTrace's own limit. */
 export const EVALUATIONS_PAGE = 500
@@ -236,12 +262,19 @@ export const runResultSchema = z.object({
 export type RunResult = z.infer<typeof runResultSchema>
 
 /**
- * An evaluator-run job (#1754), for a LoopTrace that answers a run with one to poll: the document gives it no schema,
- * so only its id, its status and, once done, its result are read.
+ * An evaluator-run job (#1754), what LoopTrace answers a run with, to poll: its `EvaluatorRunJob` component.
  */
 export const runJobSchema = z.object({
   id: z.string(),
   status: z.string(),
+  // LoopTrace's `EvaluatorRunJob` carries its counts at the top (#1929); `result` is kept for a LoopTrace that
+  // nests them, and is never sent by the one in production.
+  total: z.number().int().nonnegative().optional(),
+  scored: z.number().int().nonnegative().optional(),
+  skipped: z.number().int().nonnegative().optional(),
+  errors: z.number().int().nonnegative().optional(),
+  truncated: z.boolean().optional(),
+  errorMessage: z.string().optional(),
   result: runResultSchema.nullable().optional(),
 })
 export type RunJob = z.infer<typeof runJobSchema>
@@ -254,12 +287,21 @@ export type RunAnswer = z.infer<typeof runAnswerSchema>
 const RUN_TIMEOUT_MS = 10 * 60_000
 
 export type LoopTraceJudges = {
+  /**
+   * The LoopTrace these judges are on: the host of the trace base, as `traceDestination` gives it. Each calibration
+   * request is recorded under it, so a move to another LoopTrace asks there at once (#1884).
+   */
+  destination: string
   /** The key variable the native evaluators name (`judgeKeyEnv`); none is created without it (#1744). */
   judgeKeyEnv?: string
   /** The evaluator that holds a judge's verdicts, created or put back as the factory keeps it. */
   evaluator(name: string): Promise<EvaluatorAnswer>
   /** The evaluator LoopTrace runs by itself for a judge (#1744), created or put back as the body says. */
   nativeEvaluator(input: NativeEvaluatorInput): Promise<EvaluatorAnswer>
+  /** Every evaluator LoopTrace holds (#1885). */
+  listEvaluators(): Promise<EvaluatorAnswer[]>
+  /** Stops an evaluator from running on its own (#1885): `autoEnabled: false`, nothing else changed. */
+  stopAutoRun(evaluatorId: string): Promise<EvaluatorAnswer>
   calibrate(evaluatorId: string, ask: CalibrationAsk): Promise<CalibrationAnswer>
   /** Runs an evaluator once over the given traces (#1754); throws `LoopTraceRateLimited` on a 429. */
   run(evaluatorId: string, traceIds: readonly string[]): Promise<RunAnswer>
@@ -273,6 +315,11 @@ export type LoopTraceJudges = {
     evaluatorId: string,
     ask: { from: Date; to: Date; label: string },
   ): Promise<EvaluationAnswer[]>
+  /**
+   * The score series of every evaluator over a range (#1893). Throws `LoopTraceUnreached` when LoopTrace gives no
+   * answer the factory reads.
+   */
+  scores(range: ScoreRange): Promise<ScoresAnswer>
 }
 
 /**
@@ -300,7 +347,7 @@ export function loopTraceJudges(
   if (!found) return undefined
   const base: string = found
   async function request<T>(
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'PUT',
     url: string,
     body: unknown,
     schema: z.ZodType<T>,
@@ -312,10 +359,10 @@ export function loopTraceJudges(
       response = await send(url, {
         method,
         headers:
-          method === 'POST'
-            ? { 'content-type': 'application/json', ...traceHeaders(env) }
-            : traceHeaders(env),
-        ...(method === 'POST' ? { body: JSON.stringify(body) } : {}),
+          method === 'GET'
+            ? traceHeaders(env)
+            : { 'content-type': 'application/json', ...traceHeaders(env) },
+        ...(method === 'GET' ? {} : { body: JSON.stringify(body) }),
         signal: AbortSignal.timeout(timeoutMs),
       })
     } catch (error) {
@@ -375,6 +422,7 @@ export function loopTraceJudges(
     return out
   }
   return {
+    destination: new URL(base).host,
     evaluations,
     judgeKeyEnv: judgeKeyEnv(env),
     evaluator: (name) =>
@@ -391,6 +439,24 @@ export function loopTraceJudges(
         evaluatorAnswerSchema,
         `the evaluator ${input.name}`,
       ),
+    listEvaluators: async () =>
+      (
+        await request(
+          'GET',
+          traceUrl(base, TRACE_ROUTES.evaluators),
+          undefined,
+          evaluatorsListSchema,
+          'the evaluators',
+        )
+      ).evaluators,
+    stopAutoRun: (evaluatorId) =>
+      request(
+        'PUT',
+        traceUrl(base, TRACE_ROUTES.evaluatorUpdate, { id: evaluatorId }),
+        { autoEnabled: false },
+        evaluatorAnswerSchema,
+        `the evaluator ${evaluatorId}`,
+      ),
     calibrate: (evaluatorId, ask) =>
       post(
         traceUrl(base, TRACE_ROUTES.calibrate, { id: evaluatorId }),
@@ -406,6 +472,15 @@ export function loopTraceJudges(
         runAnswerSchema,
         `the run of ${evaluatorId}`,
         RUN_TIMEOUT_MS,
+      ),
+    scores: (range) =>
+      request(
+        'GET',
+        `${traceUrl(base, TRACE_ROUTES.scores)}?${new URLSearchParams({ range })}`,
+        undefined,
+        scoresAnswerSchema,
+        `the scores over ${range}`,
+        SCORES_TIMEOUT_MS,
       ),
     runJob: (jobId) =>
       request(

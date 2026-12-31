@@ -21,6 +21,7 @@ import {
   DOCTOR_ITEMS,
   providerChecksItem,
   assistantProviderItem,
+  loopTraceItem,
   securityModelItem,
   issuesItem,
   labelItem,
@@ -37,6 +38,7 @@ import {
   triedOf,
   triedText,
   unread,
+  watchMonitorItem,
   type DoctorFacts,
   type Read,
   type PublishFacts,
@@ -902,6 +904,7 @@ describe('the report', () => {
     recipe: readOf({ pending: [], url: 'https://github.com/o/r/blob/main/.factory/setup.json' }),
     sandbox: readOf({}),
     openRouter: readOf(undefined),
+    loopTrace: readOf(undefined),
     securityPass: readOf(undefined),
     providerProofs: providerHistory({
       vercel: { at: proofTime, sha: 'a', passed: ['test'], failed: [] },
@@ -915,6 +918,7 @@ describe('the report', () => {
     image: 'default',
     recipeChecks: readOf(false),
     savedChecks: false,
+    watchMonitors: readOf({ monitors: [] }),
   }
 
   it('has one item for each diagnosis, in the order they are declared, all fine for a healthy repository', () => {
@@ -936,11 +940,13 @@ describe('the report', () => {
       'provider_checks',
       'security_model',
       'assistant_provider',
+      'looptrace',
       'agent_guide',
       'lockfile',
       'test_entry',
+      'watch_monitor',
     ])
-    expect(items.filter((i) => i.family === 'operation')).toHaveLength(15)
+    expect(items.filter((i) => i.family === 'operation')).toHaveLength(17)
     expect(items.filter((i) => i.family === 'codebase').map((i) => i.id)).toEqual([
       'agent_guide',
       'lockfile',
@@ -986,10 +992,12 @@ describe('the report', () => {
       sandbox: 'ok',
       provider_checks: 'ok',
       assistant_provider: 'ok',
+      looptrace: 'ok',
       security_model: 'ok',
       agent_guide: 'ok',
       lockfile: 'ok',
       test_entry: 'ok',
+      watch_monitor: 'ok',
     })
     expect(items.find((i) => i.id === 'auto_merge')?.cause).toContain('staging requires')
     expect(items.find((i) => i.id === 'merge_queue')?.cause).toContain('staging (rebase)')
@@ -1014,14 +1022,118 @@ describe('the report', () => {
       sandbox: down,
       providerProofs: down,
       openRouter: down,
+      loopTrace: down,
       securityPass: down,
       guide: down,
       manifest: down,
       lockfile: down,
       goModule: down,
       recipeChecks: down,
+      watchMonitors: down,
     })
     expect(items.map((i) => i.status)).toEqual(items.map(() => 'unknown'))
+  })
+})
+
+describe('watchMonitorItem', () => {
+  const delivery = (
+    status: 'delivered' | 'failed' | 'pending',
+    createdAt: string,
+    extra: { lastResponseStatus?: number; lastError?: string } = {},
+  ) => ({ status, attempts: status === 'failed' ? 5 : 1, createdAt, ...extra })
+
+  it('is fine when no open watch of the repository has a monitor', () => {
+    expect(watchMonitorItem(REPO, readOf({ monitors: [] }))).toMatchObject({
+      status: 'ok',
+      say: { code: 'ok_watch_monitor_none' },
+    })
+  })
+
+  it("shows each open watch's monitor with its last deliveries", () => {
+    const item = watchMonitorItem(
+      REPO,
+      readOf({
+        monitors: [
+          {
+            watchId: 1,
+            monitorId: 'mon_1',
+            deliveries: [delivery('delivered', '2026-12-29T10:00:00Z')],
+          },
+          { watchId: 2, monitorId: 'mon_2', deliveries: [] },
+        ],
+      }),
+    )
+    expect(item.status).toBe('ok')
+    expect(item.cause).toContain('mon_1: delivered at 2026-12-29T10:00:00Z after 1 attempt')
+    expect(item.cause).toContain('mon_2: no delivery')
+  })
+
+  it('warns and names the monitor whose last deliveries hold a failed one, with its answer', () => {
+    const item = watchMonitorItem(
+      REPO,
+      readOf({
+        monitors: [
+          {
+            watchId: 1,
+            monitorId: 'mon_1',
+            deliveries: [delivery('delivered', '2026-12-29T10:00:00Z')],
+          },
+          {
+            watchId: 2,
+            monitorId: 'mon_2',
+            deliveries: [
+              delivery('failed', '2026-12-29T11:00:00Z', {
+                lastResponseStatus: 503,
+                lastError: 'Service Unavailable',
+              }),
+            ],
+          },
+        ],
+      }),
+    )
+    expect(item).toMatchObject({
+      status: 'warn',
+      canRepair: false,
+      say: { code: 'watch_monitor_failed' },
+    })
+    expect(item.say?.values.monitor).toBe('mon_2')
+    expect(item.cause).toContain(
+      'failed at 2026-12-29T11:00:00Z after 5 attempts (503 Service Unavailable)',
+    )
+    expect(DOCTOR_SAY_EN.watch_monitor_failed.cause(item.say!.values)).toBe(item.cause)
+  })
+
+  it('shows only the last five deliveries, and a failure older than them does not warn', () => {
+    const recent = Array.from({ length: 5 }, (_, i) =>
+      delivery('delivered', `2026-12-29T1${i}:00:00Z`),
+    )
+    const item = watchMonitorItem(
+      REPO,
+      readOf({
+        monitors: [
+          {
+            watchId: 1,
+            monitorId: 'mon_1',
+            deliveries: [...recent, delivery('failed', '2026-12-01T00:00:00Z')],
+          },
+        ],
+      }),
+    )
+    expect(item.status).toBe('ok')
+    expect(item.cause).not.toContain('failed')
+  })
+
+  it('is unknown when the deliveries could not be read', () => {
+    const item = watchMonitorItem(
+      REPO,
+      unread(
+        triedText(triedOf('monitor_deliveries', { repo: REPO })),
+        'LoopTrace is not configured: FACTORY_TRACE_BASE_URL is not set',
+        triedOf('monitor_deliveries', { repo: REPO }),
+      ),
+    )
+    expect(item.status).toBe('unknown')
+    expect(item.cause).toContain('LoopTrace monitors')
   })
 })
 
@@ -1035,6 +1147,66 @@ it('links a low OpenRouter balance to the account without offering automatic rep
     link: 'https://openrouter.ai/settings/credits',
   })
   expect(item.cause).toContain('1.15')
+})
+
+describe('loopTraceItem', () => {
+  const recorded = { version: 'v0.72.1', gitSha: 'c2702b1' }
+  const served = (over: { version?: string; gitSha?: string; ready?: boolean } = {}) =>
+    readOf({
+      name: 'looptrace',
+      version: 'v0.72.1',
+      gitSha: 'c2702b1f00d',
+      buildTime: '2026-12-28T10:00:00Z',
+      ready: true,
+      recorded,
+      ...over,
+    })
+
+  it('is fine for a ready LoopTrace on the recorded version', () => {
+    const item = loopTraceItem(served())
+    expect(item.status).toBe('ok')
+    expect(item.say?.code).toBe('ok_looptrace')
+    expect(item.cause).toContain('v0.72.1 (c2702b1f00d)')
+  })
+
+  it('warns, naming both versions, when LoopTrace is on another version', () => {
+    const item = loopTraceItem(served({ version: 'develop-fff0776', gitSha: 'fff0776' }))
+    expect(item).toMatchObject({ status: 'warn', canRepair: false })
+    expect(item.say?.code).toBe('looptrace_other_version')
+    expect(item.cause).toContain('develop-fff0776 (fff0776)')
+    expect(item.cause).toContain('v0.72.1 (c2702b1)')
+  })
+
+  it('warns when LoopTrace is not ready', () => {
+    const item = loopTraceItem(served({ ready: false }))
+    expect(item.status).toBe('warn')
+    expect(item.say?.code).toBe('looptrace_not_ready')
+    expect(item.cause).toContain('not ready')
+  })
+
+  it('reads the version when LoopTrace gives no sha', () => {
+    expect(loopTraceItem(served({ gitSha: '', version: '0.72.1' })).status).toBe('ok')
+    expect(loopTraceItem(served({ gitSha: '', version: 'dev' })).status).toBe('warn')
+  })
+
+  it('is fine when the factory does not send to LoopTrace', () => {
+    expect(loopTraceItem(readOf(undefined))).toMatchObject({
+      status: 'ok',
+      say: { code: 'ok_looptrace_off' },
+    })
+  })
+
+  it('is unknown with what was tried when the Console does not answer', () => {
+    const what = { code: 'looptrace' as const, values: { urls: 'https://c/v1/lens/version' } }
+    const item = loopTraceItem(unread('asking', 'fetch failed', what))
+    expect(item.status).toBe('unknown')
+    expect(item.say?.values).toMatchObject({
+      what: 'looptrace',
+      urls: 'https://c/v1/lens/version',
+      error: 'fetch failed',
+      errorKind: 'network',
+    })
+  })
 })
 
 describe('securityModelItem', () => {

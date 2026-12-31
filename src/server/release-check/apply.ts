@@ -31,6 +31,7 @@ import {
   nextFindingState,
   roundExpired,
   roundState,
+  startedIssues,
   type ReleaseCheckMode,
   type Filing,
   type FindingEvent,
@@ -39,6 +40,7 @@ import {
   type RoundState,
   type Severity,
   type Symptom,
+  type TestIssue,
 } from './decide'
 import { isPng, SHOTS_MAX, type Shot } from './evidence'
 import {
@@ -279,15 +281,87 @@ export async function stopForQuota(
   return { state: 'blocked', filed: 0, held: 0, duplicate: 0 }
 }
 
+/** What closing the issues a round started reads and writes on its test repositories. */
+export type CleanupDeps = {
+  now?: () => Date
+  /** Every issue of a test repository updated since a time, open or closed, with its labels and creation time. */
+  testIssuesSince: (repository: string, since: Date) => Promise<TestIssue[]>
+  closeIssue: (repository: string, issueNumber: number) => Promise<void>
+}
+
+/**
+ * Closes, once a round has ended in any state, the `factory` issues its journeys and canary opened on the test
+ * repositories and left open (`startedIssues`, #1927), so staging cancels their tasks through `ingest/withdraw.ts`
+ * instead of keeping them waiting on a question. Done in `trial` too: these are the round's own test issues, not
+ * findings. A GitHub error is logged and changes nothing of the round's result; the other issues are still tried.
+ */
+export async function closeStartedIssues(
+  deps: CleanupDeps,
+  round: { id: number; startedAt: Date },
+  repositories: readonly string[],
+): Promise<{ closed: string[]; failed: string[] }> {
+  const until = deps.now?.() ?? new Date()
+  const closed: string[] = []
+  const failed: string[] = []
+  for (const repository of repositories) {
+    let numbers: readonly number[]
+    try {
+      numbers = startedIssues(
+        await deps.testIssuesSince(repository, round.startedAt),
+        round.startedAt,
+        until,
+      )
+    } catch (error) {
+      failed.push(`${repository}: ${error instanceof Error ? error.message : String(error)}`)
+      continue
+    }
+    for (const number of numbers) {
+      try {
+        await deps.closeIssue(repository, number)
+        closed.push(`${repository}#${number}`)
+      } catch (error) {
+        failed.push(
+          `${repository}#${number}: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+    }
+  }
+  if (closed.length || failed.length) {
+    console.log(
+      JSON.stringify({
+        event: 'release_check_started_issues_closed',
+        round: round.id,
+        closed,
+        failed,
+      }),
+    )
+  }
+  return { closed, failed }
+}
+
 /** One pass: end a round past its limit, then read, decide, and open the round when the newest release has none. */
 export async function releaseCheckPass(
   db: Database,
   source: ReleaseSource,
   repository: string,
-  env: { mode: ReleaseCheckMode; stagingUrl: string | undefined; now?: Date },
+  env: {
+    mode: ReleaseCheckMode
+    stagingUrl: string | undefined
+    now?: Date
+    /** Closes what a round this pass ends as `incomplete` started on these test repositories (#1927). */
+    cleanup?: CleanupDeps & { repositories: readonly string[] }
+  },
 ): Promise<ReleaseCheckPass> {
   if (env.mode === 'off') return { started: null, reason: 'off' }
-  await endExpiredRounds(db, repository, env.now)
+  const expired = await endExpiredRounds(db, repository, env.now)
+  if (env.cleanup && expired.length) {
+    const rounds = await db
+      .select({ id: releaseCheckRound.id, startedAt: releaseCheckRound.startedAt })
+      .from(releaseCheckRound)
+      .where(inArray(releaseCheckRound.id, expired))
+    for (const round of rounds)
+      await closeStartedIssues(env.cleanup, round, env.cleanup.repositories)
+  }
   const facts = await roundFacts(db, source, repository, env)
   const decision = decideRound(facts)
   if (decision.action === 'none') return { started: null, reason: decision.reason }

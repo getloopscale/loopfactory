@@ -61,6 +61,7 @@ function looptrace(answer: (call: Call, n: number) => Promise<RunAnswer> | RunAn
   const jobs: string[] = []
   let job: RunJob = { id: 'job-1', status: 'running' }
   const judges: LoopTraceJudges = {
+    destination: 'looptrace.test:4320',
     evaluations: async () => {
       throw new Error('not used')
     },
@@ -70,7 +71,16 @@ function looptrace(answer: (call: Call, n: number) => Promise<RunAnswer> | RunAn
     nativeEvaluator: async () => {
       throw new Error('not used')
     },
+    listEvaluators: async () => {
+      throw new Error('not used')
+    },
+    stopAutoRun: async () => {
+      throw new Error('not used')
+    },
     calibrate: async () => {
+      throw new Error('not used')
+    },
+    scores: async () => {
       throw new Error('not used')
     },
     run: async (evaluatorId, traceIds) => {
@@ -275,6 +285,54 @@ describe('a native evaluator runs once over the passes that already have a truth
     await runNativeOnce({ store, looptrace: lt.judges, now: NOW }, efficiency, judge, EVALUATOR)
     expect(store.runs.get(EVALUATOR.name)).toMatchObject({ state: 'ran', total: 1, written: 1 })
     expect(lt.calls).toHaveLength(1)
+  })
+
+  it('records the counts of a job LoopTrace finished, which carries them at its top and has no result', async () => {
+    const store = new MemoryStore(seeded())
+    store.passes[1]!.truth.efficiency = labelOf(efficiency, 'pass')
+    const lt = looptrace(() => ({ id: 'job-2', status: 'queued' }))
+    await runNativeOnce({ store, looptrace: lt.judges, now: NOW }, efficiency, judge, EVALUATOR)
+
+    lt.setJob({
+      id: 'job-2',
+      status: 'completed',
+      total: 3,
+      scored: 2,
+      skipped: 1,
+      errors: 0,
+      truncated: false,
+    })
+    await runNativeOnce({ store, looptrace: lt.judges, now: NOW }, efficiency, judge, EVALUATOR)
+
+    expect(store.runs.get(EVALUATOR.name)).toMatchObject({
+      state: 'ran',
+      total: 3,
+      written: 2,
+      skipped: 1,
+      truncated: false,
+    })
+  })
+
+  it('records why a job LoopTrace failed ended, from its error message', async () => {
+    const store = new MemoryStore(seeded())
+    store.passes[1]!.truth.efficiency = labelOf(efficiency, 'pass')
+    const lt = looptrace(() => ({ id: 'job-3', status: 'queued' }))
+    await runNativeOnce({ store, looptrace: lt.judges, now: NOW }, efficiency, judge, EVALUATOR)
+
+    lt.setJob({
+      id: 'job-3',
+      status: 'failed',
+      total: 3,
+      scored: 0,
+      skipped: 0,
+      errors: 3,
+      truncated: false,
+      errorMessage: 'judge key missing',
+    })
+    await runNativeOnce({ store, looptrace: lt.judges, now: NOW }, efficiency, judge, EVALUATOR)
+
+    expect(store.runs.get(EVALUATOR.name)).toMatchObject({ state: 'failed' })
+    expect(store.runs.get(EVALUATOR.name)!.reason).toContain('judge key missing')
   })
 
   it('asks no run, and records none, for an evaluator that is not a native one', async () => {

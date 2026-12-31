@@ -649,6 +649,10 @@ export const configurationWatchMonitor = pgTable('configuration_watch_monitor', 
   watchId: integer('watch_id')
     .primaryKey()
     .references(() => configurationWatch.id, { onDelete: 'cascade' }),
+  /**
+   * The monitor in LoopTrace: null before it is created, and again once the watch ended and the factory deleted it
+   * (#1887), so an ended watch with one still has a monitor to delete.
+   */
   monitorId: text('monitor_id').unique(),
   sealedSecret: text('sealed_secret').notNull(),
   /** The window n, and k, the count of bad passes in it that breaches (`breachCount` in `metrics/binomial.ts`). */
@@ -730,6 +734,11 @@ export const agentRun = pgTable(
     eventTo: integer('event_to'),
     /** The pass answered a message of the owner (`agent_message`), it did not work on the task's issue. */
     conversation: boolean('conversation').notNull().default(false),
+    /**
+     * The configuration the pass ran under (`agentVersionOf` in `trace/spans.ts`): its repository's overlay revision
+     * and, for the factory's own repository, the build's commit. Sent as `agent.version` (#1886); null before then.
+     */
+    agentVersion: text('agent_version'),
     at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('agent_run_task_id_id').on(t.taskId, t.id)],
@@ -1950,6 +1959,11 @@ export const scorerLooptraceCalibration = pgTable(
     falsePassRate: real('false_pass_rate'),
     abstentionRate: real('abstention_rate'),
     truncated: boolean('truncated'),
+    /**
+     * The LoopTrace the request went to (#1884), the host of the trace base as `trace_sent` records it: a request to
+     * one LoopTrace never holds back nor decides for another. Null for a request recorded before it was kept.
+     */
+    destination: text('destination'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('scorer_looptrace_calibration_scorer').on(t.scorer, t.id)],

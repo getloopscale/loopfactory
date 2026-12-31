@@ -805,6 +805,11 @@ export type TaskDetail = {
   terminals?: TerminalView[]
   /** Whether a message may guide the agent now, as `transitions.ts` says. No answer counts as available. */
   guide?: GuideView
+  /**
+   * The task's session in LoopTrace's console, when `FACTORY_TRACE_UI_URL` is set (#1898). Missing from an older
+   * server.
+   */
+  traceSessionUrl?: string | null
 }
 
 /** One file a task's pull request changes. `patch` is missing for a binary file or one too large to show. */
@@ -1085,9 +1090,11 @@ export type DoctorItemId =
   | 'provider_checks'
   | 'security_model'
   | 'assistant_provider'
+  | 'looptrace'
   | 'agent_guide'
   | 'lockfile'
   | 'test_entry'
+  | 'watch_monitor'
 
 /** `operation`: whether the factory can work on the repository. `codebase`: whether its code gives an agent what it needs. */
 export type DoctorFamily = 'operation' | 'codebase'
@@ -1816,6 +1823,33 @@ export type LoopTraceCalibrationView = {
   unreached: { at: string; reason: string } | null
 }
 
+/** One period of a judge's score series in LoopTrace (#1893). */
+export type LoopTraceScorePoint = {
+  periodStart: string
+  /** The verdicts LoopTrace counted in the period. */
+  samples: number
+  /** Their mean score, null when LoopTrace gave none. */
+  avgScore: number | null
+  /** How many verdicts had each label. */
+  labels: Record<string, number>
+}
+
+/**
+ * The score series LoopTrace holds for a scorer's current judge over the last 7 days (#1893), shown beside the
+ * factory's own rates: `answered` with its points, `unknown` when LoopTrace was not reached (with why), or `off` when
+ * the factory sends nothing to LoopTrace.
+ */
+export type LoopTraceScoresView = {
+  scorer: string
+  /** The evaluator that holds the current judge's verdicts. */
+  evaluator: string
+  state: 'answered' | 'unknown' | 'off'
+  /** Why the series is unknown; null otherwise. */
+  reason: string | null
+  /** Oldest first. */
+  points: LoopTraceScorePoint[]
+}
+
 /**
  * Why a pass is worth a person's label (#1235): its work was sent back, it ended with an error, its task took many
  * review rounds, or it ran out of time. The server emits only these, and the panel names each in every language.
@@ -1884,6 +1918,8 @@ export type SelfImprovementBoard = {
   proposals: ImprovementProposalView[]
   /** What the owner asked to judge again, newest first. */
   backfills: ScorerBackfillView[]
+  /** Each scorer's 7-day score series in LoopTrace (#1893), in the scorers' order. */
+  looptraceScores: LoopTraceScoresView[]
   /** Each scorer's calibration against a person's labels (#1235), and the threshold it is held to. */
   calibration: {
     falsePassMax: number

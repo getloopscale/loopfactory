@@ -11,6 +11,7 @@ import { storageFromUrl } from '../db/config'
 import { CHECKS_FEEDBACK_OPENING } from '../factory/ci-wait'
 import {
   agentRun,
+  configurationWatch,
   delivery,
   ingress,
   releaseCheckFinding,
@@ -22,8 +23,14 @@ import {
 } from '../db/schema'
 import { settleOutcome, settleOutcomes } from './outcome-store'
 import { spanIdOf, traceIdOf } from './spans'
+import { tagRevertedConfigurations } from './tags-store'
+import { documented } from '../../test/looptrace-stub'
 
-type Queued = { name: string; input: { runId: number; outcome?: string }; idempotencyKey: string }
+type Queued = {
+  name: string
+  input: { runId: number; outcome?: string; tags?: string[] }
+  idempotencyKey: string
+}
 const queued: Queued[] = []
 const enqueueInTransaction = vi.fn(async (_client: unknown, job: Queued) => {
   queued.push(job)
@@ -33,6 +40,8 @@ vi.mock('../factory/job-backend', () => ({ jobBackend: () => ({ enqueueInTransac
 
 let server: Server
 let received: string[]
+// The tags posted, one per call as LoopTrace takes them, as `<trace id>: <tag>`.
+let tagged: string[]
 let base: string
 
 beforeAll(async () => {
@@ -45,14 +54,26 @@ beforeEach(async () => {
   queued.length = 0
   enqueueInTransaction.mockClear()
   received = []
+  tagged = []
   await getPool().query(
-    'truncate table trace_outcome, release_check_finding, release_check_round, delivery, watch, stage_event, agent_event, agent_run, task, ingress restart identity cascade',
+    'truncate table trace_sent, configuration_watch, trace_outcome, release_check_finding, release_check_round, delivery, watch, stage_event, agent_event, agent_run, task, ingress restart identity cascade',
   )
   server = createServer((req, res) => {
     let body = ''
     req.on('data', (c) => (body += c))
     req.on('end', () => {
-      received.push(body)
+      const tags = /\/v1\/lens\/traces\/([0-9a-f]+)\/tags$/.exec(req.url ?? '')
+      if (req.method === 'POST' && tags) {
+        // LoopTrace answers 400 to a body that is not its `TraceTagBody`.
+        try {
+          const sent = documented('TraceTagBody', JSON.parse(body)) as { tag: string }
+          tagged.push(`${tags[1]}: ${sent.tag}`)
+        } catch {
+          res.statusCode = 400
+          res.end('{"code":"INVALID_BODY","message":"tag is required (1-64 chars after trim)"}')
+          return
+        }
+      } else received.push(body)
       res.statusCode = 200
       res.end('{}')
     })
@@ -238,6 +259,7 @@ describe('task outcome to Looptrace', () => {
     expect(attr(span!, 'eval.outcome.explanation')).toBe(
       'merge abcdef1 (pull request #7) reverted by https://github.com/o/outcome/pull/8',
     )
+    expect(tagged).toEqual([`${traceIdOf(last)}: outcome:reverted`, `${traceIdOf(last)}: reverted`])
   })
 
   it('a released task that is later reverted gets both outcomes on the same pass trace', async () => {
@@ -359,7 +381,83 @@ describe('task outcome to Looptrace', () => {
     const rows = await getDb().select().from(traceOutcome)
     expect(rows.map((r) => [r.outcome, r.score])).toEqual([['released', 1]])
   })
+
+  it('settling an outcome queues one export that tags the pass with the outcome and its configuration', async () => {
+    const t = await aTask()
+    await configWatch(t.id, 'cafe0001234567', minute(0))
+    const builder = await aPass(t.id, 'builder', minute(1))
+    await stage(t.id, 'released', minute(5))
+
+    expect(await settleOutcomes(getDb(), minute(10))).toEqual({ outcomes: 1, queued: 1 })
+    expect(queued.map((q) => q.input)).toEqual([{ runId: builder, outcome: 'released' }])
+
+    await runQueued()
+    expect(sentSpans()).toHaveLength(1)
+    expect(tagged).toEqual([
+      `${traceIdOf(builder)}: outcome:released`,
+      `${traceIdOf(builder)}: config:cafe000`,
+    ])
+  })
+
+  it('a configuration revert tags every pass that ran under the reverted configuration, once', async () => {
+    const own = await aTask(1891)
+    const merged = await aPass(own.id, 'builder', minute(1))
+    const other = await aTask(1892)
+    const before = await aPass(other.id, 'builder', minute(2))
+    await configWatch(own.id, 'beef0001234567', minute(3), {
+      status: 'reverted',
+      revertUrl: 'https://github.com/o/outcome/pull/9',
+      endedAt: minute(8),
+    })
+    const under = [
+      await aPass(other.id, 'builder', minute(4)),
+      await aPass(other.id, 'reviewer', minute(5)),
+    ]
+    const after = await aPass(other.id, 'builder', minute(9))
+
+    const queuedRuns = await tagRevertedConfigurations(getDb(), minute(10))
+    expect(queuedRuns).toEqual([merged, ...under])
+    expect(queuedRuns).not.toContain(before)
+    expect(queuedRuns).not.toContain(after)
+    expect(queued.map((q) => q.input)).toEqual(
+      [merged, ...under].map((runId) => ({ runId, tags: ['reverted'] })),
+    )
+    expect(await tagRevertedConfigurations(getDb(), minute(11))).toEqual([])
+
+    await runQueued()
+    expect(tagged).toEqual([merged, ...under].map((id) => `${traceIdOf(id)}: reverted`))
+  })
+
+  it('a configuration watch that is clear, or whose revert was not opened, tags nothing', async () => {
+    const own = await aTask(1891)
+    await configWatch(own.id, 'beef0001234567', minute(1), { status: 'clear', endedAt: minute(8) })
+    await configWatch(own.id, 'beef0001234568', minute(2), {
+      status: 'reverted',
+      endedAt: minute(8),
+    })
+    await aPass(own.id, 'builder', minute(4))
+    expect(await tagRevertedConfigurations(getDb(), minute(10))).toEqual([])
+  })
 })
+
+const configWatch = (
+  taskId: number,
+  sha: string,
+  integratedAt: Date,
+  end: { status: 'reverted' | 'clear'; revertUrl?: string; endedAt: Date } | undefined = undefined,
+) =>
+  getDb()
+    .insert(configurationWatch)
+    .values({
+      taskId,
+      repository: 'getloopscale/loopfactory',
+      issueNumber: 1891,
+      sha,
+      pullRequestNumber: 9,
+      integratedAt,
+      startedAt: integratedAt,
+      ...(end ?? {}),
+    })
 
 const revert = (taskId: number, at: Date) =>
   getDb()

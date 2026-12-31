@@ -102,6 +102,7 @@ async function askOne(
     scorer: scorer.key,
     ...judge,
     evaluatorName: name,
+    destination: deps.looptrace.destination,
     fromAt: period.from,
     toAt: period.to,
     createdAt: deps.now,
@@ -170,8 +171,9 @@ async function askOne(
 /**
  * Asks LoopTrace for the calibration of each scorer's judge as it is now, of the judge's own evaluator and, for a
  * judge on Decisions with a key variable configured, of the native evaluator LoopTrace runs by itself (#1744), which
- * the pass creates or puts back first. Each evaluator is asked at most once every `ASK_EVERY_MS`, and every answer is kept, and every request
- * that got none with why, under the evaluator's own name.
+ * the pass creates or puts back first. Each evaluator is asked at most once every `ASK_EVERY_MS` of the same LoopTrace:
+ * a request to another one holds nothing back, so a move to another LoopTrace asks there on its first pass (#1884).
+ * Every answer is kept, and every request that got none with why, under the evaluator's own name and its LoopTrace.
  */
 export async function askLoopTrace(deps: {
   db: Database
@@ -194,7 +196,7 @@ export async function askLoopTrace(deps: {
         .from(scorerLooptraceCalibration)
         .where(
           and(
-            forJudge(scorer.key, judge),
+            forJudge(scorer.key, judge, deps.looptrace.destination),
             eq(scorerLooptraceCalibration.evaluatorName, asked.name),
           ),
         )
@@ -202,6 +204,73 @@ export async function askLoopTrace(deps: {
         .limit(1)
       if (last && deps.now.getTime() - last.createdAt.getTime() < ASK_EVERY_MS) continue
       await askOne(deps, scorer, judge, asked)
+    }
+  }
+  await retirePastNatives(deps)
+}
+
+/**
+ * The native evaluators of past judges that still run on their own (#1885): a `decisions` evaluator named
+ * `<scorer>_native_<hash>` for a scorer whose current judge's native evaluator is another one, or that has none.
+ * LoopTrace queues a job for every evaluator that runs on its own, so each of these still spends the key.
+ */
+export function pastNativeEvaluators(
+  listed: readonly EvaluatorAnswer[],
+  currentNative: (scorer: ScorerKey) => string | undefined,
+): EvaluatorAnswer[] {
+  return listed.filter((evaluator) => {
+    if (evaluator.kind !== 'decisions' || evaluator.autoEnabled !== true) return false
+    const scorer = SCORERS.find((s) =>
+      new RegExp(`^${s.key}_native_[0-9a-f]{8}$`).test(evaluator.name),
+    )
+    return scorer !== undefined && evaluator.name !== currentNative(scorer.key)
+  })
+}
+
+/**
+ * Stops the native evaluators of past judges from running on their own (#1885), so LoopTrace holds one per scorer
+ * that does: the current judge's. Each stays, with its verdicts, and is never deleted. A LoopTrace that does not
+ * answer is logged and the pass goes on: the next one tries again.
+ */
+async function retirePastNatives(deps: {
+  looptrace: LoopTraceJudges
+  current: CurrentJudge
+  rate: (scorer: ScorerKey) => number
+}): Promise<void> {
+  const current = new Map(
+    SCORERS.map((scorer) => [
+      scorer.key,
+      evaluatorsToAsk(
+        scorer,
+        deps.current(scorer.key),
+        deps.rate(scorer.key),
+        deps.looptrace.judgeKeyEnv,
+      ).find((asked) => asked.kind === 'native')?.name,
+    ]),
+  )
+  const currentNative = (key: ScorerKey) => current.get(key)
+  const logged = (evaluator: string | undefined, error: unknown) => {
+    if (!(error instanceof LoopTraceUnreached)) throw error
+    console.error(
+      JSON.stringify({
+        event: 'looptrace_native_retire_unreached',
+        evaluator,
+        reason: message(error).slice(0, 600),
+      }),
+    )
+  }
+  let listed: EvaluatorAnswer[]
+  try {
+    listed = await deps.looptrace.listEvaluators()
+  } catch (error) {
+    logged(undefined, error)
+    return
+  }
+  for (const past of pastNativeEvaluators(listed, currentNative)) {
+    try {
+      await deps.looptrace.stopAutoRun(past.id)
+    } catch (error) {
+      logged(past.name, error)
     }
   }
 }
@@ -216,6 +285,8 @@ export async function recordNativeUnread(
     scorer: ScorerKey
     judge: JudgeIdentity
     evaluatorName: string
+    /** The LoopTrace that was asked (`LoopTraceJudges.destination`). */
+    destination: string
     period: { from: Date; to: Date }
     reason: string
     now: Date
@@ -234,6 +305,7 @@ export async function recordNativeUnread(
     scorer: read.scorer,
     ...read.judge,
     evaluatorName: read.evaluatorName,
+    destination: read.destination,
     fromAt: read.period.from,
     toAt: read.period.to,
     createdAt: read.now,
@@ -242,11 +314,16 @@ export async function recordNativeUnread(
   })
 }
 
-const forJudge = (scorer: ScorerKey, judge: JudgeIdentity) =>
+/**
+ * The requests for a scorer's judge made to one LoopTrace (#1884): a request to another one, or one recorded before
+ * the destination was kept, neither holds back nor decides anything here.
+ */
+const forJudge = (scorer: ScorerKey, judge: JudgeIdentity, destination: string) =>
   and(
     eq(scorerLooptraceCalibration.scorer, scorer),
     eq(scorerLooptraceCalibration.judgeModel, judge.judgeModel),
     eq(scorerLooptraceCalibration.fingerprint, judge.fingerprint),
+    eq(scorerLooptraceCalibration.destination, destination),
   )
 
 /** How far back the requests read for a scorer go: a day of hourly requests and then some. */
@@ -265,6 +342,7 @@ const NATIVE_PATTERN = '%\\_native\\_%'
 async function standings(
   db: Database,
   current: CurrentJudge,
+  destination: string,
   which: (scorer: ScorerKey, judge: JudgeIdentity) => SQL | undefined,
 ): Promise<Map<ScorerKey, LoopTraceStanding>> {
   const out = new Map<ScorerKey, LoopTraceStanding>()
@@ -273,7 +351,7 @@ async function standings(
     const rows = await db
       .select()
       .from(scorerLooptraceCalibration)
-      .where(and(forJudge(scorer.key, judge), which(scorer.key, judge)))
+      .where(and(forJudge(scorer.key, judge, destination), which(scorer.key, judge)))
       .orderBy(desc(scorerLooptraceCalibration.id))
       .limit(RECENT)
     const newest = rows[0]
@@ -290,19 +368,23 @@ async function standings(
  * For each scorer, where its judge as it is now stands in LoopTrace, by the evaluator that holds the verdicts the
  * factory sends: this one decides whether the scorer files. A request LoopTrace did not answer never replaces an
  * answer it gave the same judge, so a LoopTrace that goes down keeps its last word. A native evaluator's requests
- * (#1744) are never read here: they measure LoopTrace's own judge and file nothing.
+ * (#1744) are never read here: they measure LoopTrace's own judge and file nothing. Only the requests made to
+ * `destination`, the LoopTrace the factory is on, are read: an answer from another one never decides (#1884).
  */
-export const loopTraceStandings = (db: Database, current: CurrentJudge) =>
-  standings(db, current, () =>
+export const loopTraceStandings = (db: Database, current: CurrentJudge, destination: string) =>
+  standings(db, current, destination, () =>
     or(
       isNull(scorerLooptraceCalibration.evaluatorName),
       notLike(scorerLooptraceCalibration.evaluatorName, NATIVE_PATTERN),
     ),
   )
 
-/** For each scorer, where the native evaluator of its judge as it is now stands in LoopTrace (#1744), to show only. */
-export const nativeStandings = (db: Database, current: CurrentJudge) =>
-  standings(db, current, (scorer, judge) =>
+/**
+ * For each scorer, where the native evaluator of its judge as it is now stands in the LoopTrace at `destination`
+ * (#1744, #1884).
+ */
+export const nativeStandings = (db: Database, current: CurrentJudge, destination: string) =>
+  standings(db, current, destination, (scorer, judge) =>
     eq(scorerLooptraceCalibration.evaluatorName, nativeEvaluatorName(scorer, judge)),
   )
 
@@ -386,13 +468,15 @@ export async function nativeRuns(db: Database): Promise<Map<string, NativeRun>> 
 }
 
 /**
- * For each scorer, when LoopTrace answered for the native evaluator of its judge as it is now over the last
- * `LOOPTRACE_ALONE_DAYS` days (#1746): `answeredStreak` reads them to tell whether its factory calibration still counts.
+ * For each scorer, when the LoopTrace at `destination` answered for the native evaluator of its judge as it is now
+ * over the last `LOOPTRACE_ALONE_DAYS` days (#1746, #1884): `answeredStreak` reads them to tell whether its factory
+ * calibration still counts.
  */
 export async function answeredDays(
   db: Database,
   current: CurrentJudge,
   now: Date,
+  destination: string,
 ): Promise<Map<ScorerKey, Date[]>> {
   const since = new Date(now.getTime() - LOOPTRACE_ALONE_DAYS * 86_400_000)
   const out = new Map<ScorerKey, Date[]>()
@@ -403,7 +487,7 @@ export async function answeredDays(
       .from(scorerLooptraceCalibration)
       .where(
         and(
-          forJudge(scorer.key, judge),
+          forJudge(scorer.key, judge, destination),
           eq(scorerLooptraceCalibration.evaluatorName, nativeEvaluatorName(scorer.key, judge)),
           eq(scorerLooptraceCalibration.outcome, 'answered'),
           gte(scorerLooptraceCalibration.createdAt, since),
