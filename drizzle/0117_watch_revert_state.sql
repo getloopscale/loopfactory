@@ -1,0 +1,1 @@
+ALTER TABLE "watch" ADD COLUMN "revert_state" text;

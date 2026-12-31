@@ -1,0 +1,85 @@
+diff --git a/dist/start-6NKZ2AQ5.js b/dist/start-6NKZ2AQ5.js
+index b956397d5a8a161350639e893330236f6b3833da..9e81c8dc22370cb245150d0435308d595a82a231 100644
+--- a/dist/start-6NKZ2AQ5.js
++++ b/dist/start-6NKZ2AQ5.js
+@@ -118,6 +118,9 @@ import {
+ import "./chunk-FGH5RPZT.js";
+ import "./chunk-ESXKOFZ2.js";
+ import "./chunk-3KZ6MF2E.js";
++import {
++  scanRoutes
++} from "./chunk-YKNFDPVF.js";
+ 
+ // src/cli/commands/start/index.ts
+ import { existsSync as existsSync3, readFileSync as readFileSync4 } from "fs";
+@@ -1001,6 +1004,43 @@ function loadAssetsMap(path) {
+   }
+ }
+ 
++// patch (loopfactory #1969): the HTML fallback answered 200 for any address, so an address that is no page
++// showed the app's not-found page with HTTP 200. It still sends the panel, with 404 when no page matches.
++function pagePathMatcher(tree) {
++  const matches = (node, segments) => {
++    if (segments.length === 0) return Boolean(node.page);
++    const [head, ...rest] = segments;
++    for (const child of node.children) {
++      if (child.dynamic?.catchAll) {
++        if (child.page) return true;
++        continue;
++      }
++      if (child.dynamic ? head !== "" : child.segment === head) {
++        if (matches(child, rest)) return true;
++      }
++    }
++    return false;
++  };
++  return (url) => {
++    let pathname;
++    try {
++      pathname = decodeURIComponent(new URL(url, "http://localhost").pathname);
++    } catch {
++      return false;
++    }
++    const segments = pathname.split("/").filter((segment) => segment !== "");
++    return matches(tree, segments);
++  };
++}
++function pageMatcherFor(appDir) {
++  if (!existsSync3(appDir)) return void 0;
++  try {
++    return pagePathMatcher(scanRoutes(appDir));
++  } catch {
++    return void 0;
++  }
++}
++
+ // src/cli/commands/start/request-handler.ts
+ async function tryServeReserved(ctx, url, res) {
+   const pathname = new URL(url, "http://localhost").pathname;
+@@ -1152,7 +1192,7 @@ function createRequestHandler(ctx) {
+         if (tryServeCustom404(handlerCtx)) return;
+         if (await handleSsrStreaming(ctx, req, res, url, nonce)) return;
+         if (await handleSsrSync(ctx, res, url, nonce)) return;
+-        res.writeHead(200, { "Content-Type": "text/html" });
++        res.writeHead(ctx.isPage === void 0 || ctx.isPage(url) ? 200 : 404, { "Content-Type": "text/html" });
+         res.end(ctx.indexHtml);
+       } catch (err) {
+         handleFatalError(ctx, res, err);
+@@ -1351,6 +1391,7 @@ async function startCommand(options) {
+       htmlTail: ssr.htmlTail,
+       assetsMap,
+       indexHtml,
++      isPage: pageMatcherFor(resolve4(cwd, config.appDir)),
+       custom500Html,
+       // M7-2 liveness, plus readiness from loopzero.config.ts: the `ready` probe and the job backend's
+       // ping. Liveness alone left `/__loopzero/ready` at 200 with the database down (#1071).
+@@ -1411,6 +1452,9 @@ function installShutdown(server, config, durable, background) {
+   });
+ }
+ export {
++  createRequestHandler,
++  pageMatcherFor,
++  pagePathMatcher,
+   resolveSsrEntry,
+   startCommand
+ };
