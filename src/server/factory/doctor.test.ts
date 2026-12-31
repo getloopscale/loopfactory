@@ -1142,11 +1142,32 @@ it('links a low OpenRouter balance to the account without offering automatic rep
     readOf({ balance: 1.15, minimum: 5, allowance: null, configured: [], available: [] }),
   )
   expect(item).toMatchObject({
-    status: 'blocked',
+    status: 'warn',
     canRepair: false,
     link: 'https://openrouter.ai/settings/credits',
   })
   expect(item.cause).toContain('1.15')
+})
+
+it.each([0, -0.25])('blocks on an OpenRouter balance of %s', (balance) => {
+  const item = assistantProviderItem(
+    readOf({ balance, minimum: 5, allowance: null, configured: [], available: [] }),
+  )
+  expect(item).toMatchObject({ status: 'blocked', say: { code: 'openrouter_low' } })
+})
+
+it('blocks on a missing model even when the OpenRouter balance is only low', () => {
+  const item = assistantProviderItem(
+    readOf({
+      balance: 1.15,
+      minimum: 5,
+      allowance: null,
+      configured: ['example/gone'],
+      available: [],
+    }),
+  )
+  expect(item).toMatchObject({ status: 'blocked', say: { code: 'openrouter_low' } })
+  expect(item.cause).toContain('example/gone')
 })
 
 describe('loopTraceItem', () => {
