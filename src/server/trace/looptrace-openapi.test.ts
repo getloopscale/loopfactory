@@ -3,7 +3,13 @@ import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { engineRoutePath, RECORDED_LOOPTRACE, TRACE_ROUTES, type TraceRoute } from './contract'
+import {
+  engineRoutePath,
+  RECORDED_LOOPTRACE,
+  RECORDED_OPENAPI_FILE,
+  TRACE_ROUTES,
+  type TraceRoute,
+} from './contract'
 import { calibrationAsk } from '../scoring/looptrace-calibration'
 import { scorerOf } from '../scoring/scorers'
 import {
@@ -13,7 +19,7 @@ import {
   evaluatorsListSchema,
   runResultSchema,
 } from './evaluators'
-import { listItemSchema } from './search'
+import { listItemSchema, traceNodeShape } from './search'
 
 /**
  * LoopTrace's own `/openapi.json` at loop-trace `v0.72.1` (released 2026-12-28), built by its
@@ -23,7 +29,7 @@ import { listItemSchema } from './search'
  * recorded document lists it.
  */
 const document = JSON.parse(
-  readFileSync(join(__dirname, '../../test/recorded/looptrace-c2702b1-openapi.json'), 'utf8'),
+  readFileSync(join(__dirname, '../../test/recorded', RECORDED_OPENAPI_FILE), 'utf8'),
 ) as {
   paths: Record<string, Record<string, unknown>>
   components: { schemas: Record<string, Schema> }
@@ -73,11 +79,17 @@ describe("the routes the factory calls are in LoopTrace's OpenAPI document", () 
   })
 
   it.each(routes.filter(([, r]) => r.reads))('%s answers every field the factory reads', (_, r) => {
-    const ok = (
+    const status = r.reads!.status ?? '200'
+    const answer = (
       document.paths[engineRoutePath(r.path)]![r.method.toLowerCase()] as {
-        responses: { '200': { content: { 'application/json': { schema: Schema } } } }
+        responses: Record<string, { content?: { 'application/json'?: { schema: Schema } } }>
       }
-    ).responses['200'].content['application/json'].schema
+    ).responses[status]
+    expect(
+      answer?.content?.['application/json'],
+      `${r.path} documents no ${status} answer`,
+    ).toBeDefined()
+    const ok = answer!.content!['application/json']!.schema
     // A route the document gives no schema for is read against the component LoopTrace builds its answer from.
     if (ok.$ref) expect(ok.$ref).toBe(`#/components/schemas/${r.reads!.component}`)
     const documented = propertiesAt(r.reads!.component, r.reads!.at)
@@ -142,6 +154,10 @@ describe("the routes the factory calls are in LoopTrace's OpenAPI document", () 
     expect(update.responses['200'].content['application/json'].schema.$ref).toBe(
       '#/components/schemas/EvaluatorRecord',
     )
+  })
+
+  it('the span tree is read with exactly the fields the contract declares (#1929)', () => {
+    expect(Object.keys(traceNodeShape).sort()).toEqual([...TRACE_ROUTES.detail.reads.fields].sort())
   })
 
   it('a run is read with exactly the fields the contract declares (#1754)', () => {
