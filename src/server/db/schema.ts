@@ -593,11 +593,16 @@ export const watch = pgTable('watch', {
     .default('watching'),
   /** The revert pull request, once the factory opened one. */
   revertUrl: text('revert_url'),
+  /** The revert pull request's state as GitHub last reported it, read by `watch-main` (#1965). */
+  revertState: text('revert_state', { enum: ['open', 'merged', 'closed'] }),
   /** Why the watch ended the way it did: the failing checks, a refused revert, a silent main. */
   detail: text('detail'),
   startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
   endedAt: timestamp('ended_at', { withTimezone: true }),
-  /** When a person said they dealt with a red main, so it leaves the inbox. */
+  /**
+   * When a person said they dealt with a red main, or when a later release of the same branch passed its watch
+   * (`endRecoveredWatches`, which says so in `detail`), so it leaves the inbox.
+   */
   acknowledgedAt: timestamp('acknowledged_at', { withTimezone: true }),
 })
 

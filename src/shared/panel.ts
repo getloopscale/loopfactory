@@ -135,6 +135,18 @@ const JOB_LEASE_EXPIRED = /\bjob lease expired before the run finished\b/i
 const TRUST_GUARD_DOWN =
   /trust layer's guard could not be reached|trust layer's decisions for the pass could not be read/i
 
+ * The trust layer's guard gave no answer the factory reads (`GuardUnreached` in `trust/guard.ts`), so a text was
+ * not posted: retried like a GitHub outage (#1956). A post it blocked under a policy is not this one.
+ */
+const TRUST_GUARD_UNREACHED = /\bthe trust layer's guard was not reached\b/i
+
+/**
+ * A post the trust layer's guard blocked under a policy (`GuardBlocked` in `trust/guard.ts`, #1956). Waiting does not
+ * change the policy, so it goes to the owner: read before the environment's patterns, so no word of a policy or of
+ * the step around it makes it look like an outage.
+ */
+const TRUST_GUARD_BLOCKED = /\bthe trust layer blocked this post under the policy\b/i
+
 const ENVIRONMENT = {
   test: (error: string) =>
     TRUST_GUARD_DOWN.test(error) ||
@@ -146,6 +158,7 @@ const ENVIRONMENT = {
     SANDBOX_NOT_FOUND.test(error) ||
     HARNESS_INSTALL.test(error) ||
     JOB_LEASE_EXPIRED.test(error) ||
+    TRUST_GUARD_UNREACHED.test(error) ||
     SANDBOX_LIMIT.test(error),
 }
 
@@ -169,6 +182,8 @@ export const WORKER_STOPPED = 'the worker that ran this job stopped'
 /** From the detail the factory recorded when a task failed. */
 export function retryableFailure(detail: Record<string, unknown> | null | undefined): Retryable {
   if (!detail) return null
+  if (detail.policyBlocked) return null
+  if (typeof detail.error === 'string' && TRUST_GUARD_BLOCKED.test(detail.error)) return null
   if (detail.quota === true) return 'quota'
   if (Array.isArray(detail.blockedBy) && detail.blockedBy.length > 0) return 'blocked'
   if (failsOnBase(detail.baseRed)) return 'base'
@@ -528,6 +543,12 @@ export type PullRequestCi = {
   checks: { name: string; state: CiState; url: string | null }[]
 }
 
+/**
+ * What the Cockpit reads (`GET /api/panel/tasks?delivered=N`): every task still on the line, the latest N
+ * delivered ones, and how many tasks were delivered in all (#1967).
+ */
+export type CockpitTasks = { tasks: TaskCard[]; deliveredTotal: number }
+
 export type TaskCard = {
   id: number
   repository: string
@@ -582,6 +603,11 @@ export type TaskCard = {
   returned: Returned | null
   /** Where a queued task stands in the line of runs and why the scheduler put it there; null once it left `intake`. */
   queue: QueueView | null
+  /**
+   * The evaluation of the task's held agent configuration (`evaluate-change`): running since when, or waiting at
+   * which place behind the other evaluations. Null or absent when no evaluation of it is live.
+   */
+  evaluation?: EvaluationView | null
   /**
    * Delivered without a pull request: the agent changed nothing, the checks passed at the commit and the
    * reviewer confirmed the code already does what the issue asks. The factory closed the issue.
@@ -644,6 +670,13 @@ export type QueueView = {
   /** The scheduler's verdict on the issue, when it judged it. */
   readiness: { verdict: 'ready' | 'needs_refinement' | 'blocked'; missing: string } | null
 }
+
+/**
+ * An evaluation of held configuration (#1968): running, since its first lease, or waiting at a place from 1 among
+ * the evaluations not yet started. Evaluations run one at a time, so place 1 runs once the running one ends.
+ */
+export type EvaluationView =
+  { state: 'running'; since: string } | { state: 'waiting'; position: number }
 
 /** A release that waits for the release branch's required checks, or why it did not happen. */
 export type ReleaseWaitView = {
@@ -1101,6 +1134,7 @@ export type DoctorItemId =
   | 'assistant_provider'
   | 'looptrace'
   | 'trust'
+  | 'trust_guard'
   | 'agent_guide'
   | 'lockfile'
   | 'test_entry'

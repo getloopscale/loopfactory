@@ -11,6 +11,7 @@ import { redactSecrets } from '../factory/transcript'
 import { limitOf } from '../trace/rate-limit'
 
 import {
+  TRUST_DELETE_TOKEN_VARIABLE,
   TRUST_ROUTES,
   TRUST_TOKEN_VARIABLE,
   trustBase,
@@ -23,21 +24,46 @@ import {
 /** How long one call may take before it is given up. */
 export const TRUST_TIMEOUT_MS = 4000
 
-/** Removes the key the factory holds, and any console key, from a text that may leave the process. */
+/** Removes the keys the factory holds, and any console key, from a text that may leave the process. */
 function clean(text: string, env: TrustEnv): string {
-  const token = env[TRUST_TOKEN_VARIABLE]?.trim()
-  const without = token ? text.split(token).join('[redacted]') : text
+  let without = text
+  for (const variable of [TRUST_TOKEN_VARIABLE, TRUST_DELETE_TOKEN_VARIABLE]) {
+    const token = env[variable]?.trim()
+    if (token) without = without.split(token).join('[redacted]')
+  }
   return redactSecrets(without)
+}
+
+const refusal = z.object({
+  code: z.string().optional(),
+  error: z.union([z.string(), z.object({ code: z.string().optional() }).passthrough()]).optional(),
+})
+
+/** The service's code in a refusal (`{ code }` or `{ error: { code } }`, or `{ error: 'CODE' }`), if it names one. */
+function codeOf(text: string): string | undefined {
+  let body: unknown
+  try {
+    body = JSON.parse(text)
+  } catch {
+    return undefined
+  }
+  const parsed = refusal.safeParse(body)
+  if (!parsed.success) return undefined
+  const { code, error } = parsed.data
+  if (code) return code
+  if (typeof error === 'string') return /^[A-Z][A-Z0-9_]*$/.test(error) ? error : undefined
+  return error?.code
 }
 
 /**
  * The trust layer gave no answer the factory reads: down, refused, or answered in another shape. `status` is the
- * HTTP status of a refusal, undefined when no answer came.
+ * HTTP status of a refusal, undefined when no answer came; `code` the service's code in a refusal (`INVALID_SPEC`).
  */
 export class TrustUnreached extends Error {
   constructor(
     message: string,
     readonly status?: number,
+    readonly code?: string,
   ) {
     super(message)
     this.name = 'TrustUnreached'
@@ -69,6 +95,8 @@ export type TrustCallOptions = {
   params?: Record<string, string>
   body?: unknown
   now?: Date
+  /** Refusals whose JSON answer the caller reads, besides a 2xx (the guard's 422). */
+  accept?: readonly number[]
 }
 
 /** Sends one route and answers its JSON. Throws `TrustOff`, `TrustRateLimited` or `TrustUnreached`. */
@@ -76,18 +104,31 @@ export async function trustCall(
   route: TrustRoute,
   options: TrustCallOptions = {},
 ): Promise<unknown> {
+  return (await trustAnswer(route, options)).body
+}
+
+/**
+ * Sends one route and answers its status and JSON: a 2xx, or a status the caller listed in `accept`. Throws
+ * `TrustOff`, `TrustRateLimited` or `TrustUnreached` (with the status of a refusal) otherwise.
+ */
+export async function trustAnswer(
+  route: TrustRoute,
+  options: TrustCallOptions = {},
+): Promise<{ status: number; body: unknown }> {
   const env = options.env ?? process.env
   const send = options.send ?? fetch
   const base = trustBase(env)
   if (!base) throw new TrustOff()
   const url = trustUrl(base, route, options.params)
   const where = `${route.method} ${url}`
+  // A DELETE with no delete key throws here, before anything is sent.
+  const authorization = trustHeaders(env, route)
   let response: Response
   try {
     response = await send(url, {
       method: route.method,
       headers: {
-        ...trustHeaders(env),
+        ...authorization,
         accept: 'application/json',
         ...(options.body === undefined ? {} : { 'content-type': 'application/json' }),
       },
@@ -101,15 +142,20 @@ export async function trustCall(
   }
   const wait = limitOf(response.status, response.headers.get('retry-after'), options.now)
   if (wait !== undefined) throw new TrustRateLimited(response.status, wait)
-  if (!response.ok) {
-    const text = (await response.text().catch(() => '')).slice(0, 300)
+  if (!response.ok && !options.accept?.includes(response.status)) {
+    const whole = await response.text().catch(() => '')
+    const text = whole.slice(0, 300)
     throw new TrustUnreached(
       clean(`${where} answered ${response.status}${text ? `: ${text}` : ''}`, env),
       response.status,
+      codeOf(whole),
     )
   }
+  if (response.status === 204) return { status: response.status, body: undefined }
+  const body = await response.text().catch(() => '')
+  if (!body.trim()) return { status: response.status, body: undefined }
   try {
-    return await response.json()
+    return { status: response.status, body: JSON.parse(body) as unknown }
   } catch {
     throw new TrustUnreached(
       clean(`${where} answered something that is not JSON`, env),
@@ -173,4 +219,45 @@ export async function readTrustValidators(
     catalogVersion: parsed.data.catalogVersion,
     validators: parsed.data.validators,
   }
+}
+
+/** A validator as the factory declares it, and as `POST validators` creates it (#1958). */
+export type TrustValidatorSpec = { name: string; kind: string; pattern: string; action: string }
+
+/** What `POST validators:test` answers: a boolean `matched`, or the list of what matched. */
+const testAnswer = z.object({
+  matched: z.boolean().optional(),
+  matches: z.array(z.unknown()).optional(),
+})
+
+/** Whether the service's run of a spec on a sample matches it. A refusal (`INVALID_SPEC`) throws `TrustUnreached`. */
+export async function testTrustValidator(
+  spec: TrustValidatorSpec,
+  sample: string,
+  options: TrustCallOptions = {},
+): Promise<boolean> {
+  const route = TRUST_ROUTES.testValidator
+  const parsed = testAnswer.safeParse(
+    await trustCall(route, { ...options, body: { validator: spec, sample } }),
+  )
+  if (!parsed.success) {
+    throw new TrustUnreached(`${route.method} ${route.path} answered in another shape`)
+  }
+  return parsed.data.matched ?? (parsed.data.matches ?? []).length > 0
+}
+
+/** Creates one validator. */
+export async function createTrustValidator(
+  spec: TrustValidatorSpec,
+  options: TrustCallOptions = {},
+): Promise<void> {
+  await trustCall(TRUST_ROUTES.createValidator, { ...options, body: spec })
+}
+
+/** Deletes one validator by name; goes with the delete key, and throws `TrustDeleteKeyMissing` without it. */
+export async function deleteTrustValidator(
+  name: string,
+  options: TrustCallOptions = {},
+): Promise<void> {
+  await trustCall(TRUST_ROUTES.deleteValidator, { ...options, params: { name } })
 }

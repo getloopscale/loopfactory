@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { CoordinatorActionView, InboxItem, PulseReport, TaskCard } from '../../shared/panel'
 import { card, decision, inboxItem, refusal, servePanel } from '../../test/cockpit-fixtures'
+import { stateOf } from '../lib/cockpit'
 import { en } from '../lib/copy/en'
+import { announceChange } from '../lib/live'
 import { WidthContext, type WidthClass } from '../lib/media'
 
 import Page from './page'
@@ -23,20 +25,27 @@ const PULSE: PulseReport = {
   working: 1,
 }
 
+/** What the page asks for: the tasks on the line and the six latest deliveries, with their total. */
+const TASKS = '/api/panel/tasks?delivered=6'
+const delivered = (tasks: TaskCard[]) =>
+  tasks.filter((task) => stateOf(task, new Set()) === 'delivered').length
+
 /** Answers what the page reads; the crew and an open task get the server's 404. */
 function serve({
   tasks = [],
   items = [],
   actions = [],
   pulse = PULSE,
+  deliveredTotal,
 }: {
   tasks?: TaskCard[]
   items?: InboxItem[]
   actions?: CoordinatorActionView[]
   pulse?: PulseReport
+  deliveredTotal?: number
 } = {}) {
   servePanel({
-    '/api/panel/tasks': { tasks },
+    [TASKS]: { tasks, deliveredTotal: deliveredTotal ?? delivered(tasks) },
     '/api/panel/inbox': { items },
     '/api/panel/pulse': pulse,
     '/api/panel/coordinator': { actions },
@@ -83,7 +92,7 @@ describe('the floor', () => {
 
   it('shows the error of a read that failed', async () => {
     servePanel({
-      '/api/panel/tasks': refusal('the tasks are out'),
+      [TASKS]: refusal('the tasks are out'),
       '/api/panel/inbox': { items: [] },
     })
 
@@ -132,6 +141,25 @@ describe('the floor', () => {
     show()
 
     expect((await section('moving')).getByText(en.cockpit.waitsMerge)).toBeDefined()
+  })
+
+  it('says a task whose held configuration is evaluated, with when it started, or its place in line', async () => {
+    const started = new Date(Date.now() - 67 * 60_000).toISOString()
+    serve({
+      tasks: [
+        card({ id: 1, stage: 'pr', evaluation: { state: 'running', since: started } }),
+        card({ id: 2, stage: 'pr', evaluation: { state: 'waiting', position: 1 } }),
+      ],
+    })
+
+    show()
+
+    const moving = await section('moving')
+    expect(moving.getByText('Evaluating its held configuration, started 1h ago')).toBeDefined()
+    expect(
+      moving.getByText('Waits for the evaluation of its held configuration, place 1 in line'),
+    ).toBeDefined()
+    expect(moving.queryByText(en.cockpit.waitsMerge)).toBeNull()
   })
 
   it('says what holds a task on the line when something does', async () => {
@@ -242,6 +270,53 @@ describe('the floor', () => {
     expect(delivered.getAllByRole('listitem')).toHaveLength(6)
     const all = delivered.getByRole('link', { name: en.cockpit.delivered.all(7) })
     expect(all.getAttribute('href')).toBe('/engineering')
+  })
+
+  it('counts every delivery from the total of the server while listing six', async () => {
+    serve({
+      tasks: Array.from({ length: 6 }, (_, index) =>
+        card({ id: index + 1, stage: 'released', title: `Delivery ${index + 1}` }),
+      ),
+      deliveredTotal: 592,
+    })
+
+    show()
+
+    const delivered = await section('delivered')
+    expect(delivered.getAllByRole('listitem')).toHaveLength(6)
+    expect(delivered.getByRole('link', { name: en.cockpit.delivered.all(592) })).toBeDefined()
+  })
+
+  it('lists under the owner a delivered task the server left out, from its inbox item', async () => {
+    const task = card({ id: 9, stage: 'released', title: 'Old delivery asking' })
+    serve({ tasks: [], deliveredTotal: 40, items: [inboxItem(task, { kind: 'question' })] })
+
+    show()
+
+    expect((await section('owner')).getByText('Old delivery asking')).toBeDefined()
+  })
+
+  it('keeps the last list with a note when a read fails', async () => {
+    let reads = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const path = String(url)
+        if (path === TASKS)
+          return ++reads === 1
+            ? Response.json({ tasks: [card({ id: 1, title: 'Still here' })], deliveredTotal: 0 })
+            : refusal('Failed to fetch')
+        if (path === '/api/panel/inbox') return Response.json({ items: [] })
+        return Response.json({ error: 'not found' }, { status: 404 })
+      }),
+    )
+
+    show()
+    expect(await screen.findByText('Still here')).toBeDefined()
+    act(() => announceChange())
+
+    expect(await screen.findByText(en.cockpit.stale('Failed to fetch'))).toBeDefined()
+    expect(screen.getByText('Still here')).toBeDefined()
   })
 
   it('offers no link to the board when every delivery is shown', async () => {

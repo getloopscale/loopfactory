@@ -63,6 +63,7 @@ import type { IsolatedSandboxProvider } from './sandbox'
 import { openRouterFacts } from './openrouter-health'
 import { loopTraceFacts } from './looptrace-health'
 import { trustFacts } from './trust-health'
+import { readGuardUnreached } from '../trust/guard-store'
 import { loadRepoConfig, type RepoConfig } from './repo-config'
 import { ownMessage as message } from './error-message'
 
@@ -324,6 +325,7 @@ type RepositoryFacts = Omit<
   | 'openRouter'
   | 'loopTrace'
   | 'trust'
+  | 'trustGuard'
   | 'securityPass'
   | 'watchMonitors'
   | keyof Awaited<ReturnType<typeof readCodebase>>
@@ -540,6 +542,13 @@ function recipeDeclaresChecks(name: string, text: string, ref: string): Read<boo
   }
 }
 
+/** The last time the trust layer's guard was not reached, with how long ago (#1956). */
+async function readTrustGuard(db: Database) {
+  const failure = await readGuardUnreached(db)
+  if (!failure) return undefined
+  return { ...failure, ageMs: Date.now() - Date.parse(failure.at) }
+}
+
 /** Everything the doctor decides over for one repository, each fact read or said not to be. */
 export async function collectFacts(sources: DoctorSources, name: string): Promise<DoctorFacts> {
   const { db, github, api } = sources
@@ -554,6 +563,7 @@ export async function collectFacts(sources: DoctorSources, name: string): Promis
     openRouter,
     loopTrace,
     trust,
+    trustGuard,
     token,
     watchMonitors,
   ] = await Promise.all([
@@ -567,6 +577,7 @@ export async function collectFacts(sources: DoctorSources, name: string): Promis
     (sources.openRouter ?? openRouterFacts)(),
     (sources.loopTrace ?? loopTraceFacts)(),
     (sources.trust ?? trustFacts)(),
+    attempt(triedOf('trust_guard'), () => readTrustGuard(db)),
     attempt(
       triedOf('token', { repo: name }),
       async () => (await github.installationToken(name)).token,
@@ -585,6 +596,7 @@ export async function collectFacts(sources: DoctorSources, name: string): Promis
     watchMonitors,
     loopTrace,
     trust,
+    trustGuard,
     provider: sources.provider,
   }
   if (!token.read) {

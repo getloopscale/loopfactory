@@ -34,10 +34,13 @@ export type IssuesApi = {
 }
 
 import { refuseTracked } from '../work-source/tracker'
+import { guardOutput, type OutputGuard } from '../trust/guard'
 
 /** Runs on the factory host with an installation token for one repository. */
 export function createIssuesApi(
   plainFetch: FetchLike = (url, init) => fetch(url, init),
+  // Every text it publishes passes the trust layer's guard first (#1956); the identity with the trust layer off.
+  guard: OutputGuard = guardOutput,
 ): IssuesApi & {
   updateIssueComment(
     repo: string,
@@ -70,8 +73,10 @@ export function createIssuesApi(
 
   return {
     async createIssue(repo, token, issue) {
+      const title = await guard(issue.title)
+      const body = await guard(issue.body)
       const response = await expect(
-        await call(repo, token, '/issues', issue),
+        await call(repo, token, '/issues', { ...issue, title, body }),
         `creating an issue on ${repo}`,
         [201],
       )
@@ -122,8 +127,9 @@ export function createIssuesApi(
       )
     },
 
-    async updateIssueBody(repo, token, issueNumber, body) {
+    async updateIssueBody(repo, token, issueNumber, asked) {
       refuseTracked(repo, issueNumber, 'editing the body of')
+      const body = await guard(asked)
       await expect(
         await call(repo, token, `/issues/${issueNumber}`, { body }, 'PATCH'),
         `updating the body of ${repo}#${issueNumber}`,
@@ -131,9 +137,10 @@ export function createIssuesApi(
       )
     },
 
-    async updateIssueComment(repo, token, issueNumber, commentId, body) {
+    async updateIssueComment(repo, token, issueNumber, commentId, asked) {
       refuseTracked(repo, issueNumber, 'editing a comment on')
       if (!/^\d+$/.test(commentId)) throw new Error('Expected a numeric GitHub comment ID')
+      const body = await guard(asked)
       await expect(
         await call(repo, token, `/issues/comments/${commentId}`, { body }, 'PATCH'),
         `updating a comment on ${repo}#${issueNumber}`,

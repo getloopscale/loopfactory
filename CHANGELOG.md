@@ -41,6 +41,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The Requests page is laid out like Engineering, from the same parts: a metrics strip that shows the main figures on one line and opens on demand, a search and repository filter, eight lanes of the same width that fit a 1920 pixel screen, boxed cards with lighter buttons, and the page's trail in the top bar. Accepted still offers the older requests when no recent one is in it (#1990)
 - The LoopTrace dataset `loopfactory evals` holds only the cases the suite has. Each `pnpm evals:check` deletes the item of a case taken out of `evals/cases.json` and the held-out item of a case that became one of its cases, so a fixed case is never drawn as held out. A held-out item LoopTrace draws that the check holds no case for now fails the check with its id, instead of being left unmeasured. The factory's console key needs `observability:delete` for the deletes; without it they are logged as `eval_looptrace_prune_failed` and the check goes on (#1896)
 - The panel menu lists Requests before Engineering, in the open and the folded menu (#1857)
 - A judge's calibration on the Self-improvement page is no longer `insufficient` for one abstention. It is calibrated when it abstains on at most 10% of the entries and its false pass rate, counting each abstention on a pass that went badly as a false pass, is within the owner's limit (#1671)
@@ -183,6 +184,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- An address that is no page of the panel, such as /settings, now answers HTTP 404 while it still shows the "Page not found" page; it answered 200. `patches/loopzero@0.22.5.patch` holds the fix in `loopzero start` until LoopZero has it (#1969)
 - Work in `pr` that waits for its evaluation behind others, or while it runs, is no longer reported as stalled. The supervisor's finding made the coordinator retry the task, which rebuilt it and dropped the approval the evaluation was for (#1848)
 - A comment or review on a pull request that is already merged no longer sends its task back to the builder: a person who merged a handed-over pull request and then commented on it made the factory rebuild work already in the branch. The task is integrated from that merge, as before (#1849)
 - A chat request that fails with any status other than 401 or 403 now asks the owner to try again instead of showing the request path and the server's own reason, which could name a source file or an internal variable (#1830)

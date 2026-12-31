@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 
 import { businessColumn, shipmentOf } from '../../shared/business-board'
+import type { Stage } from '../../shared/panel'
 import type { Database } from '../db'
 import { businessRequest, question, stageEvent, task } from '../db/schema'
 
@@ -11,6 +12,7 @@ import type { RequestItem } from './notify'
 export async function requestItems(db: Database): Promise<RequestItem[]> {
   const rows = await db
     .select({
+      requestId: businessRequest.id,
       taskId: task.id,
       title: task.issueTitle,
       stage: task.stage,
@@ -21,7 +23,7 @@ export async function requestItems(db: Database): Promise<RequestItem[]> {
       answer: question.answer,
     })
     .from(task)
-    .innerJoin(
+    .leftJoin(
       businessRequest,
       and(
         eq(task.issueNumber, businessRequest.issueNumber),
@@ -53,16 +55,40 @@ export async function requestItems(db: Database): Promise<RequestItem[]> {
       ),
     )
     .where(and(eq(task.source, 'github'), inArray(task.stage, ['waiting', 'released'])))
+  return requestItemsOf(
+    rows.map((row) => ({ ...row, detail: row.detail as Record<string, unknown> | null })),
+  )
+}
+
+/** One task the push reads, with the request behind it when one was made on the board. */
+export type RequestRow = {
+  requestId: number | null
+  taskId: number
+  title: string
+  stage: Stage
+  personId: number | null
+  at: Date
+  detail: Record<string, unknown> | null
+  questionId: number | null
+  answer: string | null
+}
+
+/**
+ * The items the push sends for the requests made on the board, with the board's own rule (`businessColumn`): a
+ * question waiting for its answer, and a delivered request waiting for its requester. A task nobody requested is no
+ * request: what it ships is accepted when it ships, so nobody is told to accept it (#1980).
+ */
+export function requestItemsOf(rows: readonly RequestRow[]): RequestItem[] {
   const items: RequestItem[] = []
   for (const row of rows) {
-    const release = shipmentOf(
-      row.stage === 'released' ? (row.detail as Record<string, unknown>) : null,
-    )
+    const requested = row.requestId !== null
+    const release = shipmentOf(row.stage === 'released' ? row.detail : null)
     const column = businessColumn(
       { stage: row.stage, column: row.stage === 'waiting' ? 'waiting' : 'released' },
-      { shipped: release.shipped, answered: row.answer !== null },
+      { shipped: release.shipped, answered: row.answer !== null, requested },
     )
-    if (column === 'needs_answer' || column === 'to_accept') {
+    // A question of a task nobody requested reaches the owner through the inbox, not as a request.
+    if ((column === 'needs_answer' && requested) || column === 'to_accept') {
       items.push({
         taskId: row.taskId,
         personId: row.personId,
