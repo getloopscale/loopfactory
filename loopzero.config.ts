@@ -9,7 +9,7 @@ import { isServerOnly, isWorkerOnly, mainProcessCronLock } from './src/server/fa
 import { activateClient, BUILD_DIR, STAGE_DIR } from './src/server/ops/client-assets'
 import { retiredCredentials } from './src/server/panel/retired-credentials'
 import { traceBase, traceDeleteKeyCheck } from './src/server/trace/contract'
-import { trustCheck } from './src/server/trust/contract'
+import { trustCheck, trustDeleteKeyCheck } from './src/server/trust/contract'
 
 if (process.argv[2] === 'start' && !isWorkerOnly()) activateClient()
 
@@ -19,6 +19,8 @@ traceBase()
 traceDeleteKeyCheck()
 // A trust base outside the console contract, or a trust key that is not a console key, stops it too (#1955).
 trustCheck()
+// So does a trust delete key that is not a console key (#1958); an unset one only stops the validator sync's deletes.
+trustDeleteKeyCheck()
 // The shared panel token is gone (#1756): its staging variables stop the factory here, naming the key to set.
 retiredCredentials()
 
