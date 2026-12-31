@@ -229,6 +229,7 @@ import {
 import { Preparation } from './sandbox-prepared'
 import { enterRunStage, refuseUnlessRunMayRecord, TaskCancelled } from './stages'
 import { recordPass } from '../trace/record'
+import { reportEnforcement, type EnforcementEvent } from '../trust/enforcement'
 import { Transcript } from './transcript-store'
 import { answerPrompt, parseQuestion, questionComment } from './waiting'
 import { endLive, liveFor, type PassCall } from './live-conversation'
@@ -1287,6 +1288,8 @@ export class Run {
     state.current = 'waiting'
     const snapshotId = await this.sandbox.snapshot()
     let commentId: string
+    // A rewrite of the question by `plain()`, reported once the question is stored (#1960).
+    const rewrites: EnforcementEvent[] = []
     try {
       // The row first and the comment after, in one transaction: a row that cannot be stored posts no question
       // nobody would read the answer to, and a comment that fails leaves no row.
@@ -1310,7 +1313,10 @@ export class Run {
           row.repository,
           this.c.token,
           row.issueNumber,
-          questionComment(taskId, text),
+          questionComment(taskId, text, {
+            key: `question/${id}`,
+            to: (event) => rewrites.push(event),
+          }),
         )
         await tx.update(questionTable).set({ commentId: posted }).where(eq(questionTable.id, id))
         return posted
@@ -1319,6 +1325,7 @@ export class Run {
       await deps.sandbox.deleteSnapshot?.(snapshotId).catch(() => {})
       throw error
     }
+    rewrites.forEach(reportEnforcement)
     await enterRunStage(deps.db, taskId, 'waiting', {
       question: text,
       commentId,
@@ -4109,6 +4116,8 @@ export class Run {
       summary: outcome.summary,
       // `knowledge` is false only for a public issue by an untrusted author (`publicUntrusted`).
       untrusted: this.c.knowledge === false,
+      // Reported only when the comment is posted: a trial posts none (#1960).
+      report: held?.trial ? undefined : { key: `handoff/${taskId}/${sha}`, to: reportEnforcement },
     })
     if (!held?.trial)
       await api.commentOnIssue(row.repository, this.c.token, row.issueNumber, comment)

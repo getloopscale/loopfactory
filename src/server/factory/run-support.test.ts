@@ -26,6 +26,7 @@ import {
 import { heldFor } from './run'
 import { outcome, type Facts } from './transitions'
 import { en } from '../../app/lib/copy/en'
+import { enforcementEventSchema, type EnforcementEvent } from '../trust/enforcement'
 
 const failing = (times: number) => {
   let calls = 0
@@ -621,6 +622,26 @@ describe('handoffComment', () => {
     expect(decisionsOf(handoffComment({ ...base, facts: { stage: 'handoff' } }))).not.toContain(
       'approve',
     )
+  })
+
+  it('reports one public_text rewrite for an untrusted issue, without the text (#1960)', () => {
+    const events: EnforcementEvent[] = []
+    const report = { key: 'handoff/42/abc123', to: (e: EnforcementEvent) => events.push(e) }
+    const leaky = { ...base, reason: 'see <img src=x> at https://evil.example', untrusted: true }
+    // A trusted issue is not rewritten, so nothing is reported.
+    handoffComment({ ...leaky, untrusted: false, report })
+    expect(events).toEqual([])
+    handoffComment({ ...leaky, report })
+    expect(events).toHaveLength(1)
+    expect(enforcementEventSchema.parse(events[0])).toEqual(events[0])
+    expect(events[0]).toMatchObject({
+      kind: 'rewrite',
+      policy: 'public_text',
+      taskId: 42,
+      idempotencyKey: 'public_text/handoff/42/abc123',
+    })
+    const sent = JSON.stringify(events[0])
+    for (const part of ['img', 'evil.example', 'no test', 'a.ts']) expect(sent).not.toContain(part)
   })
 
   it('lists nothing for a stage that allows none of them', () => {

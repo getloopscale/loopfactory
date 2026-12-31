@@ -35,6 +35,8 @@ const TRIED: DoctorTriedSentences = {
     `ler as entregas dos monitores do LoopTrace das observações de configuração abertas de ${v.repo}`,
   looptrace: (v) => `ler a versão e a prontidão do LoopTrace atrás do Console em ${v.urls}`,
   trust: (v) => `ler a versão da camada de confiança atrás do Console em ${v.urls}`,
+  trust_events: (v) =>
+    `ler os eventos de aplicação de política do último dia da camada de confiança em ${v.urls}`,
   trust_guard: () => 'ler a última vez que a guarda da camada de confiança não respondeu',
 }
 
@@ -1446,6 +1448,21 @@ export const ptBR: Copy = {
       },
       ok_trust_off: {
         cause: () => 'A fábrica não chama a camada de confiança.',
+        repair: () => '',
+      },
+      ok_trust_events: {
+        cause: (v) =>
+          `A camada de confiança registrou estes eventos de aplicação de política no último dia, por política: ${v.counts}.`,
+        repair: () => '',
+      },
+      ok_trust_events_none: {
+        cause: () =>
+          'A camada de confiança não registrou nenhum evento de aplicação de política no último dia.',
+        repair: () => '',
+      },
+      ok_trust_events_off: {
+        cause: () =>
+          'A fábrica não relata eventos de aplicação de política: a camada de confiança está desligada.',
         repair: () => '',
       },
       trust_guard_failed: {

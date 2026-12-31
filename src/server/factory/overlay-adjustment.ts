@@ -12,6 +12,8 @@ import type {
 import { roles } from '../../shared/repository-configuration'
 import { skillRoles } from '../../shared/skills'
 
+import { enforcementEvent, type EnforcementEvent } from '../trust/enforcement'
+
 import { readOverlay } from './overlay'
 
 const name = z.string().trim().min(1).max(800)
@@ -210,6 +212,22 @@ export function decideApply(
       "overlay: on the factory's own repository only the owner applies an adjustment, after pnpm evals:check",
     )
   return applied(change, facts)
+}
+
+/**
+ * The enforcement event of a decision (#1960): one `overlay_gate` block when adjustment `id` was refused for
+ * loosening a gate, nothing otherwise. It names the adjustment, never the gate or what was proposed.
+ */
+export function enforcementOfDecision(
+  id: number,
+  decision: Decision,
+): EnforcementEvent | undefined {
+  if (decision.state !== 'refused' || decision.refusal.reason !== 'gate') return undefined
+  return enforcementEvent(
+    'overlay_gate',
+    { sessionId: `overlay-adjustment/${id}` },
+    `overlay-adjustment/${id}`,
+  )
 }
 
 function applied(change: OverlayChange, facts: AdjustmentFacts): Decision {
