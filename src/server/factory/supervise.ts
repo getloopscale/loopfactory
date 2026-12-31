@@ -1,17 +1,20 @@
-import { and, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
 import { codeSession, finding, lineIncident, question, stageEvent, task, watch } from '../db/schema'
 
 import { raiseFinding, type Found } from './findings'
+import { orphanedSnapshots } from './orphaned-snapshots'
 import { readPause } from './provider-pause-store'
 import { stalledQueues, type QueueFacts } from './queue-stall'
 import { reapSandboxes } from './reap-sandboxes'
 import { MAX_RUN_MS } from './run-limit'
 import type { ListedSandbox, ListedSnapshot } from './sandbox'
+import { dbSnapshotsSeen, type SnapshotsSeen } from './snapshots-seen'
 import { WATCH_WINDOW_MS } from './watch'
 
 export type { Found }
+export { snapshotAges, snapshotDetail } from './orphaned-snapshots'
 
 /** The stages in which a run is alive and should be producing events. */
 const WORKING = ['sandbox', 'plan', 'build', 'push', 'verify', 'review', 'pr'] as const
@@ -21,7 +24,10 @@ export type Limits = {
   stallMs: number
   /** How long a queued task, an answer or a revert may wait for the thing that should pick it up. */
   pickupMs: number
-  /** A snapshot younger than this may belong to a question still being written. */
+  /**
+   * A snapshot younger than this may belong to a question or a code session still being written. One older that
+   * nothing needs is reported and deleted.
+   */
   snapshotGraceMs: number
   /**
    * How long a repository's queued runs may wait with none of its runs started before the queue is said to be
@@ -41,7 +47,7 @@ const QUEUE_IDLE_MS = 15 * 60_000
 export const LIMITS: Limits = {
   stallMs: 45 * 60_000,
   pickupMs: 10 * 60_000,
-  snapshotGraceMs: 5 * 60_000,
+  snapshotGraceMs: 30 * 60_000,
   queueStallMs: QUEUE_STALL_MS,
   queueIdleMs: QUEUE_IDLE_MS,
 }
@@ -53,42 +59,18 @@ export type SuperviseDeps = {
   /** The snapshots the sandbox provider holds, when it can say. */
   listSnapshots?: () => Promise<ListedSnapshot[]>
   /**
-   * When this process first saw each snapshot whose provider gives no creation time, so the grace period runs
-   * from then. It lives in memory: after a restart the grace period starts over, which only delays a finding.
+   * When each snapshot whose provider gives no creation time was first seen, so the grace period runs from then.
+   * Kept in the database by default, so every process counts the same age and a restart keeps it (#1966).
    */
-  snapshotsSeen?: Map<string, number>
+  snapshotsSeen?: SnapshotsSeen
+  /** Frees a snapshot nothing needs, when the provider can. */
+  deleteSnapshot?: (id: string) => Promise<void>
   /** The sandboxes the account has up, and how to stop one, when the provider can. */
   listSandboxes?: () => Promise<ListedSandbox[]>
   killSandbox?: (id: string) => Promise<void>
 }
 
 const minutes = (ms: number) => Math.round(ms / 60_000)
-
-const SNAPSHOTS_SEEN = new Map<string, number>()
-
-/**
- * How old a snapshot is, as far as the supervisor can tell: from its creation time, or, when the provider
- * gives none, from the first time it was seen. Forgets the snapshots that are no longer listed.
- */
-export function snapshotAges(
-  snaps: readonly ListedSnapshot[],
-  now: number,
-  seen: Map<string, number>,
-): number[] {
-  const listed = new Set(snaps.map((s) => s.id))
-  for (const id of seen.keys()) if (!listed.has(id)) seen.delete(id)
-  return snaps.map((snap) => {
-    if (snap.createdAt) return now - snap.createdAt.getTime()
-    if (!seen.has(snap.id)) seen.set(snap.id, now)
-    return now - seen.get(snap.id)!
-  })
-}
-
-/** What a snapshot finding says, with its size only when the provider gave one. */
-export function snapshotDetail(sizeBytes: number | undefined): string {
-  const size = sizeBytes === undefined ? '' : ` of ${Math.round(sizeBytes / 1e6)} MB`
-  return `a snapshot${size} that no waiting question needs`
-}
 
 /** The jobs still in the queue (pending, locked or failed): finished ones are deleted. */
 async function queuedJobs(db: Database, name: string, field: string) {
@@ -319,9 +301,14 @@ export type Detected = {
   found: Found[]
   /** The checks that actually ran. A check that could not run says nothing about its findings. */
   checked: Set<Found['subject']>
+  /** The snapshots nothing needs past the grace period, which `supervise` deletes. */
+  deletable?: string[]
 }
 
-/** Everything wrong with the factory right now. It reads, and changes nothing. */
+/**
+ * Everything wrong with the factory right now. It reads, and changes nothing but the shared record of when each
+ * snapshot was first seen.
+ */
 export async function detect(deps: SuperviseDeps): Promise<Detected> {
   const { db } = deps
   const now = (deps.now ?? (() => new Date()))()
@@ -426,33 +413,39 @@ export async function detect(deps: SuperviseDeps): Promise<Detected> {
   }
 
   // A snapshot no waiting question needs: it only costs storage.
+  let deletable: string[] | undefined
   if (deps.listSnapshots) {
-    checked.add('snapshot')
+    // A question whose resume job is still live can be given back (job-redelivery.ts): its snapshot is needed.
+    const resuming = (resumeJobs ?? []).filter((j) => !j.failed).map((j) => Number(j.id))
     const needed = await db
       .select({ snapshotId: question.snapshotId })
       .from(question)
-      .where(isNull(question.resumedAt))
+      .where(
+        resuming.length > 0
+          ? or(isNull(question.resumedAt), inArray(question.id, resuming))
+          : isNull(question.resumedAt),
+      )
     // A code session keeps the snapshot of its stopped workspace until the session ends.
     const retained = await db
       .select({ snapshotId: codeSession.snapshotId })
       .from(codeSession)
       .where(and(isNotNull(codeSession.snapshotId), ne(codeSession.state, 'ended')))
     const keep = new Set([...needed, ...retained].map((n) => n.snapshotId))
-    const snaps = await deps.listSnapshots()
-    const ages = snapshotAges(snaps, now.getTime(), deps.snapshotsSeen ?? SNAPSHOTS_SEEN)
-    for (const [i, snap] of snaps.entries()) {
-      if (keep.has(snap.id) || ages[i] <= limits.snapshotGraceMs) continue
-      found.push({
-        key: `orphaned:snapshot:${snap.id}`,
-        kind: 'orphaned',
-        subject: 'snapshot',
-        taskId: null,
-        ref: snap.id,
-        detail: snapshotDetail(snap.sizeBytes),
-      })
+    const orphans = await orphanedSnapshots({
+      listSnapshots: deps.listSnapshots,
+      keep,
+      seen: deps.snapshotsSeen ?? dbSnapshotsSeen(db),
+      now: now.getTime(),
+      graceMs: limits.snapshotGraceMs,
+    })
+    // A listing that failed is not a look at the snapshots: their findings stay as they are.
+    if (orphans) {
+      checked.add('snapshot')
+      found.push(...orphans.found)
+      deletable = orphans.deletable
     }
   }
-  return { found, checked }
+  return { found, checked, ...(deletable ? { deletable } : {}) }
 }
 
 export type SuperviseResult = {
@@ -461,6 +454,8 @@ export type SuperviseResult = {
   open: number
   /** The sandboxes stopped because their owner is done, when any were. */
   reaped?: { id: string; reason: string }[]
+  /** The snapshots deleted because nothing needs them, when any were. */
+  deleted?: string[]
 }
 
 /**
@@ -472,7 +467,7 @@ export type SuperviseResult = {
 export async function supervise(deps: SuperviseDeps): Promise<SuperviseResult> {
   const { db } = deps
   const now = (deps.now ?? (() => new Date()))()
-  const { found, checked } = await detect(deps)
+  const { found, checked, deletable } = await detect(deps)
   const keys = new Set(found.map((f) => f.key))
   const existing = await db.select().from(finding)
   const result: SuperviseResult = { opened: [], resolved: [], open: found.length }
@@ -495,6 +490,21 @@ export async function supervise(deps: SuperviseDeps): Promise<SuperviseResult> {
         ),
       )
     result.resolved.push(...gone.map((g) => g.key))
+  }
+  // A snapshot nothing needs past the grace period only costs storage: delete it. Its finding resolves on the
+  // next pass that no longer lists it; one whose delete fails stays open and is tried again.
+  if (deps.deleteSnapshot && deletable && deletable.length > 0) {
+    const deleted: string[] = []
+    for (const id of deletable) {
+      try {
+        await deps.deleteSnapshot(id)
+        deleted.push(id)
+        console.log(JSON.stringify({ event: 'snapshot_deleted', id }))
+      } catch (error) {
+        console.error(JSON.stringify({ event: 'snapshot_delete_failed', id, error: String(error) }))
+      }
+    }
+    if (deleted.length > 0) result.deleted = deleted
   }
   // A sandbox whose owner is done holds a slot of the account and bills: stop it. Failing leaves the rest.
   if (deps.listSandboxes && deps.killSandbox) {
