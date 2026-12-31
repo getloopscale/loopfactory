@@ -1406,7 +1406,7 @@ test('has', () => {
       cmd.includes("-- sh -c 'npm ci --ignore-scripts'") ? { exitCode: 1, stdout: '', stderr: '', timedOut: false } : execute(cmd),
     )
     const checks = [
-      { name: 'install', command: 'npm ci' },
+      { name: 'npm ci', command: 'npm ci' },
       { name: 'test', command: 'npm test' },
     ]
     expect(await judgeCase({ sandbox }, { ...example, checks }, delivery)).toMatchObject({
@@ -1423,7 +1423,8 @@ test('has', () => {
     const sandbox = reports(['first'])
     const checks = [
       { name: 'test', command: 'npm test' },
-      { name: 'install', command: 'npm ci' },
+      // A check named `install` is left out of the judged commands; this one is an install by its command.
+      { name: 'npm ci', command: 'npm ci' },
     ]
     expect(await judgeCase({ sandbox }, { ...example, checks }, delivery)).toEqual({
       status: 'unmeasured',
