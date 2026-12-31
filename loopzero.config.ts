@@ -9,6 +9,7 @@ import { isServerOnly, isWorkerOnly, mainProcessCronLock } from './src/server/fa
 import { activateClient, BUILD_DIR, STAGE_DIR } from './src/server/ops/client-assets'
 import { retiredCredentials } from './src/server/panel/retired-credentials'
 import { traceBase, traceDeleteKeyCheck } from './src/server/trace/contract'
+import { trustCheck } from './src/server/trust/contract'
 
 if (process.argv[2] === 'start' && !isWorkerOnly()) activateClient()
 
@@ -16,6 +17,8 @@ if (process.argv[2] === 'start' && !isWorkerOnly()) activateClient()
 traceBase()
 // So does a LoopTrace delete key that is not a console key (#1925); an unset one only stops each DELETE.
 traceDeleteKeyCheck()
+// A trust base outside the console contract, or a trust key that is not a console key, stops it too (#1955).
+trustCheck()
 // The shared panel token is gone (#1756): its staging variables stop the factory here, naming the key to set.
 retiredCredentials()
 
