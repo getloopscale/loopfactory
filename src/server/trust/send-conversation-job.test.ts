@@ -8,18 +8,18 @@ const { loadConversation, sendTrustConversation, releaseSent } = vi.hoisted(() =
 
 vi.mock('../db', () => ({ getDb: () => ({}), getPool: vi.fn() }))
 vi.mock('../trace/sent-store', () => ({ releaseSent }))
-vi.mock('../trust/conversations', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../trust/conversations')>()),
+vi.mock('./conversations', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./conversations')>()),
   loadConversation,
 }))
-vi.mock('../trust/client', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../trust/client')>()),
+vi.mock('./client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./client')>()),
   sendTrustConversation,
 }))
 
-import { TrustRateLimited, TrustUnreached } from '../trust/client'
-import { trustDestination } from '../trust/contract'
-import job from './send-conversation'
+import { TrustRateLimited, TrustUnreached } from './client'
+import { trustDestination } from './contract'
+import job from '../jobs/send-conversation'
 
 const input = { source: 'pass', id: '11', key: 'trust-pass-11' } as const
 const CONVERSATION = {
