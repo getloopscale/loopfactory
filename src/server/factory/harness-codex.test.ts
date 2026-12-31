@@ -87,6 +87,9 @@ describe('Codex pass cost', () => {
     const stdout = [line({ type: 'thread.started', model: 'gpt-6.1-terra' }), turn, turn].join('\n')
     const result = parseCodexResult(0, stdout, '', 'gpt-6.2-sol')
     expect(result).toMatchObject({ costEstimated: true, model: 'gpt-6.1-terra', tokensIn: 200_000 })
+    // Codex counts the cached input inside its input; it reports no cache writes (#1897).
+    expect(result).toMatchObject({ cacheReadTokens: 40_000 })
+    expect(result).not.toHaveProperty('cacheCreationTokens')
     expect(result.costUsd).toBeCloseTo(0.172, 8)
     expect(
       parseCodexResult(0, stdout + '\n' + line({ type: 'turn.completed' }), '').costUsd,

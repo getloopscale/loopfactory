@@ -16,6 +16,12 @@ export type PassRun = {
   effort: string | null
   tokensIn: number | null
   tokensOut: number | null
+  /**
+   * The part of `tokensIn` read from and written to the prompt cache, when the pass's harness reported it (#1897).
+   * Absent or null when unknown: the root span then sends `tokensIn` as the input, as it always did.
+   */
+  cacheReadTokens?: number | null
+  cacheCreationTokens?: number | null
   attempt: number
   costUsd: number | null
   durationMs: number
@@ -100,6 +106,27 @@ export const COST_ATTRIBUTE = 'gen_ai.usage.cost'
 export const PROMPT_ID_ATTRIBUTE = 'prompt.id'
 export const PROMPT_REVISION_ATTRIBUTE = 'prompt.revision'
 
+/** The keys LoopTrace reads the cached share of a pass's input from. */
+export const CACHE_READ_ATTRIBUTE = 'gen_ai.usage.cache_read_input_tokens'
+export const CACHE_CREATION_ATTRIBUTE = 'gen_ai.usage.cache_creation_input_tokens'
+
+/**
+ * The input a pass read, with the cache apart: `input` is what was not cached, and the three add up to `tokensIn`.
+ * With no cache count known, the input is `tokensIn` as it is.
+ */
+export function inputCounts(run: PassRun): {
+  input: number | null
+  cacheRead: number | null
+  cacheCreation: number | null
+} {
+  const cacheRead = run.cacheReadTokens ?? null
+  const cacheCreation = run.cacheCreationTokens ?? null
+  if (run.tokensIn === null || (cacheRead === null && cacheCreation === null))
+    return { input: run.tokensIn, cacheRead, cacheCreation }
+  const input = Math.max(0, run.tokensIn - (cacheRead ?? 0) - (cacheCreation ?? 0))
+  return { input, cacheRead, cacheCreation }
+}
+
 const text = (value: string | null | undefined) =>
   value === null || value === undefined ? null : redactSecrets(value)
 
@@ -172,6 +199,7 @@ export function passToOtlp(run: PassRun, task: PassTask, events: PassEvent[]) {
   const session = sessionOf(task.id)
   const sorted = [...events].filter((e) => e.kind !== 'cost').sort((a, b) => a.seq - b.seq)
   const ended = [...sorted].reverse().find((e) => e.kind === 'message') ?? sorted[sorted.length - 1]
+  const usage = inputCounts(run)
   const given = `${task.repository}#${task.issueNumber}${task.issueTitle ? `: ${task.issueTitle}` : ''}`
 
   const rootSpan: Span = {
@@ -189,7 +217,9 @@ export function passToOtlp(run: PassRun, task: PassTask, events: PassEvent[]) {
       'gen_ai.conversation.id': session,
       'gen_ai.system': run.harness,
       'gen_ai.request.model': run.model,
-      'gen_ai.usage.input_tokens': run.tokensIn,
+      'gen_ai.usage.input_tokens': usage.input,
+      [CACHE_READ_ATTRIBUTE]: usage.cacheRead,
+      [CACHE_CREATION_ATTRIBUTE]: usage.cacheCreation,
       'gen_ai.usage.output_tokens': run.tokensOut,
       [COST_ATTRIBUTE]: double(run.costUsd),
       [PROMPT_ID_ATTRIBUTE]: run.role,
