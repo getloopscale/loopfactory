@@ -236,6 +236,20 @@ const request = () => ({
   description: 'Clicking Export on the report page does nothing.',
 })
 
+/** A request made on the board for issue `n` of `paulo/app`, for a task made with `aTask` (#1980). */
+async function requestFor(n: number) {
+  await getDb()
+    .insert(businessRequest)
+    .values({
+      submissionId: nextSubmission(),
+      repository: 'paulo/app',
+      issueNumber: n,
+      kind: 'bug',
+      title: `Request ${n}`,
+      digest: `request-${n}`,
+    })
+}
+
 const cardsOf = async (subject: unknown, now?: number) =>
   (await businessBoard(getDb(), subject as never, now)).cards
 const later = (world: { now: Date | undefined }) => {
@@ -1118,6 +1132,7 @@ describe('a request that shipped', () => {
       { stage: 'done', detail: { unchanged: true } },
       released({ actor: 'factory', releaseBranch: 'main', resolvedSha: 'r' }),
     ])
+    for (const n of [1, 2, 3, 4]) await requestFor(n)
     const cards = await cardsOf(PM)
     const of = (n: number) => cards.find((c) => c.issueNumber === n)
     expect(of(1)).toMatchObject({
@@ -1145,6 +1160,7 @@ describe('a request that shipped', () => {
       merged,
       { stage: 'released', detail: { tag: 'a@1.0.0, b@2.0.0', versions: ['a@1.0.0'] } },
     ])
+    await requestFor(5)
     expect((await cardsOf(PM))[0]).toMatchObject({
       column: 'to_accept',
       versions: ['a@1.0.0'],
@@ -1199,11 +1215,34 @@ describe('a request that shipped', () => {
       merged,
       { stage: 'released', detail: { tag: 'v1.1.0' }, at: new Date(now - 3 * DAY) },
     ])
+    await requestFor(20)
+    await requestFor(21)
     const view = await businessBoard(getDb(), PM as never, now)
     expect(view.olderLive).toBe(0)
     const of = (n: number) => view.cards.find((c) => c.issueNumber === n)
     expect(of(20)).toMatchObject({ column: 'to_accept', notReviewedDays: 20 })
     expect(of(21)).toMatchObject({ column: 'to_accept', notReviewedDays: null })
+  })
+
+  it('accepts what shipped with no request behind it, and keeps a request waiting for its requester (#1980)', async () => {
+    const DAY = 86_400_000
+    const now = Date.now()
+    const merged = { stage: 'done', detail: { mergedSha: 'm' } }
+    const shipped = { stage: 'released', detail: { tag: 'v1.0.0' }, at: new Date(now - DAY) }
+    await aTask(30, ['intake', merged, shipped])
+    await aTask(31, ['intake', merged, shipped])
+    await requestFor(31)
+    const cards = await cardsOf(OWNER, now)
+    const of = (n: number) => cards.find((c) => c.issueNumber === n)
+    expect(of(30)).toMatchObject({
+      column: 'accepted',
+      unrequested: true,
+      versions: ['v1.0.0'],
+      canAskForChanges: false,
+    })
+    expect(of(30)?.review).toBeUndefined()
+    expect(of(31)).toMatchObject({ column: 'to_accept', versions: ['v1.0.0'] })
+    expect(of(31)).not.toHaveProperty('unrequested')
   })
 
   it('shows a requester only their own older accepted requests', async () => {

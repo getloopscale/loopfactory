@@ -117,6 +117,20 @@ export const en = {
     title: 'Requests',
     lede: 'Each request from the moment you ask until it is live.',
     newRequest: 'New request',
+    columnAbout: {
+      needs_answer: 'The factory waits for your answer',
+      queued: 'Waiting for its turn',
+      being_built: 'Agents build, check and review',
+      with_engineering: 'A person on the team has it',
+      ready: 'Done, waiting for a release',
+      to_accept: 'Live, waiting for the requester',
+      accepted: 'Live and accepted',
+      cancelled: 'Withdrawn or closed',
+    },
+    summary: (open: number, needYou: number) =>
+      `${open} open, ${needYou} ${needYou === 1 ? 'needs' : 'need'} you`,
+    search: 'Search requests',
+    inColumnShort: (days: number, hours: number) => (days > 0 ? `${days}d ${hours}h` : `${hours}h`),
     columns: {
       needs_answer: 'Needs your answer',
       queued: 'Queued',
@@ -140,6 +154,7 @@ export const en = {
     mayTakeMoreRounds: 'This kind of request often needs more than one round.',
     acceptLive: 'Accept',
     acceptedLive: (actor: string, when: string) => `Accepted by ${actor} on ${when}`,
+    shippedUnrequested: 'Shipped with no request to accept: nobody asked for it on this board.',
     askChanges: 'Ask for changes',
     changeNote: 'What is missing?',
     submitChanges: 'Send request',
