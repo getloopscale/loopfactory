@@ -2,6 +2,7 @@ import { FACTORY_SIGNATURE } from '../../shared/personas'
 import { describe, expect, it, vi } from 'vitest'
 
 import { RateLimited } from '../github/rate-limit'
+import { enforcementEventSchema, type EnforcementEvent } from '../trust/enforcement'
 import type { IssueComment } from '../github/pulls'
 
 import {
@@ -108,6 +109,26 @@ describe('questionComment and answerPrompt', () => {
     expect(question).toContain('evil.example')
     expect(text.startsWith(`${QUESTION_MARKER}\n`)).toBe(true)
     expect(text.endsWith(FACTORY_SIGNATURE)).toBe(true)
+  })
+
+  it('reports one public_text rewrite without the text, and none when plain() changed nothing (#1960)', () => {
+    const events: EnforcementEvent[] = []
+    const report = { key: 'question/9', to: (e: EnforcementEvent) => events.push(e) }
+    questionComment(4, 'A or B?', report)
+    expect(events).toEqual([])
+    questionComment(4, 'see [the secret plan](https://evil.example/x) <b>now</b>', report)
+    expect(events).toHaveLength(1)
+    expect(enforcementEventSchema.parse(events[0])).toEqual(events[0])
+    expect(events[0]).toMatchObject({
+      kind: 'rewrite',
+      policy: 'public_text',
+      taskId: 4,
+      idempotencyKey: 'public_text/question/9',
+    })
+    const sent = JSON.stringify(events[0])
+    for (const part of ['secret plan', 'evil.example', '<b>', 'now']) {
+      expect(sent).not.toContain(part)
+    }
   })
 
   it('puts the question, the answer and who gave it to the builder', () => {

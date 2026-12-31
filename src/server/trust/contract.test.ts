@@ -62,6 +62,11 @@ describe('TRUST_ROUTES', () => {
     const base = 'https://app.getloopscale.com/v1/trust'
     expect(trustUrl(base, TRUST_ROUTES.version)).toBe(`${base}/version`)
     expect(trustUrl(base, TRUST_ROUTES.validators)).toBe(`${base}/validators`)
+    expect(trustUrl(base, TRUST_ROUTES.enforcementEvents)).toBe(`${base}/enforcement-events`)
+    expect(
+      trustUrl(base, TRUST_ROUTES.enforcementEventLog, {}, { since: '2026-12-30T00:00:00.000Z' }),
+    ).toBe(`${base}/enforcement-events?since=2026-12-30T00%3A00%3A00.000Z`)
+    expect(TRUST_ROUTES.enforcementEvents.scope).toBe('trust:write')
     for (const route of Object.values(TRUST_ROUTES)) {
       expect(route.path.startsWith('/')).toBe(true)
       expect(route.path.startsWith('/v1')).toBe(false)

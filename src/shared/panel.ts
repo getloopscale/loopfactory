@@ -1092,6 +1092,7 @@ export type DoctorItemId =
   | 'assistant_provider'
   | 'looptrace'
   | 'trust'
+  | 'trust_events'
   | 'agent_guide'
   | 'lockfile'
   | 'test_entry'

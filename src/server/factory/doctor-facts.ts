@@ -62,7 +62,7 @@ import { readReaperFacts } from './sandbox-reaper-facts'
 import type { IsolatedSandboxProvider } from './sandbox'
 import { openRouterFacts } from './openrouter-health'
 import { loopTraceFacts } from './looptrace-health'
-import { trustFacts } from './trust-health'
+import { trustEventsFacts, trustFacts } from './trust-health'
 import { loadRepoConfig, type RepoConfig } from './repo-config'
 import { ownMessage as message } from './error-message'
 
@@ -81,6 +81,8 @@ export type DoctorSources = {
   loopTrace?: typeof loopTraceFacts
   /** The trust layer's version behind the Console; the shared cached read when unset. */
   trust?: typeof trustFacts
+  /** The trust layer's enforcement log of the last day, by policy; the shared cached read when unset. */
+  trustEvents?: typeof trustEventsFacts
   db: Database
   provider?: SandboxProviderName
   /** The sandbox provider, when it can list what the account has up. */
@@ -324,6 +326,7 @@ type RepositoryFacts = Omit<
   | 'openRouter'
   | 'loopTrace'
   | 'trust'
+  | 'trustEvents'
   | 'securityPass'
   | 'watchMonitors'
   | keyof Awaited<ReturnType<typeof readCodebase>>
@@ -554,6 +557,7 @@ export async function collectFacts(sources: DoctorSources, name: string): Promis
     openRouter,
     loopTrace,
     trust,
+    trustEvents,
     token,
     watchMonitors,
   ] = await Promise.all([
@@ -567,6 +571,7 @@ export async function collectFacts(sources: DoctorSources, name: string): Promis
     (sources.openRouter ?? openRouterFacts)(),
     (sources.loopTrace ?? loopTraceFacts)(),
     (sources.trust ?? trustFacts)(),
+    (sources.trustEvents ?? trustEventsFacts)(),
     attempt(
       triedOf('token', { repo: name }),
       async () => (await github.installationToken(name)).token,
@@ -585,6 +590,7 @@ export async function collectFacts(sources: DoctorSources, name: string): Promis
     watchMonitors,
     loopTrace,
     trust,
+    trustEvents,
     provider: sources.provider,
   }
   if (!token.read) {

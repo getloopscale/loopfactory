@@ -47,6 +47,20 @@ export const TRUST_ROUTES = {
     scope: 'trust:read',
     reads: ['catalogVersion', 'validators'],
   },
+  /** One block or rewrite the factory made on its own (#1960), posted by the `report-enforcement` job. */
+  enforcementEvents: {
+    method: 'POST',
+    path: '/enforcement-events',
+    scope: 'trust:write',
+    sends: ['idempotencyKey', 'kind', 'policy', 'source', 'taskId', 'sessionId', 'occurredAt'],
+  },
+  /** The enforcement log since a time, read by the repository doctor to count events per policy (#1960). */
+  enforcementEventLog: {
+    method: 'GET',
+    path: '/enforcement-events',
+    scope: 'trust:read',
+    reads: ['events'],
+  },
 } as const satisfies Record<string, TrustRoute>
 
 function parse(value: string): URL {
@@ -104,18 +118,20 @@ export function trustBase(env: TrustEnv = process.env): string | undefined {
   return base ? fromBase(base) : undefined
 }
 
-/** The URL of a route under the base. A parameter of the path that was not given throws. */
+/** The URL of a route under the base, with `query` as its query string. A parameter of the path that was not given throws. */
 export function trustUrl(
   base: string,
   route: TrustRoute,
   params: Record<string, string> = {},
+  query: Record<string, string> = {},
 ): string {
   const path = route.path.replace(/\{(\w+)\}/g, (_, name: string) => {
     const value = params[name]
     if (value === undefined) throw new Error(`the route ${route.path} needs ${name}`)
     return encodeURIComponent(value)
   })
-  return `${base}${path}`
+  const search = new URLSearchParams(query).toString()
+  return `${base}${path}${search ? `?${search}` : ''}`
 }
 
 /** The console key as a bearer token: the only place the key goes. */

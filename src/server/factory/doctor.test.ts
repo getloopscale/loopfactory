@@ -22,6 +22,7 @@ import {
   providerChecksItem,
   assistantProviderItem,
   loopTraceItem,
+  trustEventsItem,
   trustItem,
   securityModelItem,
   issuesItem,
@@ -907,6 +908,7 @@ describe('the report', () => {
     openRouter: readOf(undefined),
     loopTrace: readOf(undefined),
     trust: readOf(undefined),
+    trustEvents: readOf(undefined),
     securityPass: readOf(undefined),
     providerProofs: providerHistory({
       vercel: { at: proofTime, sha: 'a', passed: ['test'], failed: [] },
@@ -944,12 +946,13 @@ describe('the report', () => {
       'assistant_provider',
       'looptrace',
       'trust',
+      'trust_events',
       'agent_guide',
       'lockfile',
       'test_entry',
       'watch_monitor',
     ])
-    expect(items.filter((i) => i.family === 'operation')).toHaveLength(18)
+    expect(items.filter((i) => i.family === 'operation')).toHaveLength(19)
     expect(items.filter((i) => i.family === 'codebase').map((i) => i.id)).toEqual([
       'agent_guide',
       'lockfile',
@@ -997,6 +1000,7 @@ describe('the report', () => {
       assistant_provider: 'ok',
       looptrace: 'ok',
       trust: 'ok',
+      trust_events: 'ok',
       security_model: 'ok',
       agent_guide: 'ok',
       lockfile: 'ok',
@@ -1028,6 +1032,7 @@ describe('the report', () => {
       openRouter: down,
       loopTrace: down,
       trust: down,
+      trustEvents: down,
       securityPass: down,
       guide: down,
       manifest: down,
@@ -1066,6 +1071,43 @@ describe('trustItem', () => {
     )
     expect(item.status).toBe('unknown')
     expect(item.cause).toContain('http://127.0.0.1:1/v1/trust/version')
+  })
+})
+
+describe('trustEventsItem (#1960)', () => {
+  it('shows the count per policy, in the order of their names', () => {
+    const item = trustEventsItem(readOf({ counts: { redact_secrets: 2, only_tools: 5 } }))
+    expect(item).toMatchObject({
+      id: 'trust_events',
+      status: 'ok',
+      say: { code: 'ok_trust_events', values: { counts: 'only_tools 5, redact_secrets 2' } },
+    })
+    expect(item.cause).toContain('only_tools 5, redact_secrets 2')
+  })
+
+  it('says when the log holds no event, and when the trust layer is off', () => {
+    expect(trustEventsItem(readOf({ counts: {} }))).toMatchObject({
+      status: 'ok',
+      say: { code: 'ok_trust_events_none' },
+    })
+    expect(trustEventsItem(readOf(undefined))).toMatchObject({
+      status: 'ok',
+      say: { code: 'ok_trust_events_off' },
+    })
+  })
+
+  it('is unknown, with what was tried and why, when the log was not read', () => {
+    const url = 'http://127.0.0.1:1/v1/trust/enforcement-events?since=x'
+    const item = trustEventsItem(
+      unread(
+        `reading the trust layer's enforcement events of the last day at ${url}`,
+        'fetch failed',
+        { code: 'trust_events', values: { urls: url } },
+      ),
+    )
+    expect(item.status).toBe('unknown')
+    expect(item.cause).toContain(url)
+    expect(item.cause).toContain('fetch failed')
   })
 })
 

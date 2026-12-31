@@ -9,6 +9,7 @@ import { resolveProvider } from 'loopzero/server/agent'
 import { z } from 'zod'
 
 import { onlyTools } from '../agents/hooks/only-tools'
+import { reportEnforcement } from '../trust/enforcement'
 import { KNOWLEDGE_TOOLS } from '../agents/tools/knowledge'
 import { ASSISTANT_KNOWLEDGE_NOTE } from '../knowledge/prompt'
 
@@ -73,7 +74,7 @@ export function buildAssistant(model: string, spec: AssistantSpec, name?: string
     .approvals(
       Object.fromEntries(Object.entries(spec.asks).map(([tool, question]) => [tool, { question }])),
     )
-    .hooks(onlyTools(names))
+    .hooks(onlyTools(names, reportEnforcement))
     .build()
 }
 

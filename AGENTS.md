@@ -815,6 +815,12 @@ reads that file, not a convention.
   (`trustCheck` in `trust/contract.ts`); with neither set nothing calls it. Every call is an entry of `TRUST_ROUTES`
   and goes through `trust/client.ts`: the key only as a bearer token, no key in any error, and a 429 or a 503 with
   `Retry-After` is `TrustRateLimited`, a wait. The doctor's `trust` item names the build `GET version` answered.
+- **What the factory refuses or rewrites on its own is an enforcement event of the trust layer (#1960).** A tool
+  `onlyTools` refuses, agent text `plain()` changes in a public question or handoff, a transcript step `redactSecrets`
+  changes, and an overlay adjustment refused for loosening a gate are each one event built by `enforcementEvent`
+  (`trust/enforcement.ts`): its kind, its policy, the task or session, and never the text. It is queued as a
+  `report-enforcement` job under the event's key, only when the trust layer is on, and the key goes in the body too.
+  The doctor's `trust_events` item counts `GET enforcement-events` of the last day per policy.
 - **A finished agent pass is exported to Looptrace by the `export-trace` job, never by the run.** `recordPass`
   (`trace/record.ts`) stores the `agent_run` row and, only when `FACTORY_TRACE_BASE_URL` is set, queues the job under
   `trace-<run id>`; `trace/spans.ts` turns the stored, redacted steps into OTLP JSON with ids derived from the run and

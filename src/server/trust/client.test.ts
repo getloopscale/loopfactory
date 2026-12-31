@@ -4,6 +4,8 @@ import type { AddressInfo } from 'node:net'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  postEnforcementEvent,
+  readEnforcementCounts,
   readTrustValidators,
   readTrustVersion,
   trustCall,
@@ -99,6 +101,42 @@ describe('the trust client', () => {
       catalogVersion: 2,
       validators: ['pii', 'shell'],
     })
+  })
+
+  it('posts an enforcement event and counts the log per policy', async () => {
+    const bodies: unknown[] = []
+    handler = (req, res) => {
+      if (req.method === 'POST') {
+        let text = ''
+        req.on('data', (chunk: Buffer) => (text += chunk.toString()))
+        req.on('end', () => {
+          bodies.push(JSON.parse(text))
+          json(res, 201, { stored: true })
+        })
+        return
+      }
+      json(res, 200, {
+        events: [{ policy: 'only_tools' }, { policy: 'redact_secrets' }, { policy: 'only_tools' }],
+      })
+    }
+    await postEnforcementEvent({ policy: 'only_tools' }, { env })
+    expect(bodies).toEqual([{ policy: 'only_tools' }])
+    const since = new Date('2026-12-30T12:00:00.000Z')
+    expect(await readEnforcementCounts(since, { env })).toEqual({
+      only_tools: 2,
+      redact_secrets: 1,
+    })
+    expect(asked.map((a) => `${a.method} ${a.url}`)).toEqual([
+      'POST /v1/trust/enforcement-events',
+      'GET /v1/trust/enforcement-events?since=2026-12-30T12%3A00%3A00.000Z',
+    ])
+  })
+
+  it('reads a bare list of events, and refuses another shape', async () => {
+    handler = (_req, res) => json(res, 200, [{ policy: 'public_text' }])
+    expect(await readEnforcementCounts(new Date(), { env })).toEqual({ public_text: 1 })
+    handler = (_req, res) => json(res, 200, { count: 3 })
+    await expect(readEnforcementCounts(new Date(), { env })).rejects.toBeInstanceOf(TrustUnreached)
   })
 
   it('sends nothing when trust is off', async () => {

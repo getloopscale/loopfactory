@@ -94,6 +94,7 @@ export const DOCTOR_ITEMS = [
   'assistant_provider',
   'looptrace',
   'trust',
+  'trust_events',
   'agent_guide',
   'lockfile',
   'test_entry',
@@ -112,6 +113,9 @@ export type LoopTraceFacts = {
 
 /** Which build of the LoopScale trust layer answered behind the Console (#1955). */
 export type TrustFacts = { name: string; build: string; gitSha: string }
+
+/** How many enforcement events the trust layer logged in the last day, per policy (#1960). */
+export type TrustEventsFacts = { counts: Record<string, number> }
 
 /** Whether the App reaches the repository, what its installation was granted and what the factory asks for. */
 export type AccessFacts = {
@@ -234,6 +238,8 @@ export type DoctorFacts = {
   loopTrace: Read<LoopTraceFacts | undefined>
   /** The trust layer behind the Console; undefined when it is off. */
   trust: Read<TrustFacts | undefined>
+  /** The trust layer's enforcement log of the last day; undefined when it is off. */
+  trustEvents: Read<TrustEventsFacts | undefined>
   /** Whether `AGENTS.md` or `CLAUDE.md` is at the root of the integration branch. */
   guide: Read<string | undefined>
   /** The root package.json of the integration branch, undefined when there is none. */
@@ -1029,6 +1035,21 @@ export function trustItem(facts: DoctorFacts['trust']): DoctorItem {
   return fine(id, 'ok_trust', { build: facts.value.build })
 }
 
+/**
+ * How many enforcement events the trust layer logged in the last day, per policy (#1960), read from `GET
+ * enforcement-events`; or `unknown` with what was tried and why.
+ */
+export function trustEventsItem(facts: DoctorFacts['trustEvents']): DoctorItem {
+  const id = 'trust_events'
+  if (!facts.read) return unknownItem(id, facts)
+  if (!facts.value) return fine(id, 'ok_trust_events_off')
+  const counts = Object.entries(facts.value.counts).sort(([a], [b]) => a.localeCompare(b))
+  if (counts.length === 0) return fine(id, 'ok_trust_events_none')
+  return fine(id, 'ok_trust_events', {
+    counts: counts.map(([policy, count]) => `${policy} ${count}`).join(', '),
+  })
+}
+
 /** The report: one item for each diagnosis, in the order of `DOCTOR_ITEMS`. */
 export function diagnose(facts: DoctorFacts): DoctorItem[] {
   const { repo, integration, required, settings } = facts
@@ -1050,6 +1071,7 @@ export function diagnose(facts: DoctorFacts): DoctorItem[] {
     assistantProviderItem(facts.openRouter),
     loopTraceItem(facts.loopTrace),
     trustItem(facts.trust),
+    trustEventsItem(facts.trustEvents),
     agentGuideItem(facts),
     lockfileItem(facts),
     testEntryItem(facts),
@@ -1078,6 +1100,7 @@ const NOT_ITS_TO_REPAIR: Record<Exclude<DoctorItemId, Repairable>, string> = {
     'LoopTrace is deployed behind the Console, and its recorded OpenAPI copy changes by a commit',
   trust:
     'the trust layer is deployed behind the Console, and its key is set where the factory is deployed',
+  trust_events: 'the trust layer keeps its own enforcement log behind the Console',
   security_model: 'the owner chooses the security model on the Agents page',
   provider_checks:
     "which provider a recipe runs on is the owner's choice, and a proof is asked for in the panel",
