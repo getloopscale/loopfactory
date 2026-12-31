@@ -11,6 +11,9 @@ vi.mock('../panel/actions', async (original) => ({
   sendBackByCoordinator: sendBack,
 }))
 
+import { createIssuesApi } from '../github/issues-api'
+import { GuardBlocked } from '../trust/guard'
+
 import { applyDecision, type ApplyDeps } from './apply'
 import type { Decision } from './decide'
 import type { TaskException } from './exceptions'
@@ -246,6 +249,51 @@ describe('applying a gap draft', () => {
     expect(await applyDecision(deps, exception, decision(draft()), 'auto')).toBe('failed')
     expect(created).toHaveLength(0)
     expect(inserted[0]).toMatchObject({ outcome: 'failed' })
+  })
+
+  it('files the gap issue through the trust guard, and files nothing when it blocks (#1956)', async () => {
+    const guarded: string[] = []
+    const posted: { url: string; body: unknown }[] = []
+    const fetch = async (url: string, init?: RequestInit) => {
+      posted.push({ url, body: JSON.parse(String(init?.body)) })
+      return new Response(JSON.stringify({ number: 78, html_url: 'u' }), { status: 201 })
+    }
+    const through = (block: boolean) =>
+      createIssuesApi(fetch, async (text) => {
+        guarded.push(text)
+        if (block) throw new GuardBlocked('prohibited_content', 'a slur')
+        return `guarded: ${text}`
+      })
+
+    const { deps } = setup({ enabled: true })
+    const issues = through(false)
+    expect(await applyDecision({ ...deps, issues }, exception, decision(draft()), 'auto')).toBe(
+      'applied',
+    )
+    expect(guarded).toHaveLength(2)
+    expect(guarded[0]).toBe(gap.title)
+    expect(guarded[1]).toContain(gap.body)
+    expect(posted).toEqual([
+      {
+        url: 'https://api.github.com/repos/o/framework/issues',
+        body: { title: `guarded: ${gap.title}`, body: `guarded: ${guarded[1]}` },
+      },
+    ])
+
+    posted.length = 0
+    const blocked = setup({ enabled: true })
+    expect(
+      await applyDecision(
+        { ...blocked.deps, issues: through(true) },
+        exception,
+        decision(draft()),
+        'auto',
+      ),
+    ).toBe('failed')
+    expect(posted).toEqual([])
+    // The decision's row names the policy that blocked the issue.
+    expect(blocked.inserted[0]).toMatchObject({ outcome: 'failed' })
+    expect(String(blocked.inserted[0].reason)).toContain('policy prohibited_content')
   })
 
   it('only records the decision in trial', async () => {

@@ -35,6 +35,7 @@ const TRIED: DoctorTriedSentences = {
     `ler as entregas dos monitores do LoopTrace das observações de configuração abertas de ${v.repo}`,
   looptrace: (v) => `ler a versão e a prontidão do LoopTrace atrás do Console em ${v.urls}`,
   trust: (v) => `ler a versão da camada de confiança atrás do Console em ${v.urls}`,
+  trust_guard: () => 'ler a última vez que a guarda da camada de confiança não respondeu',
 }
 
 /** What was tried, in Portuguese when the code is one this panel knows, and as the server said it otherwise. */
@@ -1433,6 +1434,22 @@ export const ptBR: Copy = {
       },
       ok_trust_off: {
         cause: () => 'A fábrica não chama a camada de confiança.',
+        repair: () => '',
+      },
+      trust_guard_failed: {
+        cause: (v) =>
+          `A guarda da camada de confiança não respondeu em ${v.at} (${v.error}), então o texto que a fábrica ia publicar não foi postado.`,
+        repair: () =>
+          'Verifique a camada de confiança atrás do Console e a sua chave; a etapa que queria postar é tentada de novo.',
+      },
+      ok_trust_guard: {
+        cause: () =>
+          'A guarda da camada de confiança respondeu a todas as postagens do último dia.',
+        repair: () => '',
+      },
+      ok_trust_guard_off: {
+        cause: () =>
+          'A fábrica publica sem a guarda da camada de confiança: a camada de confiança está desligada.',
         repair: () => '',
       },
       security_model_missing: {
@@ -3075,10 +3092,29 @@ export const ptBR: Copy = {
   automations: {
     heading: 'Automações',
     intro:
-      'O que a fábrica faz sozinha: cada cron e cada etapa de uma execução com modo próprio, o modo em vigor e a decisão mais recente que registrou. Configure os gatilhos do GitHub aqui. Altere os modos dos crons no ambiente.',
-    crons: 'Crons',
-    steps: 'Etapas de toda execução',
+      'O que a fábrica faz sozinha, o modo em que cada parte roda e os eventos do GitHub que iniciam trabalho. Os modos são definidos no ambiente.',
+    onItsOwn: 'Rodando sozinha',
+    withMode: 'Roda num modo',
+    alwaysOn: 'Sempre ligada',
+    search: 'Buscar automações',
+    filters: {
+      all: 'Todas',
+      auto: 'Auto',
+      trial: 'Teste',
+      off: 'Desligadas',
+      always: 'Sempre ligadas',
+    },
+    noMatch: 'Nenhuma automação corresponde a este filtro.',
     everyRun: 'toda execução',
+    every: {
+      minute: 'a cada minuto',
+      minutes: (n: number) => `a cada ${n} min`,
+      hourlyAt: (minute: string) => `de hora em hora, aos :${minute}`,
+      dailyAt: (time: string) => `todo dia às ${time} UTC`,
+    },
+    moreModes: (n: number) => `+${n}`,
+    settings: 'Configurações',
+    showDetails: (name: string) => `Mostrar as configurações de ${name}`,
     sources: {
       environment: 'definido no ambiente',
       default: 'padrão, nada definido',
@@ -3087,13 +3123,36 @@ export const ptBR: Copy = {
     invalid: (raw: string) => `valor inválido "${raw}": a fábrica o recusa`,
     overrides: (n: number) =>
       n === 1 ? '1 repositório escolhe o seu' : `${n} repositórios escolhem o seu`,
-    lastDecision: 'Decisão registrada mais recente',
-    lastPass:
-      'Última passada: não registrada. A fábrica não guarda registro das passadas de um cron, só das decisões que elas registram.',
-    noDecision: 'nenhuma registrada ainda.',
-    noHistory: 'nenhuma, não registra decisões próprias.',
+    lastDecision: 'Decisão mais recente',
+    noDecision: 'nenhuma registrada ainda',
+    noHistory: 'não registra decisões',
     timeNote:
-      'O horário é o da decisão mais recente registrada, não o da última passada: uma passada que nada decide nada registra.',
+      'O horário é o da decisão registrada mais recente. Passadas que nada decidem não deixam registro.',
+    names: {
+      coordinate: 'Coordenador',
+      schedule: 'Agendador',
+      improve: 'Melhorias',
+      'knowledge-curator': 'Curador de conhecimento',
+      'release-check': 'Verificação de release',
+      'self-deploy': 'Autoimplantação',
+      'self-improve': 'Autoaperfeiçoamento',
+      'watch-promotions': 'Vigia de promoções',
+      lens: 'Revisão por lente',
+      'integrate-after-ci': 'Integração após o CI',
+      'publish-changesets': 'Publicação com changesets',
+      'watch-main': 'Vigia de releases',
+      'retry-due': 'Novas tentativas',
+      'catch-up': 'Recuperação de webhooks',
+      'poll-answers': 'Busca de respostas',
+      supervise: 'Supervisor',
+      measure: 'Indicadores',
+      'knowledge-sync': 'Sincronia do conhecimento',
+      'push-attention': 'Notificações push',
+      'conversation-recover': 'Recuperação de mensagens',
+      'code-idle': 'Limpeza do Code Mode',
+      'prune-transcripts': 'Limpeza de transcrições',
+      'prune-ingress': 'Limpeza de webhooks',
+    },
     about: {
       coordinate:
         'Trata as exceções das tarefas (checks vermelhos, entregas a uma pessoa, conflitos, base vermelha) com uma ação cada, e conduz o trem de releases.',

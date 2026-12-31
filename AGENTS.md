@@ -68,7 +68,8 @@ src/server/         backend — never leaves the machine
                     `send-conversation` sends one finished conversation to the trust layer
   line/             a stopped line: the decision over a red promotion and the `line_incident` reads and writes
   work-source/      what the factory asks of a tracker that is not GitHub (`contract.ts`), and which one a task uses
-  trust/            the LoopScale trust layer as a console customer: `TRUST_ROUTES` (`contract.ts`) and its one client
+  trust/            the LoopScale trust layer as a console customer: `TRUST_ROUTES` (`contract.ts`) and its one client,
+                    and the inline guard over every published text (`guard.ts`)
   linear/           Linear as a work source: signed webhook, GraphQL client, a rate-limit gate of its own
   evals/            the evaluation suite: cases from delivered tasks, `run-case.ts`, the comparison with the baseline
   routes/           file-based HTTP
@@ -816,7 +817,16 @@ reads that file, not a convention.
   (`trustCheck` in `trust/contract.ts`); with neither set nothing calls it. Every call is an entry of `TRUST_ROUTES`
   and goes through `trust/client.ts`: the key only as a bearer token, no key in any error, and a 429 or a 503 with
   `Retry-After` is `TrustRateLimited`, a wait. The doctor's `trust` item names the build `GET version` answered.
-  The factory's own secret validators are declared only in `trust/validators.ts` (#1958), each pattern for RE2, and
+- **Every text the factory publishes passes the trust layer's inline guard (#1956).** The writers of
+  `github/pulls.ts` (pull request title and body, revert, ready-for-review title, review, issue comment, release
+  name and notes), `github/issues-api.ts` (new issue, issue body, comment edit) and `linear/source.ts` (comment)
+  call `guard` (`trust/guard.ts`, injectable, `guardOutput` by default) after the caller's `plain()` and
+  `redactSecrets`, and post only what it answers: `allow` the text as it was, `modify` the rewritten text. A 422
+  `POLICY_BLOCKED` throws `GuardBlocked` (policy and reason, never the text; a run records `policyBlocked` and the
+  task goes to the owner), and anything else throws `GuardUnreached`, read as the environment's and retried; both
+  are kept in `setting` (`trust/guard-store.ts`) and the doctor's `trust_guard` item shows the last failure. With
+  the trust layer off the text passes as it is. `trust/guard-coverage.test.ts` fails on a text write anywhere else.
+- **The factory's own secret validators are declared only in `trust/validators.ts` (#1958)**, each pattern for RE2, and
   the `trust-validators` cron syncs them once per process (`trust/sync.ts`): it creates the missing ones after `POST
 validators:test` matched each one's sample, and deletes the `loopfactory-` ones the file no longer declares, never
   another. A delete goes with `FACTORY_TRUST_DELETE_TOKEN` (only `trust:delete`); without it nothing is deleted. A
