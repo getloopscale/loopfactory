@@ -164,6 +164,7 @@ settings:
 
 patchedDependencies:
   loopzero-agents@0.18.0: e49383b184cad32433b94e1c5f0d887096340a17c2af71fa64ae5d9618d01134
+  loopzero@0.22.5: 28c751f8f22dfe5971882eb6f493e53644b605377cf20cf138a6bd3058d3a83e
 
 importers:
 
@@ -192,19 +193,19 @@ importers:
         version: 2.3.7(supports-color@7.2.0)
       loopzero:
         specifier: ^0.22.5
-        version: 0.22.5(34970280b3197fb2c504cd454919652d)
+        version: 0.22.5(patch_hash=28c751f8f22dfe5971882eb6f493e53644b605377cf20cf138a6bd3058d3a83e)(34970280b3197fb2c504cd454919652d)
       loopzero-agents:
         specifier: ^0.18.0
         version: 0.18.0(patch_hash=e49383b184cad32433b94e1c5f0d887096340a17c2af71fa64ae5d9618d01134)(@bufbuild/protobuf@2.17.0)(@opentelemetry/api@1.9.1)(loopzero-http@0.2.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(reflect-metadata@0.2.2)(zod@4.6.7))(pg@8.23.1)(react@19.3.1)(vitest@5.1.2)(ws@8.23.2)(zod@4.6.7)
       loopzero-auth-access:
         specifier: ^0.1.0
-        version: 0.1.0(loopzero-sdk@0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2))(loopzero@0.22.5(34970280b3197fb2c504cd454919652d))
+        version: 0.1.0(loopzero-sdk@0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2))(loopzero@0.22.5(patch_hash=28c751f8f22dfe5971882eb6f493e53644b605377cf20cf138a6bd3058d3a83e)(34970280b3197fb2c504cd454919652d))
       loopzero-auth-github:
         specifier: ^0.3.0
-        version: 0.3.0(loopzero-sdk@0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2))(loopzero@0.22.5(34970280b3197fb2c504cd454919652d))
+        version: 0.3.0(loopzero-sdk@0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2))(loopzero@0.22.5(patch_hash=28c751f8f22dfe5971882eb6f493e53644b605377cf20cf138a6bd3058d3a83e)(34970280b3197fb2c504cd454919652d))
       loopzero-auth-google:
         specifier: ^0.3.0
-        version: 0.3.0(loopzero-sdk@0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2))(loopzero@0.22.5(34970280b3197fb2c504cd454919652d))
+        version: 0.3.0(loopzero-sdk@0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2))(loopzero@0.22.5(patch_hash=28c751f8f22dfe5971882eb6f493e53644b605377cf20cf138a6bd3058d3a83e)(34970280b3197fb2c504cd454919652d))
       loopzero-sdk:
         specifier: ^0.26.1
         version: 0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2)
@@ -8050,20 +8051,20 @@ snapshots:
       - unpdf
       - vitest
 
-  loopzero-auth-access@0.1.0(loopzero-sdk@0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2))(loopzero@0.22.5(34970280b3197fb2c504cd454919652d)):
+  loopzero-auth-access@0.1.0(loopzero-sdk@0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2))(loopzero@0.22.5(patch_hash=28c751f8f22dfe5971882eb6f493e53644b605377cf20cf138a6bd3058d3a83e)(34970280b3197fb2c504cd454919652d)):
     dependencies:
-      loopzero: 0.22.5(34970280b3197fb2c504cd454919652d)
+      loopzero: 0.22.5(patch_hash=28c751f8f22dfe5971882eb6f493e53644b605377cf20cf138a6bd3058d3a83e)(34970280b3197fb2c504cd454919652d)
       loopzero-sdk: 0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2)
 
-  loopzero-auth-github@0.3.0(loopzero-sdk@0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2))(loopzero@0.22.5(34970280b3197fb2c504cd454919652d)):
+  loopzero-auth-github@0.3.0(loopzero-sdk@0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2))(loopzero@0.22.5(patch_hash=28c751f8f22dfe5971882eb6f493e53644b605377cf20cf138a6bd3058d3a83e)(34970280b3197fb2c504cd454919652d)):
     dependencies:
-      loopzero: 0.22.5(34970280b3197fb2c504cd454919652d)
+      loopzero: 0.22.5(patch_hash=28c751f8f22dfe5971882eb6f493e53644b605377cf20cf138a6bd3058d3a83e)(34970280b3197fb2c504cd454919652d)
       loopzero-sdk: 0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2)
 
-  loopzero-auth-google@0.3.0(loopzero-sdk@0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2))(loopzero@0.22.5(34970280b3197fb2c504cd454919652d)):
+  loopzero-auth-google@0.3.0(loopzero-sdk@0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2))(loopzero@0.22.5(patch_hash=28c751f8f22dfe5971882eb6f493e53644b605377cf20cf138a6bd3058d3a83e)(34970280b3197fb2c504cd454919652d)):
     dependencies:
       jose: 6.3.1
-      loopzero: 0.22.5(34970280b3197fb2c504cd454919652d)
+      loopzero: 0.22.5(patch_hash=28c751f8f22dfe5971882eb6f493e53644b605377cf20cf138a6bd3058d3a83e)(34970280b3197fb2c504cd454919652d)
       loopzero-sdk: 0.26.1(@opentelemetry/api@1.9.1)(vitest@5.1.2)(ws@8.23.2)
 
   loopzero-http@0.2.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(reflect-metadata@0.2.2)(zod@4.6.7):
@@ -8144,7 +8145,7 @@ snapshots:
       - '@types/react-dom'
       - typescript
 
-  loopzero@0.22.5(34970280b3197fb2c504cd454919652d):
+  loopzero@0.22.5(patch_hash=28c751f8f22dfe5971882eb6f493e53644b605377cf20cf138a6bd3058d3a83e)(34970280b3197fb2c504cd454919652d):
     dependencies:
       '@modelcontextprotocol/server': 2.6.0
       busboy: 1.6.0
