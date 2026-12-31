@@ -27,17 +27,14 @@ describe('the jobs whose lock keeps a run alive', () => {
 
 describe('the age of a snapshot', () => {
   it('runs from its creation time when the provider gives one', () => {
-    const seen = new Map<string, number>()
-    expect(snapshotAges([{ id: 'a', createdAt: new Date(1_000) }], 5_000, seen)).toEqual([4_000])
-    expect(seen.size).toBe(0)
+    expect(snapshotAges([{ id: 'a', createdAt: new Date(1_000) }], 5_000, new Map())).toEqual([
+      4_000,
+    ])
   })
 
-  it('runs from the first time it was seen when the provider gives none, and forgets one no longer listed', () => {
-    const seen = new Map<string, number>()
-    expect(snapshotAges([{ id: 'a' }, { id: 'b' }], 1_000, seen)).toEqual([0, 0])
-    expect(snapshotAges([{ id: 'a' }], 7_000, seen)).toEqual([6_000])
-    expect([...seen.keys()]).toEqual(['a'])
-    expect(snapshotAges([{ id: 'a' }, { id: 'b' }], 9_000, seen)).toEqual([8_000, 0])
+  it('runs from the first time any process saw it when the provider gives none', () => {
+    const seen = new Map([['a', 1_000]])
+    expect(snapshotAges([{ id: 'a' }, { id: 'b' }], 7_000, seen)).toEqual([6_000, 0])
   })
 })
 
