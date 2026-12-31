@@ -19,6 +19,7 @@ import type { RunResult } from './run-types'
 import { quotaResumesAt } from './quota-reset'
 import type { GithubStep } from './credential-renewal'
 import { plain } from './public-text'
+import { enforcementEvent, type RewriteReport } from '../trust/enforcement'
 import { outcome, type Facts, type TransitionEvent } from './transitions'
 
 export const INSTANCE = 'work'
@@ -292,8 +293,16 @@ export function handoffComment(input: {
   findings: Finding[]
   summary: string
   untrusted?: boolean
+  /** Where a rewrite by `plain()` is reported, once for the comment (#1960). */
+  report?: RewriteReport
 }): string {
-  const safe = (text: string) => (input.untrusted ? plain(text) : text)
+  let rewrote = false
+  const safe = (text: string) => {
+    if (!input.untrusted) return text
+    const out = plain(text)
+    rewrote ||= out !== text
+    return out
+  }
   const allowed = HANDOFF_DECISIONS.filter(
     (decision) => outcome(input.facts, decision.event).kind === 'action',
   )
@@ -301,12 +310,16 @@ export function handoffComment(input: {
   const where = origin
     ? `the panel, on task ${input.taskId}: ${origin}/tasks/${input.taskId}`
     : `the panel, on task ${input.taskId}`
+  const reason = safe(input.reason)
+  const found = safe(input.findings.length > 0 ? renderFindings(input.findings) : input.summary)
+  if (input.report && rewrote)
+    input.report.to(enforcementEvent('public_text', { taskId: input.taskId }, input.report.key))
   return [
-    `${input.headline}: ${safe(input.reason)}.`,
+    `${input.headline}: ${reason}.`,
     '',
     `Its work is in the draft pull request ${input.pullRequestUrl}, with the checks that passed and what the reviewer still found.`,
     '',
-    safe(input.findings.length > 0 ? renderFindings(input.findings) : input.summary),
+    found,
     ...(allowed.length > 0
       ? [
           '',

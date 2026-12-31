@@ -20,12 +20,14 @@ import {
 } from '../db/schema'
 import { byPerson } from '../metrics/history'
 import { isSendBack } from '../scoring/calibration'
+import { reportEnforcement } from '../trust/enforcement'
 
 import { readOverlay } from './overlay'
 import {
   applyChange,
   decideAdjustment,
   decideApply,
+  enforcementOfDecision,
   parseChange,
   type AdjustmentFacts,
   type Decision,
@@ -69,9 +71,11 @@ export async function proposeAdjustment(
   const change = parseChange(proposal.change)
   if (!change) throw new Error('overlay: a proposal that is not an adjustment')
   if (!proposal.reason.trim()) throw new Error('overlay: an adjustment says why')
-  return db.transaction(async (tx) => {
+  let decided: Decision | undefined
+  const result = await db.transaction(async (tx) => {
     const facts = await factsOf(tx, proposal.repository, own)
     const decision = decideAdjustment(change, proposal.mode, facts)
+    decided = decision
     const revisionId = await write(tx, facts.repositoryId, decision)
     const [row] = await tx
       .insert(adjustments)
@@ -90,6 +94,17 @@ export async function proposeAdjustment(
       .returning({ id: adjustments.id })
     return stored(row.id, decision, revisionId)
   })
+  reportRefusal(result.id, decided)
+  return result
+}
+
+/**
+ * A refusal for loosening a gate, reported once its row is committed (#1960). The job is keyed by the adjustment, so
+ * refusing it again on apply is the same event.
+ */
+function reportRefusal(id: number, decision: Decision | undefined): void {
+  const event = decision && enforcementOfDecision(id, decision)
+  if (event) reportEnforcement(event)
 }
 
 /**
@@ -102,7 +117,8 @@ export async function applyAdjustment(
   by: AdjustmentProposer,
   own?: string,
 ): Promise<Stored> {
-  return db.transaction(async (tx) => {
+  let decided: Decision | undefined
+  const result = await db.transaction(async (tx) => {
     const [row] = await tx
       .select({
         state: adjustments.state,
@@ -120,6 +136,7 @@ export async function applyAdjustment(
     if (!change) throw new Error(`overlay: adjustment ${id} holds no change`)
     const facts = await factsOf(tx, row.fullName, own)
     const decision = decideApply(change, by, facts)
+    decided = decision
     const revisionId = await write(tx, facts.repositoryId, decision)
     await tx
       .update(adjustments)
@@ -133,6 +150,8 @@ export async function applyAdjustment(
       .where(eq(adjustments.id, id))
     return stored(id, decision, revisionId)
   })
+  reportRefusal(id, decided)
+  return result
 }
 
 async function factsOf(
