@@ -5,7 +5,13 @@ import type { EvalCase } from './cases'
 import type { TrialReceipt } from './check-receipt'
 import type { Baseline, Comparison } from './compare'
 import * as identity from '../factory/build-identity'
-import { evaluationPassed, judgeTrial, trustedInputs, unavailableCause } from './evaluate-change'
+import {
+  apartRefusal,
+  evaluationPassed,
+  judgeTrial,
+  trustedInputs,
+  unavailableCause,
+} from './evaluate-change'
 import type { Judgement } from './judge-case'
 
 const c: EvalCase = JSON.parse(readFileSync('evals/cases.json', 'utf8'))[0]
@@ -28,6 +34,8 @@ const baseline: Baseline = {
 const signal = new AbortController().signal
 const access = { sandbox: new FakeSandbox(), login: 'login', github: 'read' }
 const delivery = { sha: 'b'.repeat(40), bundle: Buffer.from('bundle') }
+/** A change to agent configuration that holds no instruction or skill of the reviewer, security, merger or lens roles. */
+const elsewhere = ['src/server/factory/harness.ts', 'src/server/agents/prompts/scope.ts']
 
 it('judges the delivery despite a forged result, receipt and approving reviewer', async () => {
   const run = async () => ({
@@ -93,7 +101,7 @@ it('counts a case with no reference merge apart without running it (#1949)', asy
   expect(judged.comparison).toMatchObject({ ok: true, unmeasured: [], now: { cases: 1, passed: 1 } })
   // The judged cases alone decide, under every condition of evaluationPassed.
   const receipt = { mode: 'trial', fingerprint: 'f', commit: 'sha', completedAt: 'now', baselineCommit: 'old', ...judged } as const
-  expect(evaluationPassed(receipt)).toBe(true)
+  expect(evaluationPassed(receipt, elsewhere)).toBe(true)
 })
 
 it('judges a case whose reference merge is malformed, never counting it apart (#1949)', async () => {
@@ -125,8 +133,29 @@ describe('evaluationPassed with cases counted apart (#1949)', () => {
     apart: [{ id: 'playground#9001', reason: 'No reference merge for this case' }],
   }
 
-  it('passes on the judged cases alone', () => {
-    expect(evaluationPassed(receipt)).toBe(true)
+  it('passes on the judged cases alone for a change elsewhere', () => {
+    // Which files the change touches decides: an unknown change is refused, a change elsewhere passes.
+    expect(evaluationPassed(receipt)).toBe(false)
+    expect(evaluationPassed(receipt, elsewhere)).toBe(true)
+    expect(apartRefusal(receipt, elsewhere)).toBeUndefined()
+  })
+
+  it.each([
+    'src/server/factory/review.ts',
+    'src/server/factory/security-review.ts',
+    'src/server/agents/prompts/merger.ts',
+    'src/server/factory/lens-review.ts',
+    'src/shared/personas.ts',
+  ])('refuses a change to %s, naming why', (file) => {
+    expect(evaluationPassed(receipt, [...elsewhere, file])).toBe(false)
+    expect(apartRefusal(receipt, [...elsewhere, file])).toBe(
+      `the change touches the instructions or skills of the reviewer, security, merger or lens roles (${file}), and playground#9001 counted apart could not show that they still catch a planted defect`,
+    )
+  })
+
+  it('passes a change to the reviewer instructions when no case is counted apart', () => {
+    const judged = { ...receipt, apart: undefined }
+    expect(evaluationPassed(judged, ['src/server/factory/review.ts'])).toBe(true)
   })
 
   it.each([
@@ -136,7 +165,7 @@ describe('evaluationPassed with cases counted apart (#1949)', () => {
     ['a result not passed', { results: [{ id: 'c', verdict: { status: 'unverified' as const, reason: 'x' } }] }],
     ['an error', { error: 'boom' }],
   ])('still refuses %s', (_, change) => {
-    expect(evaluationPassed({ ...receipt, ...change } as TrialReceipt)).toBe(false)
+    expect(evaluationPassed({ ...receipt, ...change } as TrialReceipt, elsewhere)).toBe(false)
   })
 })
 

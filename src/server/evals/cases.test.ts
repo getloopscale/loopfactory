@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 
 import { describe, expect, it } from 'vitest'
 
@@ -17,6 +17,8 @@ import {
   heldForEvaluation,
   heldForReview,
   ownRepository,
+  REVIEW_CONFIGURATION,
+  reviewConfigurationChanged,
 } from './cases'
 import { namingWeakness } from './compare'
 
@@ -510,6 +512,25 @@ describe('the security cases of the suite', () => {
 
   it('never holds a secret in a case, which the factory would block in its own diff', () => {
     expect(JSON.stringify(all)).not.toMatch(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/)
+  })
+
+  it('names the files of the roles that catch a planted defect, each held as agent configuration (#1949)', () => {
+    for (const file of REVIEW_CONFIGURATION) {
+      expect(existsSync(file), file).toBe(true)
+      expect(agentConfigurationChanged([file]), file).toEqual([file])
+    }
+    expect(REVIEW_CONFIGURATION).toEqual(
+      expect.arrayContaining([
+        'src/server/factory/review.ts',
+        'src/server/factory/security-review.ts',
+        'src/server/agents/prompts/merger.ts',
+        'src/server/factory/lens-review.ts',
+        'src/shared/personas.ts',
+      ]),
+    )
+    expect(
+      reviewConfigurationChanged(['src/server/factory/review.ts', 'src/server/factory/harness.ts']),
+    ).toEqual(['src/server/factory/review.ts'])
   })
 
   it('protects the security files as agent configuration', () => {
