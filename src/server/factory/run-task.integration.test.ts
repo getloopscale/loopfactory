@@ -8223,6 +8223,8 @@ describe('the factory always makes a pre-release', () => {
         .orderBy(desc(stageEvent.id))
         .limit(1)
       const draft = (pending.detail as { draft: Record<string, unknown> }).draft
+      // The evaluation decides by it whether planted cases may be counted apart (#1949).
+      expect(draft.configuration).toEqual(['src/server/factory/review.ts'])
       if (labelled) expect(draft).not.toHaveProperty('merge')
       else
         expect(draft.merge).toMatchObject({

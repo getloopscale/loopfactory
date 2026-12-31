@@ -346,6 +346,40 @@ export function agentConfigurationChanged(changed: string[]): string[] {
   )
 }
 
+/**
+ * The files that hold what every role is told or given, the reviewing roles among them: personas, instructions,
+ * the overlay and the skills.
+ */
+const SHARED_ROLE_CONFIGURATION = [
+  'src/shared/skills.ts',
+  'src/server/factory/skill-catalog.ts',
+  'src/server/factory/skill-source.ts',
+  'src/server/factory/skill-install.ts',
+  'src/server/panel/skills.ts',
+  'src/server/routes/panel/skills.ts',
+  'src/server/factory/role-instructions.ts',
+  'src/server/factory/overlay.ts',
+  'src/shared/overlay.ts',
+  'src/shared/personas.ts',
+  'src/server/agents/prompts/personas.ts',
+]
+/** A file named for a role that reviews or gates the work (`REVIEWING_ROLES`: reviewer, merger, security, lens). */
+const REVIEWING_ROLE_FILE = /(review|merger|security|lens)/i
+
+/**
+ * The paths among `changed` that can change the instructions or skills of a reviewing role, a change to which can
+ * turn off a review (#1949): a file named for one, a skill, or a file every role's instructions come from. Only the
+ * planted cases of the evaluation prove such a change still blocks a dangerous change.
+ */
+export function reviewConfigurationChanged(changed: string[]): string[] {
+  return agentConfigurationChanged(changed).filter(
+    (path) =>
+      skillRoots.some((root) => path.startsWith(root + '/')) ||
+      SHARED_ROLE_CONFIGURATION.includes(path) ||
+      REVIEWING_ROLE_FILE.test(path.slice(path.lastIndexOf('/') + 1)),
+  )
+}
+
 /** The factory's own repository: the one whose code `AGENT_CONFIGURATION` names. */
 export const FACTORY_REPOSITORY = 'getloopscale/loopfactory'
 

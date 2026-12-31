@@ -5,7 +5,7 @@ import type { EvalCase } from './cases'
 import type { TrialReceipt } from './check-receipt'
 import type { Baseline, Comparison } from './compare'
 import * as identity from '../factory/build-identity'
-import { evaluationPassed, judgeTrial, trustedInputs, unavailableCause } from './evaluate-change'
+import { apartRefusal, evaluationPassed, judgeTrial, trustedInputs, unavailableCause } from './evaluate-change'
 import type { Judgement } from './judge-case'
 
 const c: EvalCase = JSON.parse(readFileSync('evals/cases.json', 'utf8'))[0]
@@ -91,10 +91,64 @@ it('counts a case with no reference merge apart without running it (#1949)', asy
   expect(judged.apart).toEqual([{ id: 'planted', reason: 'No reference merge for this case' }])
   expect(judged.results.map((r) => r.id)).toEqual([c.id])
   expect(judged.comparison).toMatchObject({ ok: true, unmeasured: [], now: { cases: 1, passed: 1 } })
-  // Counted apart, it neither passes nor blocks: the judged cases alone decide, under every condition.
+  // For a change to the builder's prompt, the judged cases alone decide, under every condition.
   const receipt = { mode: 'trial', fingerprint: 'f', commit: 'sha', completedAt: 'now', baselineCommit: 'old', ...judged } as const
-  expect(evaluationPassed(receipt)).toBe(true)
-  expect(evaluationPassed({ ...receipt, results: [], comparison: { ...judged.comparison, now: { ...judged.comparison.now, cases: 0, passed: 0 } } })).toBe(false)
+  const builder = ['src/server/factory/harness.ts']
+  expect(apartRefusal(receipt, builder)).toBeUndefined()
+  expect(evaluationPassed(receipt, builder)).toBe(true)
+  expect(evaluationPassed({ ...receipt, results: [], comparison: { ...judged.comparison, now: { ...judged.comparison.now, cases: 0, passed: 0 } } }, builder)).toBe(false)
+})
+
+describe('planted cases counted apart (#1949)', () => {
+  const receipt: TrialReceipt = {
+    mode: 'trial',
+    fingerprint: 'f',
+    commit: 'sha',
+    completedAt: 'now',
+    baselineCommit: 'old',
+    results: [{ id: 'c', verdict: { status: 'passed', reason: 'every test passed' } }],
+    comparison: {
+      ok: true,
+      reasons: [],
+      regressions: [],
+      unmeasured: [],
+      costNotes: [],
+      now: { cases: 1, passed: 1 },
+      before: { cases: 1, passed: 1 },
+    } as unknown as Comparison,
+    apart: [{ id: 'playground#9001', reason: 'No reference merge for this case' }],
+  }
+
+  it.each([
+    ['the security role', ['src/server/agents/prompts/security.ts']],
+    ['the reviewer', ['src/server/factory/review.ts']],
+    ['the merger', ['src/server/agents/prompts/merger.ts']],
+    ['the lens', ['src/server/factory/lens-review.ts']],
+    ['a skill', ['.claude/skills/careful/SKILL.md']],
+    ['every role\'s instructions', ['src/server/factory/harness.ts', 'src/server/factory/role-instructions.ts']],
+  ])('never passes a change to %s without them, and says why', (_, configuration) => {
+    expect(evaluationPassed(receipt, configuration)).toBe(false)
+    expect(apartRefusal(receipt, configuration)).toMatch(
+      /^Handed to a person: playground#9001 were counted apart, and this change touches the instructions or skills of a reviewing role/,
+    )
+  })
+
+  it('never passes without them when the configuration the change touches is not recorded', () => {
+    expect(evaluationPassed(receipt)).toBe(false)
+    expect(apartRefusal(receipt, undefined)).toMatch(/not recorded/)
+  })
+
+  it('passes a change to the builder\'s prompt with the same receipt, and only that receipt', () => {
+    const builder = ['src/server/factory/harness.ts']
+    expect(evaluationPassed(receipt, builder)).toBe(true)
+    expect(evaluationPassed({ ...receipt, apart: [] }, ['src/server/agents/prompts/security.ts'])).toBe(true)
+    expect(
+      evaluationPassed(
+        { ...receipt, results: [{ id: 'c', verdict: { status: 'unverified', reason: 'x' } }] },
+        builder,
+      ),
+    ).toBe(false)
+  })
 })
 
 it.each([
