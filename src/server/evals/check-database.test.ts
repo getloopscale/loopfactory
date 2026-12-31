@@ -25,6 +25,8 @@ const env = {
   DATABASE_URL: 'postgres://factory:p%40ss@localhost:54329/factory',
   EVALS_MODE: 'check',
 }
+/** A check as it is started: its sandbox leases go to a database the supervisor reads. */
+const started = { ...env, FACTORY_LEASE_DATABASE_URL: 'postgres://u:p@other/leases' }
 
 function fake() {
   const stop = vi.fn(() => {})
@@ -56,6 +58,22 @@ it.each([
   expect(io.sql).not.toHaveBeenCalled()
   expect(io.transfer).not.toHaveBeenCalled()
   expect(io.migrate).not.toHaveBeenCalled()
+})
+
+it('refuses to start a check whose sandbox leases would go to the copy, naming the variable', () => {
+  // The supervisor of the running factory reaps a sandbox whose lease it cannot find in the database it reads; a
+  // lease written to the copy is one it never sees, so a check run by hand on the production host lost its cases.
+  const io = fake()
+  expect(() => startCheckDatabase({ ...env }, io)).toThrow('FACTORY_LEASE_DATABASE_URL')
+  expect(io.start).not.toHaveBeenCalled()
+  expect(io.transfer).not.toHaveBeenCalled()
+})
+
+it('starts a check whose sandbox leases go to a named database', async () => {
+  const io = fake()
+  const check = startCheckDatabase(started, io)
+  expect((await check.ready).storage.databases!.lease.database).toBe('leases')
+  await check.dispose()
 })
 
 it('restores and migrates a distinct copy per check and preserves explicit lease routing', async () => {
@@ -156,7 +174,7 @@ it.each(['create', 'migrate'])(
     })
     if (step === 'create') io.sql.mockResolvedValueOnce(undefined).mockReturnValueOnce(pending)
     else io.migrate.mockReturnValueOnce(pending)
-    const check = startCheckDatabase(env, io)
+    const check = startCheckDatabase(started, io)
     await vi.waitFor(() =>
       expect(step === 'create' ? io.sql : io.migrate).toHaveBeenCalledTimes(step === 'create' ? 2 : 1),
     )
@@ -201,7 +219,7 @@ it('reports a failed cleanup even when preparation outlives the hook', async () 
     .mockResolvedValueOnce(undefined)
     .mockResolvedValueOnce(undefined)
     .mockRejectedValue(new Error('drop failed'))
-  const check = startCheckDatabase(env, io)
+  const check = startCheckDatabase(started, io)
   await Promise.resolve()
   await expect(check.dispose()).rejects.toThrow('Could not remove evaluation database')
 })
