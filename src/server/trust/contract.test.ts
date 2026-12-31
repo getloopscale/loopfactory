@@ -7,6 +7,7 @@ import {
   trustCheck,
   trustDeleteKeyCheck,
   TrustDeleteKeyMissing,
+  trustDestination,
   trustHeaders,
   trustUrl,
 } from './contract'
@@ -79,6 +80,10 @@ describe('TRUST_ROUTES', () => {
       `${base}/validators/loopfactory-x`,
     )
     expect(() => trustUrl(base, TRUST_ROUTES.deleteValidator)).toThrow(/needs name/)
+    expect(trustUrl(base, TRUST_ROUTES.sendConversation)).toBe(`${base}/conversations`)
+    expect(trustUrl(base, TRUST_ROUTES.policyViolations)).toBe(`${base}/policy-violations`)
+    expect(trustUrl(base, TRUST_ROUTES.themes)).toBe(`${base}/themes`)
+    expect(trustUrl(base, TRUST_ROUTES.trends)).toBe(`${base}/trends`)
     for (const route of Object.values(TRUST_ROUTES)) {
       expect(route.path.startsWith('/')).toBe(true)
       expect(route.path.startsWith('/v1')).toBe(false)
@@ -86,6 +91,27 @@ describe('TRUST_ROUTES', () => {
       // Only a DELETE needs trust:delete, which only the delete key holds (#1958).
       expect(route.scope === 'trust:delete').toBe(route.method === 'DELETE')
     }
+  })
+
+  it('no route needs trust:content, so the factory never reads raw text back (#1959)', () => {
+    for (const route of Object.values(TRUST_ROUTES)) {
+      expect(route.scope).not.toBe('trust:content')
+    }
+    expect(TRUST_ROUTES.sendConversation).toMatchObject({ method: 'POST', scope: 'trust:write' })
+    for (const route of [TRUST_ROUTES.policyViolations, TRUST_ROUTES.themes, TRUST_ROUTES.trends]) {
+      expect(route).toMatchObject({ method: 'GET', scope: 'trust:read' })
+    }
+  })
+
+  it('trustDestination names the tenant without the key (#1959)', () => {
+    const base = 'https://app.getloopscale.com/v1/trust'
+    expect(trustDestination({})).toBeUndefined()
+    const one = trustDestination(env(base, TOKEN))!
+    expect(one).toMatch(/^trust:app\.getloopscale\.com:[0-9a-f]{12}$/)
+    expect(one).not.toContain(TOKEN)
+    expect(trustDestination(env(base, TOKEN))).toBe(one)
+    expect(trustDestination(env(base, 'loopscale_live_other_tenant'))).not.toBe(one)
+    expect(trustDestination(env('https://other.example.com/v1/trust', TOKEN))).not.toBe(one)
   })
 
   it('sends the key only as a bearer token', () => {
