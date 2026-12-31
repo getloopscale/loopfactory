@@ -578,6 +578,9 @@ export const ptBR: Copy = {
     emptyLane: 'vazia',
     more: (count: number) => `mais ${count} no quadro`,
     place: (position: number) => `${position}º na fila`,
+    evaluating: (ago: string) => `Avaliando a configuração retida, iniciada ${ago}`,
+    evaluationPlace: (position: number) =>
+      `Aguarda a avaliação da configuração retida, ${position}º na fila`,
     mainRed: 'main vermelha',
     attempts: (count: number) => `${count} tentativas`,
     waitingOnBase: (branch: string, checks: number) =>

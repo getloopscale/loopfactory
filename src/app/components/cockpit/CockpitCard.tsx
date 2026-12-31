@@ -1,6 +1,6 @@
 import type { TaskCard } from '../../../shared/panel'
 import { useCopy } from '../../lib/copy'
-import { runsAgain, stepLine } from '../../lib/format'
+import { ago, runsAgain, stepLine } from '../../lib/format'
 
 import { AgentIcon } from './AgentIcon'
 import { STEP_ICON } from './icons'
@@ -9,6 +9,10 @@ import { STEP_ICON } from './icons'
 export function waitLine(task: TaskCard, t: ReturnType<typeof useCopy>['t']): string {
   if (task.waitingOnBase)
     return t.cockpit.waitingOnBase(task.waitingOnBase.branch, task.waitingOnBase.checks.length)
+  if (task.evaluation?.state === 'running')
+    return t.cockpit.evaluating(ago(task.evaluation.since, Date.now(), t.time))
+  if (task.evaluation?.state === 'waiting')
+    return t.cockpit.evaluationPlace(task.evaluation.position)
   if (task.retryable && task.retryAt)
     return `${t.cockpit.retry[task.retryable]}, ${runsAgain(task.retryAt, Date.now(), t.time)}`
   if (task.returned) return t.cockpit.returned[task.returned.reason] ?? t.cockpit.returned.other
