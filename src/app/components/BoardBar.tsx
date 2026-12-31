@@ -1,9 +1,9 @@
 import { NativeSelect } from 'loopzero-ui/native-select'
-import { Input } from '@getloopscale/ui'
-import { Search } from 'lucide-react'
 
 import { ORDERS, WINDOWS, type BoardFilter, type Order } from '../lib/board-lanes'
 import { useCopy } from '../lib/copy'
+
+import { FILTER_BAR, SearchField } from './ui/SearchField'
 
 /**
  * What narrows the board and the list: a search over what a card says, how far back the ended tasks go, one
@@ -20,21 +20,12 @@ export function BoardBar({
 }) {
   const { t } = useCopy()
   return (
-    <div className="mb-3 flex flex-wrap items-center gap-2">
-      <div className="relative min-w-40 max-w-xs flex-1">
-        <Search
-          aria-hidden
-          className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
-        />
-        <Input
-          type="search"
-          aria-label={t.board.search}
-          placeholder={t.board.search}
-          value={filter.text}
-          onChange={(event) => onChange({ ...filter, text: event.target.value })}
-          className="h-8 pl-8"
-        />
-      </div>
+    <div className={FILTER_BAR}>
+      <SearchField
+        label={t.board.search}
+        value={filter.text}
+        onChange={(text) => onChange({ ...filter, text })}
+      />
       <div
         role="group"
         aria-label={t.board.windowGroup}

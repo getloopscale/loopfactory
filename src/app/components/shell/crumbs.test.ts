@@ -14,3 +14,10 @@ describe('the crumbs of the automations page (#1099)', () => {
     ])
   })
 })
+
+describe('the crumbs of the requests and history pages', () => {
+  it('name the menu group and the page, as every other page does', () => {
+    expect(crumbs('/requests', en)).toEqual([en.menu.groups.operation, en.places.requests])
+    expect(crumbs('/history', ptBR)).toEqual([ptBR.menu.groups.factory, ptBR.places.history])
+  })
+})
