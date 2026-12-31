@@ -1,5 +1,6 @@
 import type { WorkComment, WorkItem, WorkSource } from '../work-source/contract'
 import { allPages, type LinearQuery } from './client'
+import { guardOutput, type OutputGuard } from '../trust/guard'
 
 type IssueNode = {
   id: string
@@ -18,6 +19,8 @@ export type LinearSourceDeps = {
   query: LinearQuery
   /** The Linear user id of the API key's owner: what the factory comments as. Never an answer. */
   factoryUserId: string
+  /** The trust layer's guard every comment passes first (#1956); the factory's own when unset. */
+  guard?: OutputGuard
 }
 
 const CLOSED = new Set(['completed', 'canceled'])
@@ -36,7 +39,11 @@ export function linearItem(node: IssueNode): WorkItem {
 }
 
 /** Linear behind the work-source contract. */
-export function linearWorkSource({ query, factoryUserId }: LinearSourceDeps): WorkSource {
+export function linearWorkSource({
+  query,
+  factoryUserId,
+  guard = guardOutput,
+}: LinearSourceDeps): WorkSource {
   return {
     kind: 'linear',
     async read(id) {
@@ -81,7 +88,8 @@ export function linearWorkSource({ query, factoryUserId }: LinearSourceDeps): Wo
         .filter((r) => r.type === 'blocks' && !CLOSED.has(r.issue.state.type))
         .map((r) => r.issue.identifier)
     },
-    async comment(id, body) {
+    async comment(id, asked) {
+      const body = await guard(asked)
       const data = await query<{
         commentCreate: { success: boolean; comment: { id: string } | null }
       }>(
