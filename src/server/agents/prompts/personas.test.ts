@@ -27,6 +27,18 @@ describe('personas', () => {
     expect(new Set(names).size).toBe(names.length)
   })
 
+  it('tells the builder to name what it left out of the issue and to claim nothing its changes do not show', () => {
+    const clause = PERSONAS.builder.never.find((n) =>
+      n.includes('leave out something the issue asks'),
+    )
+    expect(clause).toBeDefined()
+    expect(clause).toContain('final message')
+    expect(clause).toContain('claim there what your changes do not show')
+    const plan = { files: [], order: [], risks: [], proof: [], outOfScope: [] }
+    expect(buildPrompt(issue)).toContain(clause!)
+    expect(givenPlanPrompt(issue, plan, 'codex')).toContain(clause!)
+  })
+
   it('opens every prompt of a role with the preamble of the role', () => {
     const plan = { files: [], order: [], risks: [], proof: [], outOfScope: [] }
     const starts: [string, string][] = [
