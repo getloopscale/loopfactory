@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { GUIDE_IDS } from '../../../shared/guides'
 import { changePlanPrompt, givenPlanPrompt } from '../../factory/change-plan'
-import { buildPrompt } from '../../factory/builder-prompt'
+import { buildPrompt } from '../../factory/harness'
 import { planPrompt } from '../../factory/plan'
 import { resolvedPrompt, reviewPrompt } from '../../factory/review'
 import { GUIDE_INSTRUCTIONS } from './guides'

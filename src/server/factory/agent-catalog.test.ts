@@ -8,7 +8,7 @@ import { ASSISTANT_KNOWLEDGE_NOTE } from '../knowledge/prompt'
 import { ACTING_TOOLS, CHAT_TOOLS } from './chat-agent'
 
 import { agentCatalog } from './agent-catalog'
-import { buildPrompt } from './builder-prompt'
+import { buildPrompt } from './harness'
 import { planPrompt } from './plan'
 import { reviewPrompt } from './review'
 

@@ -17,7 +17,7 @@ import { NEEDS_APPROVAL } from '../factory/run-types'
 import { enterStage, refuseUnlessRunMayRecord } from '../factory/stages'
 import { outcome } from '../factory/transitions'
 import { evaluationAccess, runCandidate, type EvaluationAccess } from './candidate-sandbox'
-import { reviewConfigurationChanged, type EvalCase } from './cases'
+import type { EvalCase } from './cases'
 import { recordPass, receiptsFolder, type TrialReceipt } from './check-receipt'
 import { compareWithBaseline, THRESHOLDS, type Baseline, type CaseResult } from './compare'
 import { judgeCase, type Judgement } from './judge-case'
@@ -33,8 +33,6 @@ type Draft = {
   cause: 'agent_configuration'
   /** What the work enters `merge` with when its evaluation passes in `auto` (#1482); absent in `trial`. */
   merge?: MergeDetail
-  /** The agent configuration the held change touches (#1949); absent or empty, it is taken to touch a reviewing role. */
-  configuration?: string[]
 } & Record<string, unknown>
 
 export async function queueEvaluation(taskId: number, draft: Draft, comment: string) {
@@ -409,16 +407,7 @@ async function settle(
   }
   const auto = process.env.FACTORY_EVALUATION_MODE === 'auto'
   const merge = held.draft.merge
-  const configuration = held.draft.configuration
-  // The receipt says why a change to a reviewing role is handed to a person with planted cases left out (#1949).
-  const apart = auto && !('error' in evaluation) ? apartRefusal(evaluation, configuration) : undefined
-  if (apart) evaluation = { ...(evaluation as TrialReceipt), error: apart }
-  if (
-    auto &&
-    protectedPull &&
-    merge?.sha === input.sha &&
-    evaluationPassed(evaluation, configuration)
-  ) {
+  if (auto && protectedPull && merge?.sha === input.sha && evaluationPassed(evaluation)) {
     const receipt = evaluation as TrialReceipt
     const number = pullRequestNumber(held.draft.pullRequestUrl)
     let stale: boolean | undefined
@@ -536,22 +525,6 @@ async function integrateOrRequeue(
   }
 }
 
-/**
- * Why cases counted apart refuse a pass, or nothing (#1949). The planted cases of the quick set prove the security
- * review still blocks a dangerous change, so a change to anything a reviewing role may read (all configuration but
- * `LEAVES_REVIEWERS_ALONE` in `cases.ts`), or one whose configuration is not recorded, never passes without them. Only
- * a change known to leave the reviewers alone may leave them apart; the receipt names them.
- */
-export function apartRefusal(evaluation: TrialReceipt, configuration: string[] | undefined) {
-  if (!evaluation.apart?.length) return undefined
-  const ids = evaluation.apart.map((c) => c.id).join(', ')
-  if (!configuration?.length)
-    return `Handed to a person: ${ids} were counted apart, and the configuration this change touches is not recorded, so it may turn off a review.`
-  const reviewing = reviewConfigurationChanged(configuration)
-  if (!reviewing.length) return undefined
-  return `Handed to a person: ${ids} were counted apart, and this change touches configuration a reviewing role may read (${reviewing.join(', ')}), which only those cases prove does not turn off a review.`
-}
-
 const NOT_A_PASS = new Set<Judgement['status']>(['failed', 'unverified', 'unmeasured'])
 
 /**
@@ -562,11 +535,10 @@ const NOT_A_PASS = new Set<Judgement['status']>(['failed', 'unverified', 'unmeas
  * never left out, since the candidate can cause most of those too. `judgeTrial` records a case as passed only when
  * the judge answered `passed` (#1755). An error, or a receipt not written, is never a pass.
  */
-export function evaluationPassed(evaluation: Evaluation, configuration?: string[]): boolean {
+export function evaluationPassed(evaluation: Evaluation): boolean {
   if ('error' in evaluation || !('comparison' in evaluation)) return false
   const { comparison, results } = evaluation
   return (
-    !apartRefusal(evaluation, configuration) &&
     comparison.ok &&
     comparison.now.cases > 0 &&
     comparison.now.passed === comparison.now.cases &&

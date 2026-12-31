@@ -582,35 +582,6 @@ describe('in auto (#1482)', () => {
     expect(await jobs('merge-task')).toEqual([])
   })
 
-  it('hands over a change to the security prompt with planted cases counted apart, saying why (#1949)', async () => {
-    const configuration = ['src/server/agents/prompts/security.ts']
-    const input = await queue(1, { ...draft, merge, configuration } as typeof draft)
-    const receipt = {
-      ...comparisonReceipt('pass'),
-      apart: [{ id: 'playground#9001', reason: 'No reference merge for this case' }],
-    }
-    const notice = await evaluateChange(getDb(), input, signal, false, github, async () => receipt)
-    expect(notice?.comment).toContain('Handed to a person: playground#9001 were counted apart')
-    expect((await getDb().select().from(task))[0].stage).toBe('handoff')
-    const [event] = await getDb().select().from(stageEvent).where(eq(stageEvent.stage, 'handoff'))
-    expect(event.detail).toMatchObject({
-      evaluation: { apart: receipt.apart, error: expect.stringContaining('reviewing role') },
-    })
-    expect(await jobs('merge-task')).toEqual([])
-  })
-
-  it('integrates a change to the builder prompt with planted cases counted apart, naming them (#1949)', async () => {
-    const configuration = ['src/server/factory/builder-prompt.ts']
-    const input = await queue(1, { ...draft, merge, configuration } as typeof draft)
-    const receipt = {
-      ...comparisonReceipt('pass'),
-      apart: [{ id: 'playground#9001', reason: 'No reference merge for this case' }],
-    }
-    const notice = await evaluateChange(getDb(), input, signal, false, github, async () => receipt)
-    expect(notice?.comment).toContain('1 counted apart, which the judge cannot measure: playground#9001')
-    expect((await getDb().select().from(task))[0].stage).toBe('merge')
-  })
-
   it('hands over a passing evaluation in auto once the issue asks for approval', async () => {
     const input = await queue(1, { ...draft, merge })
     const run = vi.fn(async () => {

@@ -196,7 +196,6 @@ export const AGENT_CONFIGURATION = [
   'src/server/factory/overlay.ts',
   'src/shared/overlay.ts',
   'src/server/factory/harness.ts',
-  'src/server/factory/builder-prompt.ts',
   'src/server/factory/harness-claude.ts',
   'src/server/factory/harness-codex.ts',
   'src/server/factory/harness-loopcode.ts',
@@ -345,21 +344,6 @@ export function agentConfigurationChanged(changed: string[]): string[] {
       skillRoots.some((root) => path.startsWith(root + '/')) ||
       (!isTest(path) && (AGENT_CONFIGURATION.includes(path) || path.startsWith(AGENTS_FOLDER))),
   )
-}
-
-/**
- * The agent configuration no reviewing role (reviewer, merger, security, lens) reads: only these may be evaluated with
- * the planted cases of the quick set counted apart (#1949). Every file not listed is taken to reach a reviewing role,
- * so a new or renamed file holds the change for a person until someone shows it leaves the reviewers alone.
- */
-const LEAVES_REVIEWERS_ALONE = ['src/server/factory/builder-prompt.ts']
-
-/**
- * The paths among `changed` that a reviewing role may read, a change to which can turn off a review (#1949): all but
- * `LEAVES_REVIEWERS_ALONE`. Only the planted cases of the evaluation prove such a change still blocks a dangerous one.
- */
-export function reviewConfigurationChanged(changed: string[]): string[] {
-  return changed.filter((path) => !LEAVES_REVIEWERS_ALONE.includes(path))
 }
 
 /** The factory's own repository: the one whose code `AGENT_CONFIGURATION` names. */

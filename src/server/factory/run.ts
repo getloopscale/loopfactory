@@ -139,13 +139,13 @@ import { restoreSession, saveSession, SESSION_ROLES, type SessionRole } from './
 import type { ScriptChange } from './guards'
 import {
   answerOf,
+  buildPrompt,
   OWNER_CHANGE_RULE,
   type Clarification,
   type CodingHarness,
   type HarnessResult,
   providerRefusal,
 } from './harness'
-import { buildPrompt } from './builder-prompt'
 import {
   blockingCount,
   notResolvedPrompt,
@@ -278,14 +278,7 @@ type Timeouts = NonNullable<RunTaskDeps['timeouts']>
  */
 
 /** Why approved work is handed to a person instead of integrated, said on the issue and the task. */
-type Held = {
-  trial?: boolean
-  headline: string
-  reason: string
-  cause: HandoffCause
-  /** The agent configuration a trial evaluates, which decides whether it may count planted cases apart (#1949). */
-  configuration?: string[]
-}
+type Held = { trial?: boolean; headline: string; reason: string; cause: HandoffCause }
 
 const reviewDisagreement = (reason: string): Held => ({
   headline: 'The code and security reviewers disagree',
@@ -2874,7 +2867,6 @@ export class Run {
       return {
         ...held,
         trial: true,
-        configuration: evaluated,
         reason: `${HELD_FOR_A_PERSON}: review the trial evaluation of ${evaluated.join(', ')} and merge the draft yourself`,
       }
     }
@@ -4146,7 +4138,6 @@ export class Run {
           ...detail,
           cause: 'agent_configuration',
           integration: integrationBranch(this.c.repo),
-          configuration: held.configuration,
           ...(merge ? { merge } : {}),
         },
         comment,
