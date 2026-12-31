@@ -80,17 +80,19 @@ describe.runIf(ready)('the trust layer guard on Claude Code in a real sandbox', 
 
 describe.runIf(ready)('the trust layer guard down', () => {
   let sandbox: IsolatedSandbox
-  // A guard on a host that answers nothing: every tool call is refused, and the reason names the trust layer.
-  const harness = claudeCodeHarness(
-    claudeCredentialFromEnv(process.env),
-    {},
-    {
-      url: 'https://guard.invalid/v1/trust/guard',
-      egress: [{ domain: 'guard.invalid' }],
-    },
-  )
+  let harness: CodingHarness
 
   beforeAll(async () => {
+    // A guard on a host that answers nothing: every tool call is refused, and the reason names the trust layer.
+    // Built here, not when the file loads, so a run without the credentials skips instead of throwing.
+    harness = claudeCodeHarness(
+      claudeCredentialFromEnv(process.env),
+      {},
+      {
+        url: 'https://guard.invalid/v1/trust/guard',
+        egress: [{ domain: 'guard.invalid' }],
+      },
+    )
     sandbox = await sandboxFor(harness)
   }, 300_000)
 

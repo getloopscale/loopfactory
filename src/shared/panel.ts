@@ -135,6 +135,7 @@ const JOB_LEASE_EXPIRED = /\bjob lease expired before the run finished\b/i
 const TRUST_GUARD_DOWN =
   /trust layer's guard could not be reached|trust layer's decisions for the pass could not be read/i
 
+/**
  * The trust layer's guard gave no answer the factory reads (`GuardUnreached` in `trust/guard.ts`), so a text was
  * not posted: retried like a GitHub outage (#1956). A post it blocked under a policy is not this one.
  */
