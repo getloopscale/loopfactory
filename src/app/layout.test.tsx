@@ -549,6 +549,36 @@ describe('the status bar and the setup', () => {
     expect(bar().textContent).not.toContain(t.statusBar.healthy)
   })
 
+  it('counts only what the owner must decide: 3 decisions, 5 alerts and 6 retryable failures show 3 (#1965)', async () => {
+    const card = (id: number, stage: string, retryable: string | null = null) => ({
+      id,
+      repository: 'o/r',
+      issueNumber: id,
+      title: 'T',
+      stage,
+      costUsd: 0,
+      retryable,
+    })
+    const of = (id: number, kind: string, stage: string, retryable: string | null = null) => ({
+      task: card(id, stage, retryable),
+      kind,
+      summary: 's',
+      coordinatorReason: null,
+      at: `2026-12-31T14:${String(id).padStart(2, '0')}:00Z`,
+    })
+    const items = [
+      of(1, 'question', 'waiting'),
+      of(2, 'handoff', 'handoff'),
+      of(3, 'failed', 'failed'),
+      ...[4, 5, 6, 7, 8].map((id) => of(id, 'main_red', 'released')),
+      ...[9, 10, 11, 12, 13, 14].map((id) => of(id, 'failed', 'failed', 'blocked')),
+    ]
+    serve({ ...noFindings, 'GET /api/panel/inbox': { items } })
+    renderAt('/')
+    await waitFor(() => expect(bar().textContent).toContain(t.statusBar.waiting(3)))
+    expect(screen.getByRole('link', { name: `${t.places.inbox} 3` })).toBeDefined()
+  })
+
   it('still counts the findings beside the setup that is missing', async () => {
     serve({ ...signedIn, 'GET /api/panel/setup': { ready: false, items: [item('missing')] } })
     renderAt('/')

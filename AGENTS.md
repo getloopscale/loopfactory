@@ -47,7 +47,7 @@ src/server/         backend — never leaves the machine
   code/             Code Mode: a session's workspace, its event log and its turns
   panel/            what the panel shows and does: queries, actions, owner session, event stream
   crons/            defineCron files (`poll-answers`, `watch-main`, `watch-promotions`, `publish-changesets`, `integrate-after-ci`, `supervise`, `measure`,
-                    `catch-up`, `retry-due`, `knowledge-sync`, `knowledge-curator`, `prune-transcripts`, `prune-ingress`, `coordinate`, `schedule`, `improve`, `release-check`, `conversation-recover`, `push-attention`, `self-improve`)
+                    `catch-up`, `retry-due`, `knowledge-sync`, `knowledge-curator`, `prune-transcripts`, `prune-ingress`, `coordinate`, `schedule`, `improve`, `release-check`, `conversation-recover`, `push-attention`, `self-improve`, `trust-validators`)
   metrics/          the factory's own indicators, their daily points and control bands (`config.ts`)
   push/             Web Push to the owner's devices: new inbox items (`notify.ts`, pure), the only network call (`send.ts`), the pass
   knowledge/        the owner's knowledge repository: mirror, sync, the slice each agent gets, notes
@@ -67,6 +67,7 @@ src/server/         backend — never leaves the machine
                     proposed checks, `evaluate-change` judges held configuration, `release-check-round` runs a release check round on staging
   line/             a stopped line: the decision over a red promotion and the `line_incident` reads and writes
   work-source/      what the factory asks of a tracker that is not GitHub (`contract.ts`), and which one a task uses
+  trust/            the LoopScale trust layer as a console customer: `TRUST_ROUTES` (`contract.ts`) and its one client
   linear/           Linear as a work source: signed webhook, GraphQL client, a rate-limit gate of its own
   evals/            the evaluation suite: cases from delivered tasks, `run-case.ts`, the comparison with the baseline
   routes/           file-based HTTP
@@ -814,6 +815,16 @@ reads that file, not a convention.
   session is saved, the sandbox stopped and the row closed, its cost null. Nothing the terminal changed in the checkout
   is committed or pushed. The websocket (`ws/panel/terminal.ts`) refuses a caller who is not the owner or whose
   `Origin` is not the panel's.
+- **The factory reaches the LoopScale trust layer only as a console customer (#1955).** One base that ends in
+  `/v1/trust` (`FACTORY_TRUST_BASE_URL`) and a console key (`FACTORY_TRUST_TOKEN`), refused at startup otherwise
+  (`trustCheck` in `trust/contract.ts`); with neither set nothing calls it. Every call is an entry of `TRUST_ROUTES`
+  and goes through `trust/client.ts`: the key only as a bearer token, no key in any error, and a 429 or a 503 with
+  `Retry-After` is `TrustRateLimited`, a wait. The doctor's `trust` item names the build `GET version` answered.
+  The factory's own secret validators are declared only in `trust/validators.ts` (#1958), each pattern for RE2, and
+  the `trust-validators` cron syncs them once per process (`trust/sync.ts`): it creates the missing ones after `POST
+validators:test` matched each one's sample, and deletes the `loopfactory-` ones the file no longer declares, never
+  another. A delete goes with `FACTORY_TRUST_DELETE_TOKEN` (only `trust:delete`); without it nothing is deleted. A
+  refusal with a code (`INVALID_SPEC`) stops the sync as `TrustValidatorRefused`, naming the validator and the code.
 - **A finished agent pass is exported to Looptrace by the `export-trace` job, never by the run.** `recordPass`
   (`trace/record.ts`) stores the `agent_run` row and, only when `FACTORY_TRACE_BASE_URL` is set, queues the job under
   `trace-<run id>`; `trace/spans.ts` turns the stored, redacted steps into OTLP JSON with ids derived from the run and

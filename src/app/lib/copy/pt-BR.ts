@@ -34,6 +34,7 @@ const TRIED: DoctorTriedSentences = {
   monitor_deliveries: (v) =>
     `ler as entregas dos monitores do LoopTrace das observações de configuração abertas de ${v.repo}`,
   looptrace: (v) => `ler a versão e a prontidão do LoopTrace atrás do Console em ${v.urls}`,
+  trust: (v) => `ler a versão da camada de confiança atrás do Console em ${v.urls}`,
 }
 
 /** What was tried, in Portuguese when the code is one this panel knows, and as the server said it otherwise. */
@@ -377,6 +378,20 @@ export const ptBR: Copy = {
     title: 'Pedidos',
     lede: 'Cada pedido, de quando você pede até estar no ar.',
     newRequest: 'Novo pedido',
+    columnAbout: {
+      needs_answer: 'A fábrica espera a sua resposta',
+      queued: 'Esperando a vez',
+      being_built: 'Agentes constroem, checam e revisam',
+      with_engineering: 'Uma pessoa do time cuida',
+      ready: 'Pronto, esperando uma versão',
+      to_accept: 'No ar, esperando quem pediu',
+      accepted: 'No ar e aceito',
+      cancelled: 'Retirado ou fechado',
+    },
+    summary: (open: number, needYou: number) =>
+      `${open} em aberto, ${needYou} ${needYou === 1 ? 'precisa' : 'precisam'} de você`,
+    search: 'Buscar pedidos',
+    inColumnShort: (days: number, hours: number) => (days > 0 ? `${days}d ${hours}h` : `${hours}h`),
     columns: {
       needs_answer: 'Precisa da sua resposta',
       queued: 'Na fila',
@@ -400,6 +415,7 @@ export const ptBR: Copy = {
     mayTakeMoreRounds: 'Esse tipo de pedido costuma precisar de mais de uma rodada.',
     acceptLive: 'Aceitar',
     acceptedLive: (actor: string, when: string) => `Aceito por ${actor} em ${when}`,
+    shippedUnrequested: 'Entregue sem pedido para aceitar: ninguém pediu isso neste quadro.',
     askChanges: 'Pedir alterações',
     changeNote: 'O que falta?',
     submitChanges: 'Enviar pedido',
@@ -567,6 +583,7 @@ export const ptBR: Copy = {
     },
     today: 'Hoje',
     queuedNoPlace: 'Aguarda na fila',
+    stale: (error: string) => `A última leitura falhou (${error}). A lista mostra a última lida.`,
     waitsMerge: 'Aguarda a integração',
     offLine: 'Fora da linha',
     offLineHeading: (count: number) => `Fora da linha (${count})`,
@@ -576,6 +593,9 @@ export const ptBR: Copy = {
     emptyLane: 'vazia',
     more: (count: number) => `mais ${count} no quadro`,
     place: (position: number) => `${position}º na fila`,
+    evaluating: (ago: string) => `Avaliando a configuração retida, iniciada ${ago}`,
+    evaluationPlace: (position: number) =>
+      `Aguarda a avaliação da configuração retida, ${position}º na fila`,
     mainRed: 'main vermelha',
     attempts: (count: number) => `${count} tentativas`,
     waitingOnBase: (branch: string, checks: number) =>
@@ -1404,6 +1424,14 @@ export const ptBR: Copy = {
       },
       ok_looptrace_off: {
         cause: () => 'A fábrica não envia ao LoopTrace.',
+        repair: () => '',
+      },
+      ok_trust: {
+        cause: (v) => `A camada de confiança atrás do Console respondeu como a build ${v.build}.`,
+        repair: () => '',
+      },
+      ok_trust_off: {
+        cause: () => 'A fábrica não chama a camada de confiança.',
         repair: () => '',
       },
       security_model_missing: {

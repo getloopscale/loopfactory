@@ -22,6 +22,7 @@ import {
   providerChecksItem,
   assistantProviderItem,
   loopTraceItem,
+  trustItem,
   securityModelItem,
   issuesItem,
   labelItem,
@@ -905,6 +906,7 @@ describe('the report', () => {
     sandbox: readOf({}),
     openRouter: readOf(undefined),
     loopTrace: readOf(undefined),
+    trust: readOf(undefined),
     securityPass: readOf(undefined),
     providerProofs: providerHistory({
       vercel: { at: proofTime, sha: 'a', passed: ['test'], failed: [] },
@@ -941,12 +943,13 @@ describe('the report', () => {
       'security_model',
       'assistant_provider',
       'looptrace',
+      'trust',
       'agent_guide',
       'lockfile',
       'test_entry',
       'watch_monitor',
     ])
-    expect(items.filter((i) => i.family === 'operation')).toHaveLength(17)
+    expect(items.filter((i) => i.family === 'operation')).toHaveLength(18)
     expect(items.filter((i) => i.family === 'codebase').map((i) => i.id)).toEqual([
       'agent_guide',
       'lockfile',
@@ -993,6 +996,7 @@ describe('the report', () => {
       provider_checks: 'ok',
       assistant_provider: 'ok',
       looptrace: 'ok',
+      trust: 'ok',
       security_model: 'ok',
       agent_guide: 'ok',
       lockfile: 'ok',
@@ -1023,6 +1027,7 @@ describe('the report', () => {
       providerProofs: down,
       openRouter: down,
       loopTrace: down,
+      trust: down,
       securityPass: down,
       guide: down,
       manifest: down,
@@ -1032,6 +1037,35 @@ describe('the report', () => {
       watchMonitors: down,
     })
     expect(items.map((i) => i.status)).toEqual(items.map(() => 'unknown'))
+  })
+})
+
+describe('trustItem', () => {
+  it('shows the build that answered', () => {
+    const item = trustItem(
+      readOf({ name: 'loop-guardrails', build: 'develop-dce7c7e', gitSha: 'dce7c7e' }),
+    )
+    expect(item).toMatchObject({ id: 'trust', status: 'ok', say: { code: 'ok_trust' } })
+    expect(item.cause).toContain('develop-dce7c7e')
+  })
+
+  it('is fine and off when the trust layer is not configured', () => {
+    expect(trustItem(readOf(undefined))).toMatchObject({
+      status: 'ok',
+      say: { code: 'ok_trust_off' },
+    })
+  })
+
+  it('is unknown, with what was tried, when the trust layer did not answer', () => {
+    const item = trustItem(
+      unread(
+        "reading the trust layer's version behind the Console at http://127.0.0.1:1/v1/trust/version",
+        'fetch failed',
+        { code: 'trust', values: { urls: 'http://127.0.0.1:1/v1/trust/version' } },
+      ),
+    )
+    expect(item.status).toBe('unknown')
+    expect(item.cause).toContain('http://127.0.0.1:1/v1/trust/version')
   })
 })
 

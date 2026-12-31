@@ -2,7 +2,7 @@ import { defineCron } from 'loopzero/server/cron'
 
 import { getDb } from '../db'
 import { factoryDeps } from '../factory/deps'
-import { pollWatches, watchLog } from '../factory/watch'
+import { endRecoveredWatches, pollWatches, refreshRevertStates, watchLog } from '../factory/watch'
 import { createGithubApi } from '../github/pulls'
 import { mainProcessOnly } from '../factory/worker-only'
 import { githubPass } from '../github/budget-pass'
@@ -35,6 +35,30 @@ export default defineCron('watch-main', {
         })
         const line = watchLog(result)
         if (line) (result.errors.length > 0 ? console.error : console.log)(line)
+        // A red watch a later green release passed leaves the inbox (#1965); each step on its own, so one
+        // that fails does not stop the other.
+        try {
+          const ended = await endRecoveredWatches(getDb())
+          if (ended.length > 0)
+            console.log(JSON.stringify({ event: 'watch_main_recovered', ended }))
+        } catch (error) {
+          console.error(
+            JSON.stringify({ event: 'watch_main_recovered_failed', error: String(error) }),
+          )
+        }
+        try {
+          const reverts = await refreshRevertStates({
+            db: getDb(),
+            github: deps.github,
+            api: createGithubApi(),
+          })
+          if (reverts.errors.length > 0)
+            console.error(JSON.stringify({ event: 'watch_main_reverts', ...reverts }))
+        } catch (error) {
+          console.error(
+            JSON.stringify({ event: 'watch_main_reverts_failed', error: String(error) }),
+          )
+        }
       },
       { waitsForLimit: true },
     ),

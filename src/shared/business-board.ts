@@ -90,14 +90,21 @@ export function shipmentOf(detail: Record<string, unknown> | null | undefined): 
 /**
  * What the Engineering card does not say and the business column needs: whether the last `released` event shipped
  * in a named version (`shipmentOf`), whether the question a waiting task stopped on has its answer stored, so it
- * only waits for a worker to resume it, and the decision a person took on what shipped (#1858).
+ * only waits for a worker to resume it, whether a request made on the board (a `business_request` for its issue) is
+ * behind it (#1980), and the decision a person took on what shipped (#1858).
  */
-export type ColumnFacts = { shipped: boolean; answered: boolean; review?: LiveReview['kind'] }
+export type ColumnFacts = {
+  shipped: boolean
+  answered: boolean
+  requested: boolean
+  review?: LiveReview['kind']
+}
 
 /**
- * The one place a task's business column is decided, from what the Engineering board knows of it and `facts`. What
- * shipped waits in `to_accept` until a person decides: accepted, it is `accepted`; sent back for changes, it is still
- * `to_accept` here and `nestFollowUps` shows it inside its follow-up instead of on its own.
+ * The one place a task's business column is decided, from what the Engineering board knows of it and `facts`. A
+ * request that shipped waits in `to_accept` for its requester however long it takes: accepted, it is `accepted`; sent
+ * back for changes, it is still `to_accept` here and `nestFollowUps` shows it inside its follow-up instead of on its
+ * own. What shipped with no request behind it has nobody to accept it, so it is `accepted` when it ships (#1980).
  */
 export function businessColumn(
   card: Pick<TaskCard, 'stage' | 'column'>,
@@ -107,7 +114,8 @@ export function businessColumn(
   if (card.stage === 'released' && !facts.shipped) return 'ready'
   if (card.stage === 'waiting' && facts.answered) return 'queued'
   const column = BY_COLUMN[card.column]
-  return column === 'to_accept' && facts.review === 'accepted' ? 'accepted' : column
+  if (column !== 'to_accept') return column
+  return !facts.requested || facts.review === 'accepted' ? 'accepted' : column
 }
 
 /**
@@ -304,6 +312,8 @@ export type BusinessCard = {
   inProduction?: boolean
   /** In `to_accept`, for how many days it waits for a decision once that is more than seven; null otherwise. */
   notReviewedDays?: number | null
+  /** In `accepted`, set when it shipped with no request made on the board behind it, so nobody accepted it (#1980). */
+  unrequested?: true
   /** The request this one follows up, sent back for changes, shown inside this card instead of on its own. */
   followUpOf?: {
     issueNumber: number | null

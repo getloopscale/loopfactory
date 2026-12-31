@@ -40,6 +40,7 @@ import { readFacts, totalAdded, totalRemoved } from '../factory/change-size'
 import { readRisk } from '../factory/risk'
 import { retryAt } from '../factory/auto-retry'
 import { CONFLICT_NOTE_OPENING } from '../factory/merge-base'
+import { revertSentence, supersededBy } from '../factory/red-watch'
 import { FREE_BASE_RUNS, outcome } from '../factory/transitions'
 import { guideAvailability } from './guide-availability'
 import { openTerminalOf } from '../factory/terminal-lock'
@@ -49,6 +50,7 @@ import { ciOf, readPullRequestCi } from '../factory/pull-request-ci'
 import { pendingSendBack } from '../factory/send-back'
 import { cardAgent, STEP_STAGES, type ReportedModels, type StepEvent } from './card-agent'
 import { headChecks, issueFactsOf } from './card-issue'
+import { readEvaluations } from './evaluation-view'
 import { EMPTY_QUEUE, queueViews } from './queue-view'
 import { returnedOf } from './returned'
 import {
@@ -79,6 +81,7 @@ import {
   type RiskAssessment,
   type SecurityReviewView,
   type Stage,
+  type CockpitTasks,
   type TaskCard,
   type TaskDetail,
   type TimelineEvent,
@@ -229,6 +232,7 @@ async function cards(db: Database, rows: TaskRow[]): Promise<TaskCard[]> {
   const issues = await issueFactsOf(db, rows)
   const checks = await headChecks(db, ids)
   const ci = await readPullRequestCi(db, ids)
+  const evaluations = await readEvaluations(db)
   const now = new Date()
   return rows.map((r) => {
     const seen = byTask.get(r.id)
@@ -264,6 +268,7 @@ async function cards(db: Database, rows: TaskRow[]): Promise<TaskCard[]> {
       risk: risks.get(r.id) ?? null,
       returned: returns.get(r.id) ?? null,
       queue: r.stage === 'intake' ? (queues.get(r.id) ?? EMPTY_QUEUE) : null,
+      evaluation: evaluations.get(r.id) ?? null,
       resolved: r.resolvedSha !== null,
       retryable: again?.retryable ?? null,
       retryAt: again?.at.toISOString() ?? null,
@@ -560,6 +565,43 @@ export async function listTasks(db: Database): Promise<TaskCard[]> {
     .where(ne(task.stage, 'cancelled'))
     .orderBy(desc(task.id))
   return (await cards(db, rows)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+}
+
+/**
+ * A delivered task as the Cockpit groups it (`stateOf` in `app/lib/cockpit.ts`): released, or done with its work
+ * integrated or found resolved. A done task that waits for the checks of its integration branch can be held by a
+ * red base, which the Cockpit shows apart, so it is not counted delivered here.
+ */
+const deliveredTask = sql`(${task.stage} = 'released' or (${task.stage} = 'done' and (${task.mergedSha} is not null or ${task.resolvedSha} is not null) and ${task.awaitingCiSha} is null))`
+
+/**
+ * The Cockpit's tasks (#1967): every task that is neither cancelled nor delivered, the `delivered` delivered ones
+ * with the latest activity, and the count of every delivered task. `listTasks` builds a card for each task the
+ * factory ever had, a megabyte once most of them are delivered, while the Cockpit lists six of those.
+ */
+export async function listCockpitTasks(db: Database, delivered: number): Promise<CockpitTasks> {
+  const open = await db
+    .select()
+    .from(task)
+    .where(and(ne(task.stage, 'cancelled'), sql`not ${deliveredTask}`))
+  const lastActivity = sql`coalesce((select max(e.at) from stage_event e where e.task_id = ${task.id}), ${task.createdAt})`
+  const latest =
+    delivered > 0
+      ? await db
+          .select()
+          .from(task)
+          .where(deliveredTask)
+          .orderBy(desc(lastActivity), desc(task.id))
+          .limit(delivered)
+      : []
+  const [total] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(task)
+    .where(deliveredTask)
+  const tasks = (await cards(db, [...open, ...latest])).sort((a, b) =>
+    b.updatedAt.localeCompare(a.updatedAt),
+  )
+  return { tasks, deliveredTotal: Number(total?.n ?? 0) }
 }
 
 /**
@@ -1026,15 +1068,27 @@ export async function inbox(db: Database): Promise<InboxItem[]> {
         .from(task)
         .where(inArray(task.id, [...new Set(red.map((w) => w.taskId))])),
     )
+    // A red watch a later release of the same branch passed is over, even before `watch-main` ends it (#1965).
+    const green = await db
+      .select()
+      .from(watch)
+      .where(
+        and(
+          eq(watch.status, 'green'),
+          inArray(watch.repository, [...new Set(red.map((w) => w.repository))]),
+        ),
+      )
     for (const w of red) {
+      if (supersededBy(w, green)) continue
       const owner = owners.find((c) => c.id === w.taskId)
       if (!owner) continue
       items.push({
         task: owner,
         kind: 'main_red',
-        summary: `The default branch went red after ${w.tag ?? 'a release'}. ${
-          w.revertUrl ? 'A revert pull request is open.' : 'No revert pull request could be opened.'
-        } ${oneLine(w.detail ?? '')}`.trim(),
+        summary: `The default branch went red after ${w.tag ?? 'a release'}. ${revertSentence(
+          w.revertUrl,
+          w.revertState,
+        )} ${oneLine(w.detail ?? '')}`.trim(),
         coordinatorReason: null,
         at: iso(w.endedAt ?? w.startedAt),
       })
