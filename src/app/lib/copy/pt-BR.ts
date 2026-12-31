@@ -493,6 +493,7 @@ export const ptBR: Copy = {
   places: {
     requests: 'Pedidos',
     automations: 'Automações',
+    trust: 'Confiança',
     history: 'Histórico',
     releaseCheck: 'Verificação de release',
     selfImprovement: 'Automelhoria',
@@ -3957,5 +3958,25 @@ export const ptBR: Copy = {
     refused: (n: number, failure: string) => `Criei ${n}, e então o GitHub recusou: ${failure}`,
     created: (n: number, start: boolean) =>
       `${n} ${n === 1 ? 'issue criada' : 'issues criadas'}${start ? ' e iniciadas' : ''}.`,
+  },
+  trust: {
+    heading: 'Confiança',
+    intro:
+      'O que a camada de confiança encontrou nas conversas da fábrica: os chats com o assistente, as mensagens a um agente parado e cada passada de agente. Ela registra cada violação de política, inclusive o que a proteção em linha não bloqueou, e não devolve nenhum texto de conversa.',
+    unknown: 'desconhecido',
+    unknownWhy: (reason: string) => `A camada de confiança não respondeu: ${reason}`,
+    off: 'A camada de confiança está desligada. Defina FACTORY_TRUST_BASE_URL e FACTORY_TRUST_TOKEN para enviar as conversas a ela.',
+    violations: 'Violações de política',
+    noViolations: 'Nenhuma violação de política registrada.',
+    blocked: 'bloqueada pela proteção',
+    notBlocked: 'passou',
+    noTask: 'sem tarefa',
+    themes: 'Temas',
+    noThemes: 'Nenhum tema ainda.',
+    conversations: (n: number) => `${n} ${n === 1 ? 'conversa' : 'conversas'}`,
+    trends: 'Tendências',
+    noTrends: 'Nenhuma tendência ainda.',
+    sentiment: (value: string) => `sentimento ${value}`,
+    violationsIn: (n: number) => `${n} ${n === 1 ? 'violação' : 'violações'}`,
   },
 }

@@ -23,6 +23,7 @@ import {
   Settings2,
   SquarePen,
   Trash2,
+  ShieldCheck,
   Workflow,
 } from 'lucide-react'
 import { useState, type ComponentType } from 'react'
@@ -67,6 +68,7 @@ function Place({
     | 'releaseCheck'
     | 'selfImprovement'
     | 'automations'
+    | 'trust'
     | 'code'
     | 'requests'
   to: string
@@ -85,6 +87,7 @@ function Place({
     id === 'releaseCheck' ||
     id === 'selfImprovement' ||
     id === 'automations' ||
+    id === 'trust' ||
     id === 'code' ||
     id === 'requests'
       ? pathname.startsWith(to)
@@ -326,6 +329,7 @@ export function Sidebar({
               icon={Workflow}
               label={t.places.automations}
             />
+            <Place id="trust" to="/trust" icon={ShieldCheck} label={t.places.trust} />
             <Place id="code" to="/code" icon={Code} label={t.places.code} />
           </Section>
           <Section title={t.menu.groups.factory}>

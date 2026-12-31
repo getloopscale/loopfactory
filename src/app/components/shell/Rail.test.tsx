@@ -60,6 +60,7 @@ describe('the folded menu', () => {
       [t.places.releaseCheck, '/release-check'],
       [t.places.selfImprovement, '/self-improvement'],
       [t.places.automations, '/automations'],
+      [t.places.trust, '/trust'],
       [t.places.code, '/code'],
       [t.places.repositories, '/repositories'],
       [t.places.agents, '/agents'],

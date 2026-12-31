@@ -175,6 +175,33 @@ describe('the automations entry of the menu (#1099)', () => {
   })
 })
 
+describe('the trust entry of the menu (#1959)', () => {
+  it('is under Operations, right after Automations, and marks the page it leads to', () => {
+    render(
+      <MemoryRouter initialEntries={['/trust']}>
+        <CopyProvider>
+          <Sidebar
+            onToggle={vi.fn()}
+            waiting={0}
+            wrong={0}
+            name="paulo"
+            plan="owner"
+            onSignOut={vi.fn()}
+          />
+        </CopyProvider>
+      </MemoryRouter>,
+    )
+    const link = screen.getByRole('link', { name: en.places.trust })
+    expect(link.getAttribute('href')).toBe('/trust')
+    expect(link.getAttribute('aria-current')).toBe('page')
+    const hrefs = within(screen.getByRole('navigation', { name: en.menu.main }))
+      .getAllByRole('link')
+      .map((l) => l.getAttribute('href'))
+    expect(hrefs.indexOf('/trust')).toBe(hrefs.indexOf('/automations') + 1)
+    expect(hrefs.indexOf('/trust')).toBeLessThan(hrefs.indexOf('/repositories'))
+  })
+})
+
 describe('the order of the menu', () => {
   it('starts with the inbox, before the entry that sets the factory up', () => {
     mount(true)

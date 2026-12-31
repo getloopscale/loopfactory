@@ -15,6 +15,7 @@ import {
   Search,
   Settings2,
   SquarePen,
+  ShieldCheck,
   Workflow,
 } from 'lucide-react'
 import type { ComponentType, ReactNode } from 'react'
@@ -72,6 +73,7 @@ function Place({
     | 'releaseCheck'
     | 'selfImprovement'
     | 'automations'
+    | 'trust'
     | 'cockpit'
     | 'code'
     | 'requests'
@@ -92,6 +94,7 @@ function Place({
     id === 'releaseCheck' ||
     id === 'selfImprovement' ||
     id === 'automations' ||
+    id === 'trust' ||
     id === 'cockpit' ||
     id === 'code' ||
     id === 'requests'
@@ -199,6 +202,7 @@ export function Rail({
           label={t.places.selfImprovement}
         />
         <Place id="automations" to="/automations" icon={Workflow} label={t.places.automations} />
+        <Place id="trust" to="/trust" icon={ShieldCheck} label={t.places.trust} />
         <Place id="code" to="/code" icon={Code} label={t.places.code} />
         <Rule />
         <Place
