@@ -60,7 +60,7 @@ const enqueueInTransaction = vi.fn(async (_client: unknown, job: Queued) => {
 })
 vi.mock('../factory/job-backend', () => ({ jobBackend: () => ({ enqueueInTransaction }) }))
 
-/** The document the stub's answers are checked against: what LoopTrace develop-8f25e8c serves. */
+/** The document the stub's answers are checked against: what LoopTrace develop-f54ccb8 serves. */
 const document = JSON.parse(
   readFileSync(join(__dirname, '../../test/recorded', RECORDED_OPENAPI_FILE), 'utf8'),
 ) as { components: { schemas: Record<string, { properties?: Record<string, unknown> }> } }
