@@ -27,7 +27,8 @@ function recorded(over: Record<string, unknown> = {}): typeof fetch {
 }
 
 it.each([
-  [128.85, 'blocked'],
+  [128.85, 'warn'],
+  [130, 'blocked'],
   [125, 'ok'],
   [124, 'ok'],
 ] as const)(
@@ -44,11 +45,14 @@ it.each([
 it('checks the key allowance and owner minimum independently', async () => {
   const settings = { ...env, FACTORY_OPENROUTER_MIN_CREDITS_USD: '1' }
   expect(assistantProviderItem(await readOpenRouter(settings, recorded())).status).toBe('ok')
-  expect(
-    assistantProviderItem(
-      await readOpenRouter(settings, recorded({ key: { limit_remaining: 0.5 } })),
-    ).say?.code,
-  ).toBe('openrouter_limit')
+  const low = assistantProviderItem(
+    await readOpenRouter(settings, recorded({ key: { limit_remaining: 0.5 } })),
+  )
+  expect(low).toMatchObject({ status: 'warn', say: { code: 'openrouter_limit' } })
+  const spent = assistantProviderItem(
+    await readOpenRouter(settings, recorded({ key: { limit_remaining: 0 } })),
+  )
+  expect(spent).toMatchObject({ status: 'blocked', say: { code: 'openrouter_limit' } })
 })
 
 it.each([
@@ -134,7 +138,7 @@ it.each([
       }),
     )
     const item = assistantProviderItem(facts)
-    expect(item.status).toBe('blocked')
+    expect(item.status).toBe('warn')
     expect(item.cause).toContain('USD 4.999')
     expect(item.cause).toContain('USD 5 minimum')
   },

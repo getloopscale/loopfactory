@@ -922,8 +922,11 @@ export function assistantProviderItem(facts: DoctorFacts['openRouter']): DoctorI
   if (missing.length) values.model = missing.join(', ')
   if (allowance != null && allowance < minimum) values.allowance = String(allowance)
 
+  // The minimum is a warning threshold: credit under it still runs work (#1943). Only an empty balance or
+  // key limit, or a missing model, stops it.
+  const empty = (balance !== undefined && balance <= 0) || (allowance != null && allowance <= 0)
   // The first problem determines the link. Keep the known causes even for a partial read.
-  const status = failed.length ? 'unknown' : 'blocked'
+  const status = failed.length ? 'unknown' : empty || missing.length ? 'blocked' : 'warn'
   if (balance !== undefined && balance < minimum)
     return problem(
       id,
