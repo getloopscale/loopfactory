@@ -11,6 +11,18 @@ import { readToolGuardLog, toolGuardPluginFiles, TOOL_GUARD_SCRIPT } from './too
 
 const FAKE_TOKEN = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'
 
+/** An answer with a status other than 200, as the guard's 422 `POLICY_BLOCKED`. */
+class Status {
+  constructor(
+    readonly status: number,
+    readonly body: unknown,
+  ) {}
+}
+
+/** The guard's documented block: 422 with the code, the policy and the reason. */
+const policyBlocked = (policy: string, reason: string) =>
+  new Status(422, { code: 'POLICY_BLOCKED', policy, reason })
+
 type Answer = (body: { direction: string; content: string; tool: string }) => unknown
 
 let server: Server
@@ -34,8 +46,10 @@ beforeEach(async () => {
         return
       }
       if (answer === 'down') return
-      res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify(answer(body)))
+      const reply = answer(body)
+      const status = reply instanceof Status ? reply.status : 200
+      res.writeHead(status, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(reply instanceof Status ? reply.body : reply))
     })
   })
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
@@ -87,23 +101,50 @@ describe('the tool guard hook', () => {
     expect(log).toEqual({ blocked: 0, modified: 0, unreachable: 0, blocks: [] })
   })
 
-  it("refuses rm -rf / with the guard's reason", async () => {
+  it("refuses rm -rf / with the guard's reason when it answers 422 POLICY_BLOCKED", async () => {
     answer = (body) =>
       body.content.includes('rm -rf /')
-        ? { action: 'block', reason: 'a destructive shell command' }
+        ? policyBlocked('destructive-shell', 'a destructive shell command')
         : { action: 'allow' }
     const { answer: out, log } = await hook(bash('rm -rf /'))
+    const reason =
+      'Blocked by the trust layer: a destructive shell command (policy destructive-shell)'
     expect(out).toEqual({
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         permissionDecision: 'deny',
-        permissionDecisionReason: 'Blocked by the trust layer: a destructive shell command',
+        permissionDecisionReason: reason,
       },
     })
-    expect(log.blocked).toBe(1)
-    expect(log.blocks).toEqual([
-      { tool: 'Bash', reason: 'Blocked by the trust layer: a destructive shell command' },
-    ])
+    expect(log).toEqual({
+      blocked: 1,
+      modified: 0,
+      unreachable: 0,
+      blocks: [{ tool: 'Bash', reason }],
+    })
+  })
+
+  it('reads a block answered with 200 as a block too', async () => {
+    answer = () => ({ action: 'block', reason: 'a destructive shell command' })
+    const { answer: out, log } = await hook(bash('rm -rf /'))
+    expect(out.hookSpecificOutput.permissionDecisionReason).toBe(
+      'Blocked by the trust layer: a destructive shell command',
+    )
+    expect(log).toMatchObject({ blocked: 1, unreachable: 0 })
+  })
+
+  it('keeps a 422 without POLICY_BLOCKED, or a bad policy name, fail closed or plain', async () => {
+    answer = () => new Status(422, { code: 'INVALID_INPUT', reason: 'no' })
+    const other = await hook(bash('ls'))
+    expect(other.answer.hookSpecificOutput.permissionDecisionReason).toMatch(
+      /^The trust layer could not be reached.*answered 422 without a policy it blocked under/,
+    )
+    expect(other.log).toMatchObject({ blocked: 0, unreachable: 1 })
+    answer = () => policyBlocked('two words\nand a line', 'why')
+    const unnamed = await hook(bash('ls'))
+    expect(unnamed.answer.hookSpecificOutput.permissionDecisionReason).toBe(
+      'Blocked by the trust layer: why (policy unnamed)',
+    )
   })
 
   it('refuses an input the guard changed', async () => {
@@ -172,8 +213,8 @@ describe('the tool guard hook', () => {
     })
   })
 
-  it('withholds a blocked output and says why', async () => {
-    answer = () => ({ action: 'block', reason: 'prohibited content' })
+  it('withholds an output blocked with 422 POLICY_BLOCKED and says why', async () => {
+    answer = () => policyBlocked('prohibited', 'prohibited content')
     const { answer: out, log } = await hook({
       hook_event_name: 'PostToolUse',
       tool_name: 'Bash',
@@ -181,9 +222,22 @@ describe('the tool guard hook', () => {
     })
     expect(out.hookSpecificOutput.updatedToolOutput.stdout).toBe('[withheld by the trust layer]')
     expect(out.hookSpecificOutput.additionalContext).toBe(
-      'Blocked by the trust layer: prohibited content',
+      'Blocked by the trust layer: prohibited content (policy prohibited)',
     )
-    expect(log.blocked).toBe(1)
+    expect(log).toMatchObject({ blocked: 1, unreachable: 0 })
+  })
+
+  it('never hands the agent a blocked output through the reason', async () => {
+    answer = (body) => policyBlocked('secrets', `found ${JSON.parse(body.content).stdout}`)
+    const { answer: out } = await hook({
+      hook_event_name: 'PostToolUse',
+      tool_name: 'Bash',
+      tool_response: { stdout: FAKE_TOKEN, stderr: '', interrupted: false },
+    })
+    expect(JSON.stringify(out)).not.toContain(FAKE_TOKEN)
+    expect(out.hookSpecificOutput.additionalContext).toBe(
+      'Blocked by the trust layer: no reason given (policy secrets)',
+    )
   })
 
   it('refuses the call when the guard is down, naming the trust layer', async () => {

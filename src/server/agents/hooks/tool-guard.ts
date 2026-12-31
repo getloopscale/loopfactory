@@ -4,7 +4,9 @@
  * before the agent reads it (`direction: "tool_output"`) to the guard. The hook calls the guard with no key: the
  * sandbox's firewall attaches it (`trustEgress` in `trust/contract.ts`), so nothing in the sandbox can read it.
  *
- * - `block` refuses the call with the guard's reason, which the agent reads; on an output it withholds the output.
+ * - A block (422 `POLICY_BLOCKED` with the policy and the reason, as `trust/guard.ts` reads it, or a 200 `block`)
+ *   refuses the call with the guard's reason and the policy, which the agent reads; on an output it withholds the
+ *   output. A reason that quotes what was judged is dropped. Any other 422 fails closed, as an outage.
  * - `modify` replaces the output the agent sees, in the tool's own shape: Claude Code drops a replacement whose shape
  *   is not the tool's and uses the original, so a replacement that cannot keep the shape withholds every text
  *   instead. A `modify` of an input refuses the call: the guard changed what the agent asked to run.
@@ -74,7 +76,26 @@ function replaced(original, text) {
   return withhold(original, '[changed by the trust layer]')
 }
 
-async function ask(direction, tool, content) {
+// A policy is named in one plain word, as \`trust/guard.ts\` reads it; any other name is kept as \`unnamed\`.
+const POLICY_NAME = /^[A-Za-z][A-Za-z0-9_.-]{0,79}$/
+
+function leaves(value, out = []) {
+  if (typeof value === 'string') { if (value.trim().length >= 8) out.push(value.trim()) }
+  else if (Array.isArray(value)) value.forEach((v) => leaves(v, out))
+  else if (value !== null && typeof value === 'object') Object.values(value).forEach((v) => leaves(v, out))
+  return out
+}
+
+// The guard's reason, on one line and cut, and never one that quotes what it judged: a blocked output must not
+// reach the agent, the log or the trace through the reason.
+function cleanReason(reason, judged) {
+  if (typeof reason !== 'string') return 'no reason given'
+  const one = reason.replace(/\s+/g, ' ').trim().slice(0, 200)
+  if (!one || leaves(judged).some((text) => one.includes(text))) return 'no reason given'
+  return one
+}
+
+async function ask(direction, tool, content, judged) {
   if (unconfigured) return { down: "the hook's configuration could not be read" }
   let response
   try {
@@ -88,13 +109,21 @@ async function ask(direction, tool, content) {
   } catch (error) {
     return { down: 'it was not answered (' + (error && error.message ? error.message : String(error)) + ')' }
   }
+  // The guard blocks with 422 \`POLICY_BLOCKED\`, naming the policy and the reason; any other 422 is not a block.
+  if (response.status === 422) {
+    let body
+    try { body = await response.json() } catch { body = null }
+    if (!body || body.code !== 'POLICY_BLOCKED') return { down: 'it answered 422 without a policy it blocked under' }
+    const policy = typeof body.policy === 'string' && POLICY_NAME.test(body.policy) ? body.policy : 'unnamed'
+    return { action: 'block', policy, reason: cleanReason(body.reason, judged) }
+  }
   if (!response.ok) return { down: 'it answered ' + response.status }
   let answer
   try { answer = await response.json() } catch { return { down: 'it answered something that is not JSON' } }
   const action = answer && answer.action
   if (action !== 'allow' && action !== 'block' && action !== 'modify') return { down: 'it answered no action' }
   if (action === 'modify' && typeof answer.content !== 'string') return { down: 'it answered a modify with no content' }
-  return { action, reason: typeof answer.reason === 'string' && answer.reason ? answer.reason : 'no reason given', content: answer.content }
+  return { action, reason: cleanReason(answer.reason, judged), content: answer.content }
 }
 
 function deny(reason) {
@@ -111,7 +140,7 @@ async function decide(call) {
   const tool = String(call.tool_name || '')
   const value = pre ? call.tool_input : call.tool_response
   const content = typeof value === 'string' ? value : JSON.stringify(value === undefined ? null : value)
-  const verdict = await ask(direction, tool, content)
+  const verdict = await ask(direction, tool, content, value)
   if (verdict.down) {
     const reason = 'The trust layer could not be reached, so this tool call is refused: ' + verdict.down + '.'
     log({ direction, tool, decision: 'unreachable', reason })
@@ -120,7 +149,7 @@ async function decide(call) {
   if (verdict.action === 'allow') return undefined
   if (verdict.action === 'block' || pre) {
     const reason = verdict.action === 'block'
-      ? 'Blocked by the trust layer: ' + verdict.reason
+      ? 'Blocked by the trust layer: ' + verdict.reason + (verdict.policy ? ' (policy ' + verdict.policy + ')' : '')
       : 'Blocked by the trust layer, which changed this input: ' + verdict.reason
     log({ direction, tool, decision: 'blocked', reason })
     return pre ? deny(reason) : output(withhold(value, '[withheld by the trust layer]'), reason)
