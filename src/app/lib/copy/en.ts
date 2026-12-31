@@ -277,6 +277,7 @@ export const en = {
     crew: {
       heading: 'Crew',
       change: 'change',
+      ranWith: (model: string) => `last passes ran on ${model}`,
       roles: {
         planner: 'Plans',
         builder: 'Builds',

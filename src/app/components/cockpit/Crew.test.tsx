@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { en } from '../../lib/copy/en'
 
-import { Crew } from './Crew'
+import { Crew, sameModel } from './Crew'
 
 afterEach(() => {
   cleanup()
@@ -52,5 +52,27 @@ describe('the crew and the model of each role', () => {
     )
     await screen.findByText('opus')
     expect(screen.queryByText('claude-sonnet-5-5')).toBeNull()
+    expect(screen.getByText(en.cockpit.crew.ranWith('claude-sonnet-5-5'))).toBeTruthy()
+  })
+
+  it('says so when the last passes ran on another model than the one chosen (#1964)', async () => {
+    show({ planner: { codex: 'claude-opus-5-5' } }, { ...everyRole(null), planner: 'sonnet' })
+    await screen.findByText('sonnet')
+    await screen.findByText(en.cockpit.crew.ranWith('claude-opus-5-5'))
+  })
+
+  it('shows only the choice when the last passes ran on it', async () => {
+    show({ planner: { codex: 'claude-sonnet-5-5' } }, { ...everyRole(null), planner: 'sonnet' })
+    await screen.findByText('sonnet')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.queryByText(/last passes ran on/)).toBeNull()
+  })
+})
+
+describe('sameModel', () => {
+  it('matches a chosen alias with the full id the agent reports, and nothing else', () => {
+    expect(sameModel('sonnet', 'claude-sonnet-5-5')).toBe(true)
+    expect(sameModel('gpt-6.1-sol', 'gpt-6.1-sol')).toBe(true)
+    expect(sameModel('sonnet', 'claude-opus-5-5')).toBe(false)
   })
 })
