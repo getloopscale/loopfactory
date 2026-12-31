@@ -239,7 +239,7 @@ function scorersFile(source: string, form: ScorerForm): string {
 function promptsFile(source: string, form: ScorerForm): string {
   return insertBefore(
     source,
-    'const RUBRICS: Record<ScorerKey, Rubric> = {\n',
+    'const RUBRICS: Record<JudgedKey, Rubric> = {\n',
     '\n}\n',
     `\n${rubricEntrySource(keyOf(form.name), rubricOfForm(form))}`,
     'RUBRICS',

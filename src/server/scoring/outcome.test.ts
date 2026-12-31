@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest'
 
 import { BANDS } from '../metrics/config'
 
+import type { TaskHistory } from './evidence'
 import {
   OUTCOME_SCORERS,
   outcomeLabels,
   outcomeValues,
+  reworkLabel,
   roleBand,
   sentBackForAcceptance,
   seriesBand,
@@ -15,7 +17,7 @@ import {
   type OutcomePass,
   type OutcomeTask,
 } from './outcome'
-import { scorerOf } from './scorers'
+import { failed, scorerOf } from './scorers'
 
 const at = (minute: number) => new Date(Date.UTC(2026, 11, 20, 10, minute))
 
@@ -203,8 +205,9 @@ describe('efficiency outcome (#1659)', () => {
 })
 
 describe('the scorers an outcome labels (#1659)', () => {
-  it('verbosity gets no outcome label', () => {
+  it('rework and the retired verbosity get no outcome label (#1947)', () => {
     expect(OUTCOME_SCORERS).not.toContain('verbosity')
+    expect(OUTCOME_SCORERS).not.toContain('rework')
     const labels = labelsOf({
       label: [
         pass(1, 1, 'builder', 1),
@@ -281,5 +284,80 @@ describe('the band a pass is held to (#1812)', () => {
         failed(2, 'the checks failed'),
       ]),
     ]).toEqual([2])
+  })
+})
+
+describe('reworkLabel: the rework of a finished task, computed from its history with no judge (#1947)', () => {
+  const rework = scorerOf('rework')!
+  const start = at(0)
+  const approve = {
+    round: 1,
+    sha: 'a'.repeat(40),
+    verdict: 'approve' as const,
+    summary: 'ok',
+    findings: [],
+    at: at(20),
+  }
+  const builder = (attempt: number, minute: number) => ({
+    role: 'builder',
+    conversation: false,
+    attempt,
+    ok: true,
+    durationMs: 60_000,
+    costUsd: 1,
+    at: at(minute),
+  })
+  const clean: TaskHistory = {
+    reviews: [approve],
+    stages: [
+      { stage: 'build', detail: { attempt: 1 }, at: start },
+      { stage: 'review', detail: {}, at: at(15) },
+      { stage: 'done', detail: {}, at: at(30) },
+    ],
+    passes: [builder(1, 1)],
+  }
+  const withStages = (...stages: TaskHistory['stages']): TaskHistory => ({
+    ...clean,
+    stages: [...clean.stages, ...stages],
+  })
+
+  it('passes a task approved in its first round with no rework, send-back or retry', () => {
+    expect(reworkLabel(rework, clean)).toEqual({
+      label: expect.objectContaining({ value: 'no_avoidable_rework', judged: true }),
+      reason: expect.stringContaining('no judge was asked'),
+    })
+  })
+
+  it("fails a task whose send-back stood, a person's or the factory's", () => {
+    for (const detail of [
+      { decision: 'request_changes', note: 'ci red', automatic: true },
+      { decision: 'request_changes', note: 'rename it', decisionId: 1 },
+    ]) {
+      const verdict = reworkLabel(rework, withStages({ stage: 'intake', detail, at: at(25) }))!
+      expect(verdict.label.value).toBe('severe_avoidable_rework')
+      expect(failed(verdict.label)).toBe(true)
+      expect(verdict.reason).toContain('send-back')
+    }
+  })
+
+  it('is the label that could not tell for a retry of the environment alone, or a send-back withdrawn', () => {
+    const retry = withStages({ stage: 'build', detail: { attempt: 2 }, at: at(10) })
+    const withdrawn = withStages({
+      stage: 'intake',
+      detail: { decision: 'request_changes', withdrawn: true },
+      at: at(25),
+    })
+    const changes: TaskHistory = {
+      ...clean,
+      reviews: [
+        { ...approve, verdict: 'changes' },
+        { ...approve, round: 2 },
+      ],
+    }
+    for (const history of [retry, withdrawn, changes]) {
+      const verdict = reworkLabel(rework, history)!
+      expect(verdict.label).toEqual({ value: 'insufficient_evidence', score: 0, judged: false })
+      expect(failed(verdict.label)).toBe(false)
+    }
   })
 })

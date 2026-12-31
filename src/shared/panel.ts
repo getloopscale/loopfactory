@@ -1712,6 +1712,8 @@ export type ScorerRuleView = {
   title: string
   roles: string[]
   needsIssue: boolean
+  /** Its label is computed from the task's history, with no model (#1947): no judge model, no calibration. */
+  computed: boolean
   labels: { label: string; score: number; judged: boolean; passes: boolean }[]
   /** How the owner set it: whether it judges, the share of finished passes it samples and its judge's model. */
   enabled: boolean
