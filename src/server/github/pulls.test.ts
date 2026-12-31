@@ -1596,6 +1596,67 @@ describe('lists read past their first page', () => {
   })
 })
 
+describe('listRepositoryIssueComments (#1926)', () => {
+  const comment = (id: number, issue = 7) => ({
+    id,
+    body: `c${id}`,
+    user: { login: 'owner', type: 'User', id: 1 },
+    author_association: 'OWNER',
+    created_at: '2026-11-12T00:00:00Z',
+    issue_url: `https://api.github.com/repos/o/r/issues/${issue}`,
+  })
+  const serve = (pageOf: (page: number) => unknown[]) => {
+    const seen: string[] = []
+    const fetch = async (url: string) => {
+      seen.push(url)
+      return new Response(JSON.stringify(pageOf(Number(new URL(url).searchParams.get('page')))), {
+        status: 200,
+      })
+    }
+    return { fetch, seen }
+  }
+
+  it("reads every page of the repository's comments since a time, oldest first, with each issue's number", async () => {
+    const { fetch, seen } = serve((page) =>
+      page === 1
+        ? Array.from({ length: 100 }, (_, i) => comment(i, i % 2 ? 7 : 8))
+        : page === 2
+          ? [comment(99, 7), comment(100, 9)]
+          : [],
+    )
+    const { comments, complete } = await createGithubApi(fetch).listRepositoryIssueComments(
+      'o/r',
+      't',
+      new Date('2026-11-11T00:00:00Z'),
+    )
+    expect(complete).toBe(true)
+    // A comment a later page repeats is kept once.
+    expect(comments).toHaveLength(101)
+    expect(comments[0]).toMatchObject({ id: '0', issueNumber: 8, author: 'owner', authorId: 1 })
+    expect(comments.at(-1)).toMatchObject({ id: '100', issueNumber: 9, body: 'c100' })
+    expect(seen).toHaveLength(2)
+    const url = new URL(seen[0])
+    expect(url.pathname).toBe('/repos/o/r/issues/comments')
+    expect(url.searchParams.get('since')).toBe('2026-11-11T00:00:00.000Z')
+    expect(url.searchParams.get('sort')).toBe('created')
+    expect(url.searchParams.get('direction')).toBe('asc')
+    expect(url.searchParams.get('per_page')).toBe('100')
+  })
+
+  it('says the listing is incomplete, rather than throw, once it ran past the pages it may read', async () => {
+    let next = 0
+    const { fetch, seen } = serve(() => Array.from({ length: 100 }, () => comment(next++)))
+    const { comments, complete } = await createGithubApi(fetch).listRepositoryIssueComments(
+      'o/r',
+      't',
+      new Date('2026-11-11T00:00:00Z'),
+    )
+    expect(complete).toBe(false)
+    expect(seen).toHaveLength(20)
+    expect(comments).toHaveLength(2_000)
+  })
+})
+
 describe('checkReports past the first page', () => {
   const report = (name: string, conclusion = 'success') => ({
     name,
