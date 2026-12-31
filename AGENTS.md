@@ -444,9 +444,12 @@ reads that file, not a convention.
   `sampled` picks it at `FACTORY_SCORER_SAMPLE` percent (10 by default, by a hash of the pass and the scorer), once it
   is `SETTLE_MS` old and inside `JUDGE_WINDOW_MS`, at most `PER_PASS` verdicts a pass. The judge reads the
   numbers of the pass and its stored steps (`evidence.ts`, the start and the end of a long one), and the issue only for
-  a scorer with `needsIssue`. A judge on a text model is a one-round assistant with no tools and no knowledge
+  a scorer with `needsIssue`. A `task_compliance` judge also reads `<task-so-far>` (`taskSoFarOf`, #1946): which
+  builder pass of the task it is, the passes before it and what sent it back, so it judges what that one pass owed,
+  not the whole issue. A judge on a text model is a one-round assistant with no tools and no knowledge
   (`SCORER_SPECS` in `scoring/judge.ts`, on `FACTORY_SCORER_MODEL` or the coordinator's model), and `parseVerdict`
-  reads `{"label","reason","cause"}` with a label of the scorer's own; anything else is an `error` verdict. A judge
+  reads `{"label","reason","cause"}` with a label of the scorer's own; anything else, a failing label with no cause
+  included, is an `error` verdict. A judge
   on `openai/gpt-6-luna` (`DECISIONS_JUDGE_MODEL`, the default for `efficiency` and `task_compliance`, over
   `FACTORY_SCORER_MODEL`; `defaultJudgeModel` in `judge-model.ts`) is OpenAI's Decisions API (`scoring/decisions.ts`,
   #1706) with `OPENAI_DECISIONS_API_KEY`: one `choice` question built from `scorerInstructions` (its label list turned

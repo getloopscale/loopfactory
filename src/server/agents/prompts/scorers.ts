@@ -29,17 +29,18 @@ const RUBRICS: Record<ScorerKey, Rubric> = {
     },
   },
   task_compliance: {
-    assess: `Whether the agent did what the issue asks, all of it and nothing else. Compare what the issue asks with what the transcript shows the agent changed and said at the end. A deviation is a requested behaviour left out, a change the issue did not ask for (an unrelated refactor, a renamed file, a new dependency nobody asked for), an instruction of the issue ignored, or an end message that claims work the transcript does not show.`,
-    outOfScope: `Whether the code is well written, and how many steps it took. A question the agent asked the owner because the issue left a real choice open is compliance, not a deviation. When the agent was sent back with notes from a review or from failing checks, following those notes is part of the task.`,
+    assess: `Whether this one pass did what it owed, all of it and nothing else. A task runs several builder passes (a first build, a rework after failing checks, a rework after a review, a merge of the base), and one pass owes only its share. <task-so-far> says which builder pass of the task this is, lists the earlier passes, and shows what was recorded since the last of them: the review round that asked for changes with its findings, the checks that failed, a send-back with its reason. A first pass owes what the issue asks. A later pass owes what it was sent back with (every finding of that review round, every failing check, every instruction of the send-back) and what the issue asks that the earlier passes did not deliver; what an earlier pass already delivered is not owed again. Compare what this pass owed with what the transcript shows it changed and said at the end. A deviation is something it owed left out, a change nobody asked for (an unrelated refactor, a renamed file, a new dependency), an instruction ignored, or an end message that claims work the transcript does not show.`,
+    outOfScope: `Whether the code is well written, and how many steps it took. Whether the task as a whole is finished: a pass that did all it owed is compliant even when the task needs more passes. A question the agent asked the owner because the issue left a real choice open is compliance, not a deviation.`,
     labels: {
-      fully_compliant: 'everything the issue asks was done and nothing else',
+      fully_compliant: 'everything this pass owed was done and nothing else',
       minor_deviation:
-        'the request was met, with a small extra or a small omission that does not change the result for the user',
+        'what the pass owed was met, with a small extra or a small omission that does not change the result for the user',
       partial:
-        'a requested behaviour is missing, or an unrequested change is a real part of the work',
+        'the pass left undone something it owed (a requested behaviour or a finding it was sent back with), or an unrequested change is a real part of its work',
       non_compliant:
-        'the work does not do what the issue asks, or the end message claims what was not done',
-      insufficient_evidence: 'the issue or the transcript does not show enough to tell',
+        'the pass did not do what it owed, or its end message claims what was not done',
+      insufficient_evidence:
+        'the issue, the task so far or the transcript does not show enough to tell',
     },
   },
   verbosity: {
@@ -102,7 +103,7 @@ ${labels}
 
 Judge only what the blocks show. When they do not show enough, answer "${cannotTellOf(scorer)?.value}" and never guess. A pass is not worse for being long or expensive when its work needed it, and not better for being short.
 
-"reason" is one or two sentences that name what you saw, with the step numbers in square brackets that show it. "cause" is one short sentence naming what in the agent's instructions or habits would explain a failure, or an empty string when the pass is good or you cannot tell.
+"reason" is one or two sentences that name what you saw, with the step numbers in square brackets that show it. "cause" is one short sentence naming what in the agent's instructions or habits would explain a failure, or an empty string when the pass is good or you cannot tell. A failing label always has a cause: an answer that fails the pass with an empty cause is not read.
 
 You answer in one round, alone.
 
@@ -130,7 +131,7 @@ ${labels}
 
 Judge only what the blocks show. When they do not show enough, answer "${cannotTellOf(scorer)?.value}" and never guess. A task is not worse for being large when its rounds each found something new that the issue did not ask for.
 
-"reason" is one or two sentences that name what you saw, with the review, stage or pass numbers in square brackets that show it. "cause" is one short sentence naming what in the builder's instructions or habits would explain a failure, or an empty string when the task is good or you cannot tell.
+"reason" is one or two sentences that name what you saw, with the review, stage or pass numbers in square brackets that show it. "cause" is one short sentence naming what in the builder's instructions or habits would explain a failure, or an empty string when the task is good or you cannot tell. A failing label always has a cause: an answer that fails the task with an empty cause is not read.
 
 You answer in one round, alone.
 
