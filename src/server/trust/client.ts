@@ -93,6 +93,7 @@ export type TrustCallOptions = {
   env?: TrustEnv
   send?: typeof fetch
   params?: Record<string, string>
+  query?: Record<string, string>
   body?: unknown
   now?: Date
   /** Refusals whose JSON answer the caller reads, besides a 2xx (the guard's 422). */
@@ -119,7 +120,7 @@ export async function trustAnswer(
   const send = options.send ?? fetch
   const base = trustBase(env)
   if (!base) throw new TrustOff()
-  const url = trustUrl(base, route, options.params)
+  const url = trustUrl(base, route, options.params, options.query)
   const where = `${route.method} ${url}`
   // A DELETE with no delete key throws here, before anything is sent.
   const authorization = trustHeaders(env, route)
@@ -260,6 +261,38 @@ export async function deleteTrustValidator(
   options: TrustCallOptions = {},
 ): Promise<void> {
   await trustCall(TRUST_ROUTES.deleteValidator, { ...options, params: { name } })
+}
+
+/** Posts one enforcement event (#1960). The service answers with what it stored, which the factory does not read. */
+export async function postEnforcementEvent(
+  event: unknown,
+  options: TrustCallOptions = {},
+): Promise<void> {
+  await trustCall(TRUST_ROUTES.enforcementEvents, { ...options, body: event })
+}
+
+/** An event of the log, of which only its policy is read. */
+const loggedEvent = z.object({ policy: z.string().min(1) }).transform((e) => e.policy)
+const eventLogAnswer = z.union([
+  z.array(loggedEvent),
+  z.object({ events: z.array(loggedEvent) }).transform((a) => a.events),
+])
+
+/** How many enforcement events the log holds per policy since `since`, read from `GET enforcement-events`. */
+export async function readEnforcementCounts(
+  since: Date,
+  options: TrustCallOptions = {},
+): Promise<Record<string, number>> {
+  const route = TRUST_ROUTES.enforcementEventLog
+  const parsed = eventLogAnswer.safeParse(
+    await trustCall(route, { ...options, query: { since: since.toISOString() } }),
+  )
+  if (!parsed.success) {
+    throw new TrustUnreached(`${route.method} ${route.path} answered in another shape`)
+  }
+  const counts: Record<string, number> = {}
+  for (const policy of parsed.data) counts[policy] = (counts[policy] ?? 0) + 1
+  return counts
 }
 
 /** A message of a conversation as `POST conversations` takes it (#1959). Its text is redacted before it is built. */

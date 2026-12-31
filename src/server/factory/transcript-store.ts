@@ -5,7 +5,9 @@ import { agentEvent } from '../db/schema'
 import type { TranscriptEvent } from '../../shared/panel'
 
 import { pruneArtifacts } from './artifacts'
-import { toStored, type AgentEvent } from './transcript'
+import { reportEnforcement, enforcementEvent, type ReportEnforcement } from '../trust/enforcement'
+
+import { redactSecrets, toStored, type AgentEvent } from './transcript'
 
 export type Role = 'builder' | 'reviewer' | 'merger'
 
@@ -25,6 +27,8 @@ export class TranscriptWriteError extends Error {
  * that cannot wait, so each write is chained after the one before: the order in the table is the order
  * the agent did things, and `seq` keeps counting across the runs of the task (builder, reviewer, rework).
  * The first write that fails is kept and thrown by `flush`, so a broken transcript is never silent.
+ * A step that `redactSecrets` changed is one `redact_secrets` event of the task (#1960), handed to `report`
+ * under the step's `seq` and without the secret.
  */
 export class Transcript {
   private chain: Promise<void> = Promise.resolve()
@@ -34,14 +38,19 @@ export class Transcript {
     private readonly db: Database,
     private readonly taskId: number,
     private next: number,
+    private readonly report: ReportEnforcement,
   ) {}
 
-  static async open(db: Database, taskId: number): Promise<Transcript> {
+  static async open(
+    db: Database,
+    taskId: number,
+    report: ReportEnforcement = reportEnforcement,
+  ): Promise<Transcript> {
     const [row] = await db
       .select({ last: max(agentEvent.seq) })
       .from(agentEvent)
       .where(eq(agentEvent.taskId, taskId))
-    return new Transcript(db, taskId, (row?.last ?? 0) + 1)
+    return new Transcript(db, taskId, (row?.last ?? 0) + 1, report)
   }
 
   /** The `seq` of the last step handed to a sink, 0 when there is none: the end of the pass so far. */
@@ -54,6 +63,11 @@ export class Transcript {
     return (event) => {
       const row = { ...toStored(event), taskId: this.taskId, role, attempt, seq: this.next }
       this.next += 1
+      if (redactSecrets(event.content) !== event.content) {
+        this.report(
+          enforcementEvent('redact_secrets', { taskId: this.taskId }, `${this.taskId}/${row.seq}`),
+        )
+      }
       this.chain = this.chain
         .then(async () => {
           if (this.failure === undefined) await this.db.insert(agentEvent).values(row)

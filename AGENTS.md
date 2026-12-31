@@ -843,7 +843,13 @@ reads that file, not a convention.
 validators:test` matched each one's sample, and deletes the `loopfactory-` ones the file no longer declares, never
   another. A delete goes with `FACTORY_TRUST_DELETE_TOKEN` (only `trust:delete`); without it nothing is deleted. A
   refusal with a code (`INVALID_SPEC`) stops the sync as `TrustValidatorRefused`, naming the validator and the code.
-  The factory's conversations go to the trust layer's observation plane (#1959): the owner's chats with the
+- **What the factory refuses or rewrites on its own is an enforcement event of the trust layer (#1960).** A tool
+  `onlyTools` refuses, agent text `plain()` changes in a public question or handoff, a transcript step `redactSecrets`
+  changes, and an overlay adjustment refused for loosening a gate are each one event built by `enforcementEvent`
+  (`trust/enforcement.ts`): its kind, its policy, the task or session, and never the text. It is queued as a
+  `report-enforcement` job under the event's key, only when the trust layer is on, and the key goes in the body too.
+  The doctor's `trust_events` item counts `GET enforcement-events` of the last day per policy.
+- **The factory's conversations go to the trust layer's observation plane (#1959)**: the owner's chats with the
   assistant (one left alone for 30 minutes is taken as ended), each answered message to a stopped task's agent and
   each recorded pass. The `trust-conversations` cron (`trust/conversations.ts`) queues one `send-conversation` job
   for each, never the run, and records it in `trace_sent` under `trustDestination`, the console's host and a

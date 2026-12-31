@@ -16,6 +16,7 @@ import type { GithubApi, IssueComment } from '../github/pulls'
 
 import { FACTORY_SIGNATURE } from '../../shared/personas'
 import { TRUSTED_ASSOCIATIONS } from './issue-trust'
+import { enforcementEvent, type RewriteReport } from '../trust/enforcement'
 import { plain } from './public-text'
 import { enterStage, enterStageFrom } from './stages'
 
@@ -54,12 +55,15 @@ function mentionsForbiddenPath(body: string): boolean {
  * The comment that asks the issue a question. The question is an agent's text, and the agent read an issue
  * anybody may have written, so it goes through `plain()`: no mention, link, image or HTML in it is live.
  */
-export function questionComment(taskId: number, body: string): string {
+export function questionComment(taskId: number, body: string, report?: RewriteReport): string {
+  const safe = plain(body)
+  // What `plain()` changed is one `public_text` rewrite of the task (#1960), reported without the text.
+  if (report && safe !== body) report.to(enforcementEvent('public_text', { taskId }, report.key))
   return [
     QUESTION_MARKER,
     `**The factory has a question** before it can go on (task ${taskId}):`,
     '',
-    plain(body),
+    safe,
     '',
     ...(mentionsForbiddenPath(body) ? [FORBIDDEN_PATH_NOTE, ''] : []),
     'Reply in a comment on this issue. The work continues from where it stopped.',

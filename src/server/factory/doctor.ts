@@ -94,6 +94,7 @@ export const DOCTOR_ITEMS = [
   'assistant_provider',
   'looptrace',
   'trust',
+  'trust_events',
   'trust_guard',
   'agent_guide',
   'lockfile',
@@ -114,6 +115,8 @@ export type LoopTraceFacts = {
 /** Which build of the LoopScale trust layer answered behind the Console (#1955). */
 export type TrustFacts = { name: string; build: string; gitSha: string }
 
+/** How many enforcement events the trust layer logged in the last day, per policy (#1960). */
+export type TrustEventsFacts = { counts: Record<string, number> }
 /** The last time the trust layer's guard was not reached (#1956): when, how long ago, and what came back. */
 export type TrustGuardFacts = { at: string; ageMs: number; error: string }
 
@@ -238,6 +241,8 @@ export type DoctorFacts = {
   loopTrace: Read<LoopTraceFacts | undefined>
   /** The trust layer behind the Console; undefined when it is off. */
   trust: Read<TrustFacts | undefined>
+  /** The trust layer's enforcement log of the last day; undefined when it is off. */
+  trustEvents: Read<TrustEventsFacts | undefined>
   /** The last time the guard over published text was not reached; undefined when it never was. */
   trustGuard: Read<TrustGuardFacts | undefined>
   /** Whether `AGENTS.md` or `CLAUDE.md` is at the root of the integration branch. */
@@ -1035,6 +1040,21 @@ export function trustItem(facts: DoctorFacts['trust']): DoctorItem {
   return fine(id, 'ok_trust', { build: facts.value.build })
 }
 
+/**
+ * How many enforcement events the trust layer logged in the last day, per policy (#1960), read from `GET
+ * enforcement-events`; or `unknown` with what was tried and why.
+ */
+export function trustEventsItem(facts: DoctorFacts['trustEvents']): DoctorItem {
+  const id = 'trust_events'
+  if (!facts.read) return unknownItem(id, facts)
+  if (!facts.value) return fine(id, 'ok_trust_events_off')
+  const counts = Object.entries(facts.value.counts).sort(([a], [b]) => a.localeCompare(b))
+  if (counts.length === 0) return fine(id, 'ok_trust_events_none')
+  return fine(id, 'ok_trust_events', {
+    counts: counts.map(([policy, count]) => `${policy} ${count}`).join(', '),
+  })
+}
+
 /** How long a guard that was not reached stays a warning: a day, the time its retried steps take to pass again. */
 export const TRUST_GUARD_WINDOW_MS = 24 * 60 * 60_000
 
@@ -1077,6 +1097,7 @@ export function diagnose(facts: DoctorFacts): DoctorItem[] {
     assistantProviderItem(facts.openRouter),
     loopTraceItem(facts.loopTrace),
     trustItem(facts.trust),
+    trustEventsItem(facts.trustEvents),
     trustGuardItem(facts.trust, facts.trustGuard),
     agentGuideItem(facts),
     lockfileItem(facts),
@@ -1106,6 +1127,7 @@ const NOT_ITS_TO_REPAIR: Record<Exclude<DoctorItemId, Repairable>, string> = {
     'LoopTrace is deployed behind the Console, and its recorded OpenAPI copy changes by a commit',
   trust:
     'the trust layer is deployed behind the Console, and its key is set where the factory is deployed',
+  trust_events: 'the trust layer keeps its own enforcement log behind the Console',
   trust_guard:
     'the trust layer is deployed behind the Console, and its key is set where the factory is deployed',
   security_model: 'the owner chooses the security model on the Agents page',
