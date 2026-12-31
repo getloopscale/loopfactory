@@ -37,6 +37,7 @@ const TRIED: DoctorTriedSentences = {
   trust: (v) => `ler a versão da camada de confiança atrás do Console em ${v.urls}`,
   trust_events: (v) =>
     `ler os eventos de aplicação de política do último dia da camada de confiança em ${v.urls}`,
+  trust_guard: () => 'ler a última vez que a guarda da camada de confiança não respondeu',
 }
 
 /** What was tried, in Portuguese when the code is one this panel knows, and as the server said it otherwise. */
@@ -380,6 +381,20 @@ export const ptBR: Copy = {
     title: 'Pedidos',
     lede: 'Cada pedido, de quando você pede até estar no ar.',
     newRequest: 'Novo pedido',
+    columnAbout: {
+      needs_answer: 'A fábrica espera a sua resposta',
+      queued: 'Esperando a vez',
+      being_built: 'Agentes constroem, checam e revisam',
+      with_engineering: 'Uma pessoa do time cuida',
+      ready: 'Pronto, esperando uma versão',
+      to_accept: 'No ar, esperando quem pediu',
+      accepted: 'No ar e aceito',
+      cancelled: 'Retirado ou fechado',
+    },
+    summary: (open: number, needYou: number) =>
+      `${open} em aberto, ${needYou} ${needYou === 1 ? 'precisa' : 'precisam'} de você`,
+    search: 'Buscar pedidos',
+    inColumnShort: (days: number, hours: number) => (days > 0 ? `${days}d ${hours}h` : `${hours}h`),
     columns: {
       needs_answer: 'Precisa da sua resposta',
       queued: 'Na fila',
@@ -403,6 +418,7 @@ export const ptBR: Copy = {
     mayTakeMoreRounds: 'Esse tipo de pedido costuma precisar de mais de uma rodada.',
     acceptLive: 'Aceitar',
     acceptedLive: (actor: string, when: string) => `Aceito por ${actor} em ${when}`,
+    shippedUnrequested: 'Entregue sem pedido para aceitar: ninguém pediu isso neste quadro.',
     askChanges: 'Pedir alterações',
     changeNote: 'O que falta?',
     submitChanges: 'Enviar pedido',
@@ -1434,6 +1450,22 @@ export const ptBR: Copy = {
       ok_trust_events_off: {
         cause: () =>
           'A fábrica não relata eventos de aplicação de política: a camada de confiança está desligada.',
+        repair: () => '',
+      },
+      trust_guard_failed: {
+        cause: (v) =>
+          `A guarda da camada de confiança não respondeu em ${v.at} (${v.error}), então o texto que a fábrica ia publicar não foi postado.`,
+        repair: () =>
+          'Verifique a camada de confiança atrás do Console e a sua chave; a etapa que queria postar é tentada de novo.',
+      },
+      ok_trust_guard: {
+        cause: () =>
+          'A guarda da camada de confiança respondeu a todas as postagens do último dia.',
+        repair: () => '',
+      },
+      ok_trust_guard_off: {
+        cause: () =>
+          'A fábrica publica sem a guarda da camada de confiança: a camada de confiança está desligada.',
         repair: () => '',
       },
       security_model_missing: {

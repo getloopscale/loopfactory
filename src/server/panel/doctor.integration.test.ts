@@ -154,6 +154,7 @@ describe('the doctor of a repository', () => {
       ['looptrace', 'ok'],
       ['trust', 'ok'],
       ['trust_events', 'ok'],
+      ['trust_guard', 'ok'],
       ['agent_guide', 'ok'],
       ['lockfile', 'ok'],
       ['test_entry', 'ok'],

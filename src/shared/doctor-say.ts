@@ -39,6 +39,9 @@ export const DOCTOR_SAY_CODES = [
   'ok_trust_events',
   'ok_trust_events_none',
   'ok_trust_events_off',
+  'trust_guard_failed',
+  'ok_trust_guard',
+  'ok_trust_guard_off',
   'security_model_missing',
   'provider_checks_failed',
   'provider_checks_untried',
@@ -100,6 +103,7 @@ export const DOCTOR_TRIED_CODES = [
   'looptrace',
   'trust',
   'trust_events',
+  'trust_guard',
 ] as const
 
 export type DoctorTriedCode = (typeof DOCTOR_TRIED_CODES)[number]
@@ -133,6 +137,7 @@ export const DOCTOR_TRIED_EN: DoctorTriedSentences = {
   looptrace: (v) => `reading LoopTrace's version and readiness behind the Console at ${v.urls}`,
   trust: (v) => `reading the trust layer's version behind the Console at ${v.urls}`,
   trust_events: (v) => `reading the trust layer's enforcement events of the last day at ${v.urls}`,
+  trust_guard: () => "reading the last time the trust layer's guard was not reached",
 }
 
 /** Why a recipe cannot be used, as the three ways `RecipeError` has of saying it. */
@@ -388,6 +393,20 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
   },
   ok_trust_events_off: {
     cause: () => 'The factory reports no enforcement event: the trust layer is off.',
+    repair: () => '',
+  },
+  trust_guard_failed: {
+    cause: (v) =>
+      `The trust layer's guard was not reached at ${v.at} (${v.error}), so the text the factory was about to publish was not posted.`,
+    repair: () =>
+      'Check the trust layer behind the Console and its key; the step that wanted to post is retried.',
+  },
+  ok_trust_guard: {
+    cause: () => "The trust layer's guard answered every post of the last day.",
+    repair: () => '',
+  },
+  ok_trust_guard_off: {
+    cause: () => 'The factory publishes without the trust layer’s guard: the trust layer is off.',
     repair: () => '',
   },
   security_model_missing: {

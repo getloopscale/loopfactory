@@ -6,7 +6,7 @@ import { TONE_DOT, type Tone } from './Surface'
  * Every lane of a board is the same width, full or empty, and they share the room equally, so a board looks the
  * same however many cards there are. None goes below this: under it the board scrolls instead.
  */
-export const LANE_WIDTH = 'minmax(208px, 1fr)'
+export const LANE_WIDTH = 'minmax(188px, 1fr)'
 
 /**
  * One lane of a board as a sheet: a heading strip with its dot, name and count, a line that says what the lane
@@ -21,6 +21,7 @@ export function LaneSheet({
   step = 0,
   aside,
   empty,
+  more,
   fill = false,
   children,
 }: {
@@ -35,6 +36,8 @@ export function LaneSheet({
   aside?: ReactNode
   /** What an empty lane says. */
   empty: string
+  /** A control under the cards that brings more of them (older ones, say); it shows in an empty lane too. */
+  more?: ReactNode
   /** The lane keeps the height of the board and its cards scroll under its title. */
   fill?: boolean
   /** The cards, each an `li`. */
@@ -65,10 +68,14 @@ export function LaneSheet({
         </span>
       </h2>
       {count === 0 ? (
-        <p className="px-3 py-3 text-xs text-muted-foreground">{empty}</p>
+        <>
+          <p className="px-3 py-3 text-xs text-muted-foreground">{empty}</p>
+          {more ? <div className="px-2 pb-2">{more}</div> : null}
+        </>
       ) : (
         <ul className={`flex flex-col gap-2 p-2 ${fill ? 'min-h-0 flex-1 overflow-y-auto' : ''}`}>
           {children}
+          {more ? <li className="px-1 py-1">{more}</li> : null}
         </ul>
       )}
     </section>

@@ -3,8 +3,8 @@ import { Checkbox } from 'loopzero-ui/checkbox'
 import { Link, useSearchParams, useNavigate } from 'react-router'
 import RequestPlan from './RequestPlan'
 import { Button, Input, Textarea } from '@getloopscale/ui'
-import { useEffect, useRef, useState } from 'react'
-import { MetaLine } from 'loopzero-ui/meta-line'
+import { Activity, Check } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   BUSINESS_COLUMNS,
@@ -25,7 +25,13 @@ import {
 import { PushNotifications } from '../components/PushNotifications'
 import { Assist } from '../components/Assist'
 import type { AssistKind } from '../lib/assist'
-import { PageHeader, Quiet, Rows, Stats, Surface, type Tone } from '../components/ui/Surface'
+import { CARD_BUTTON, CARD_SELECT, CardFact } from '../components/ui/CardParts'
+import { ItemId } from '../components/ui/ItemId'
+import { LaneSheet } from '../components/ui/Lane'
+import { LaneBoard } from '../components/ui/LaneBoard'
+import { MetricStrip } from '../components/ui/MetricStrip'
+import { FILTER_BAR, SearchField } from '../components/ui/SearchField'
+import { PageHeader, Quiet, Stats, Surface, type Tone } from '../components/ui/Surface'
 import { get, post } from '../lib/api'
 import { useCopy } from '../lib/copy'
 import { ago, duration, money } from '../lib/format'
@@ -88,6 +94,21 @@ function Board() {
   const [creating, setCreating] = useState(false)
   const [notice, setNotice] = useState<string>()
   const view = board.data ?? last.current
+  const [text, setText] = useState('')
+  const [repository, setRepository] = useState<string | null>(null)
+  const repositories = useMemo(
+    () => [...new Set((view?.cards ?? []).map((card) => card.repository))].sort(),
+    [view],
+  )
+  const shown = useMemo(
+    () => filterCards(view?.cards ?? [], text, repository),
+    [view, text, repository],
+  )
+  // What waits for the viewer: an answer, or the acceptance of what went live.
+  const needYou = shown.filter(
+    (card) => card.column === 'needs_answer' || card.column === 'to_accept',
+  ).length
+  const open = shown.filter((card) => !delivered(card.column) && card.column !== 'cancelled').length
   return (
     // The board takes the height its frame leaves, however short, and each column scrolls by itself: the page never
     // does. Both frames (the owner's and a person's) give it a bounded height (`layout.tsx`).
@@ -97,7 +118,7 @@ function Board() {
       <div data-top="" className="max-h-[40%] shrink-0 space-y-4 overflow-y-auto">
         <PageHeader
           title={t.requests.title}
-          lede={t.requests.lede}
+          lede={view ? t.requests.summary(open, needYou) : t.requests.lede}
           actions={
             view && view.role !== 'viewer' ? (
               <Button size="sm" onClick={() => setCreating((open) => !open)}>
@@ -140,68 +161,77 @@ function Board() {
             <Quiet>{t.requests.noRequests}</Quiet>
           </Surface>
         ) : (
-          <div className="mt-2 min-h-0 flex-1 overflow-x-auto pb-1">
-            <div
-              data-testid="request-columns"
-              className="grid h-full grid-rows-[minmax(0,1fr)] gap-2.5"
-              style={{
-                gridTemplateColumns: `repeat(${BUSINESS_COLUMNS.length}, minmax(260px, 1fr))`,
-              }}
-            >
-              {BUSINESS_COLUMNS.map((column) => {
-                const cards = view.cards.filter((card) => card.column === column)
-                return (
-                  <Surface
-                    key={column}
-                    fill
-                    title={t.requests.columns[column]}
-                    tone={COLUMN_TONE[column]}
-                    count={cards.length}
-                    className="h-full"
-                  >
-                    <div
-                      data-column-scroll=""
-                      data-column={column}
-                      className="min-h-0 flex-1 overflow-y-auto"
-                    >
-                      {cards.length === 0 ? (
-                        <div className="px-4 py-3">
-                          <Quiet>{t.requests.empty}</Quiet>
-                        </div>
-                      ) : (
-                        <Rows label={t.requests.columns[column]}>
-                          {cards.map((card) => (
-                            <RequestCard
-                              key={
-                                card.plan
-                                  ? 'plan:' + card.plan.id
-                                  : `${card.repository}#${card.issueNumber ?? card.title}`
-                              }
-                              card={card}
-                              role={view.role}
-                              onChange={() => void board.reload()}
-                            />
-                          ))}
-                        </Rows>
-                      )}
-                      {column === 'accepted' && (older || view.olderLive > 0) ? (
-                        <div className="border-t border-border px-4 py-2">
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            aria-pressed={older}
-                            onClick={() => setOlder((shown) => !shown)}
-                          >
-                            {older ? t.requests.recentLive : t.requests.olderLive(view.olderLive)}
-                          </Button>
-                        </div>
-                      ) : null}
-                    </div>
-                  </Surface>
-                )
-              })}
+          <>
+            <div className={FILTER_BAR}>
+              <SearchField label={t.requests.search} value={text} onChange={setText} />
+              {repositories.length > 1 ? (
+                <NativeSelect
+                  aria-label={t.board.repositoryFilter}
+                  value={repository ?? ''}
+                  onChange={(event) => setRepository(event.target.value || null)}
+                  className="max-w-48 w-auto"
+                >
+                  <option value="">{t.board.allRepositories}</option>
+                  {repositories.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </NativeSelect>
+              ) : null}
             </div>
-          </div>
+            <div data-testid="request-columns" className="flex min-h-0 flex-1 flex-col">
+              <LaneBoard
+                label={t.requests.title}
+                fill
+                lanes={BUSINESS_COLUMNS.map((column) => {
+                  const cards = shown.filter((card) => card.column === column)
+                  const more = column === 'accepted' && (older || view.olderLive > 0)
+                  return {
+                    id: column,
+                    title: t.requests.columns[column],
+                    count: cards.length,
+                    render: (full: boolean) => (
+                      <LaneSheet
+                        title={t.requests.columns[column]}
+                        about={t.requests.columnAbout[column]}
+                        tone={COLUMN_TONE[column]}
+                        count={cards.length}
+                        empty={t.requests.empty}
+                        fill={full}
+                        more={
+                          more ? (
+                            <Button
+                              size="sm"
+                              className={CARD_BUTTON}
+                              variant="ghost"
+                              aria-pressed={older}
+                              onClick={() => setOlder((was) => !was)}
+                            >
+                              {older ? t.requests.recentLive : t.requests.olderLive(view.olderLive)}
+                            </Button>
+                          ) : undefined
+                        }
+                      >
+                        {cards.map((card) => (
+                          <RequestCard
+                            key={
+                              card.plan
+                                ? 'plan:' + card.plan.id
+                                : `${card.repository}#${card.issueNumber ?? card.title}`
+                            }
+                            card={card}
+                            role={view.role}
+                            onChange={() => void board.reload()}
+                          />
+                        ))}
+                      </LaneSheet>
+                    ),
+                  }
+                })}
+              />
+            </div>
+          </>
         )
       ) : null}
     </div>
@@ -276,32 +306,64 @@ export function Measures({
           },
         ]),
   ]
-  return (
-    <Surface
-      title={m.title}
-      lede={current ? m.counts(metrics.live, metrics.open) : undefined}
-      action={
-        <NativeSelect
-          aria-label={m.period}
-          value={period}
-          onChange={(e) => onPeriod(Number(e.target.value) as MetricPeriod)}
-          className="w-auto"
-        >
-          {METRIC_PERIODS.map((days) => (
-            <option key={days} value={days}>
-              {m.lastDays(days)}
-            </option>
-          ))}
-        </NativeSelect>
-      }
+  const periodPicker = (
+    <NativeSelect
+      aria-label={m.period}
+      value={period}
+      onChange={(e) => onPeriod(Number(e.target.value) as MetricPeriod)}
+      className="h-8 w-auto"
     >
-      {current ? (
-        <Stats label={m.title} items={items} />
-      ) : (
-        <Quiet role="status">{t.layout.loading}</Quiet>
-      )}
-    </Surface>
+      {METRIC_PERIODS.map((days) => (
+        <option key={days} value={days}>
+          {m.lastDays(days)}
+        </option>
+      ))}
+    </NativeSelect>
   )
+  // Closed: the four that say whether requests go live fast and stay live; open, every measure.
+  const lead = [items[0], items[2], items[3], items[6]].filter((item) => item !== undefined)
+  return (
+    <MetricStrip
+      label={m.title}
+      caption={current ? m.counts(metrics.live, metrics.open) : undefined}
+      icon={Activity}
+      storageKey="loopfactory.requests.metrics.open"
+      show={t.pulse.show}
+      hide={t.pulse.hide}
+      action={periodPicker}
+      pending={current ? undefined : <Quiet role="status">{t.layout.loading}</Quiet>}
+      groups={
+        current
+          ? [
+              {
+                key: 'requests',
+                figures: lead.map((item) => ({
+                  key: item.label,
+                  value: item.value,
+                  label: item.label,
+                })),
+              },
+            ]
+          : []
+      }
+      details={<Stats label={m.title} items={items} />}
+    />
+  )
+}
+
+/** The cards a search and a repository leave: the search reads the title, the repository and the issue's number. */
+export function filterCards(
+  cards: BusinessCard[],
+  text: string,
+  repository: string | null,
+): BusinessCard[] {
+  const words = text.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  return cards.filter((card) => {
+    if (repository && card.repository !== repository) return false
+    if (!words.length) return true
+    const said = `${card.title} ${card.repository} #${card.issueNumber ?? ''}`.toLowerCase()
+    return words.every((word) => said.includes(word))
+  })
 }
 
 /** How long a card is in its column, in days and hours. */
@@ -325,135 +387,146 @@ export function RequestCard({
   const time = inColumn(card.since, now)
   const retry = card.unpostedAnswer
   return (
-    <li className="space-y-1.5 px-4 py-3 text-sm" data-stalled={card.stalled || undefined}>
-      <div className="flex flex-wrap items-center gap-2">
-        {card.url ? (
-          <a
-            href={card.url}
-            target="_blank"
-            rel="noreferrer"
-            className="font-medium hover:underline"
-          >
-            {card.title}
-          </a>
-        ) : (
-          <span className="font-medium">{card.title}</span>
-        )}
-        <span className="font-mono text-xs text-muted-foreground">
-          {card.plan
-            ? card.repository
-            : card.issueNumber === null
-              ? `${card.repository}: ${card.opening === 'unconfirmed' ? t.requests.unconfirmed : t.requests.beingOpened}`
-              : `${card.repository}#${card.issueNumber}`}
-        </span>
-      </div>
-      {card.plan ? (
-        <div className="space-y-1">
-          {card.plan.confirmed ? (
-            <>
-              {card.plan.filed < card.plan.total ? (
-                <p>{t.requests.filed(card.plan.filed, card.plan.total)}</p>
-              ) : null}
-              <p>{t.requests.progress(card.plan.live, card.plan.total)}</p>
-            </>
-          ) : (
-            <p>{t.plans.status[card.plan.status]}</p>
-          )}
-          <ol className="list-decimal space-y-1 pl-5 text-xs">
-            {card.plan.steps.map((step, i) => (
-              <li key={i}>
-                {step.title}:{' '}
-                {step.issueNumber === null
-                  ? card.plan!.confirmed
-                    ? t.requests.pending
-                    : t.requests.proposed
-                  : t.requests.columns[step.column]}
-              </li>
-            ))}
-          </ol>
-          {card.plan.canOpen ? (
-            <Link className="underline" to={'/requests?plan=' + card.plan.id}>
-              {t.requests.steps}
-            </Link>
+    <li data-stalled={card.stalled || undefined}>
+      <div
+        className={`space-y-1.5 rounded-lg border bg-background px-3 py-2.5 text-sm ${card.stalled || card.notReviewedDays ? 'border-l-2 border-l-warning border-y-border border-r-border' : 'border-border'}`}
+      >
+        <div className="flex items-baseline gap-2 font-mono text-[11px] text-muted-foreground">
+          {!card.plan && card.issueNumber !== null ? (
+            <ItemId
+              item={{ issueNumber: card.issueNumber, repository: card.repository }}
+              title={`${card.repository}#${card.issueNumber}`}
+              link
+            />
           ) : null}
+          <span className="min-w-0 flex-1 truncate" title={card.repository}>
+            {card.plan || card.issueNumber !== null
+              ? card.repository.split('/').pop()
+              : `${card.repository.split('/').pop()}: ${card.opening === 'unconfirmed' ? t.requests.unconfirmed : t.requests.beingOpened}`}
+          </span>
+          <span
+            className="shrink-0 tabular-nums"
+            title={t.requests.inColumn(time.days, time.hours)}
+          >
+            {t.requests.inColumnShort(time.days, time.hours)}
+          </span>
         </div>
-      ) : null}
-      {role !== 'viewer' && card.claim && card.opening === 'unconfirmed' ? (
-        <Retry
-          label={t.requests.checkAgain}
-          send={() =>
-            post<{ released?: true }>(`/api/requests/claims/${card.claim}`).then((answer) =>
-              answer.released ? t.requests.notOpened : undefined,
-            )
-          }
-          onDone={onChange}
-        />
-      ) : null}
-      <p className="text-xs text-muted-foreground">
-        <MetaLine
-          items={[
-            t.requests.inColumn(time.days, time.hours),
-            card.queuePosition !== null && t.requests.queuePlace(card.queuePosition),
-          ]}
-        />
-      </p>
-      {card.stalled ? (
-        <p className="flex items-center gap-1.5 text-xs text-foreground">
-          <span aria-hidden className="size-2 rounded-full bg-warning" />
-          {t.requests.stalled}
-        </p>
-      ) : null}
-      {card.notReviewedDays ? (
-        <p className="flex items-center gap-1.5 text-xs text-foreground" data-not-reviewed="">
-          <span aria-hidden className="size-2 rounded-full bg-warning" />
-          {t.requests.notReviewed(card.notReviewedDays)}
-        </p>
-      ) : null}
-      {card.followUpOf ? <FollowUpOf original={card.followUpOf} /> : null}
-      {card.column === 'with_engineering' ? <p>{t.requests.withEngineering}</p> : null}
-      {card.mayTakeMoreRounds && !delivered(card.column) && card.column !== 'cancelled' ? (
-        <p className="text-xs text-muted-foreground">{t.requests.mayTakeMoreRounds}</p>
-      ) : null}
-      {delivered(card.column) ? (
-        <>
-          <Live card={card} role={role} now={now} />
-          <LiveActions card={card} role={role} onChange={onChange} />
-        </>
-      ) : null}
-      {role !== 'viewer' && retry ? (
-        <div className="space-y-1">
-          <p className="text-xs">{t.requests.answerNotPosted}</p>
+        <div title={card.title} className="line-clamp-3 font-medium leading-snug text-foreground">
+          {card.url ? (
+            <a href={card.url} target="_blank" rel="noreferrer" className="hover:underline">
+              {card.title}
+            </a>
+          ) : (
+            card.title
+          )}
+        </div>
+        {card.plan ? (
+          <div className="space-y-1">
+            {card.plan.confirmed ? (
+              <>
+                {card.plan.filed < card.plan.total ? (
+                  <p>{t.requests.filed(card.plan.filed, card.plan.total)}</p>
+                ) : null}
+                <p>{t.requests.progress(card.plan.live, card.plan.total)}</p>
+              </>
+            ) : (
+              <p>{t.plans.status[card.plan.status]}</p>
+            )}
+            <ol className="list-decimal space-y-1 pl-5 text-xs">
+              {card.plan.steps.map((step, i) => (
+                <li key={i}>
+                  {step.title}:{' '}
+                  {step.issueNumber === null
+                    ? card.plan!.confirmed
+                      ? t.requests.pending
+                      : t.requests.proposed
+                    : t.requests.columns[step.column]}
+                </li>
+              ))}
+            </ol>
+            {card.plan.canOpen ? (
+              <Link className="underline" to={'/requests?plan=' + card.plan.id}>
+                {t.requests.steps}
+              </Link>
+            ) : null}
+          </div>
+        ) : null}
+        {role !== 'viewer' && card.claim && card.opening === 'unconfirmed' ? (
           <Retry
-            key={`retry:${retry.taskId}:${retry.questionId}`}
-            label={t.requests.postAgain}
+            label={t.requests.checkAgain}
             send={() =>
-              post(`/api/requests/${retry.taskId}/answer`, {
-                questionId: retry.questionId,
-                text: '',
-              }).then(() => undefined)
+              post<{ released?: true }>(`/api/requests/claims/${card.claim}`).then((answer) =>
+                answer.released ? t.requests.notOpened : undefined,
+              )
             }
             onDone={onChange}
           />
-        </div>
-      ) : null}
-      {card.question && card.taskId !== null ? (
-        role === 'viewer' ? (
-          <div className="space-y-2 rounded-lg bg-muted/40 p-3">
-            <QuestionText question={card.question} />
+        ) : null}
+        {card.queuePosition !== null ? (
+          <CardFact tone="neutral">{t.requests.queuePlace(card.queuePosition)}</CardFact>
+        ) : null}
+        {card.stalled ? (
+          <CardFact tone="warning" strong>
+            {t.requests.stalled}
+          </CardFact>
+        ) : null}
+        {card.notReviewedDays ? (
+          <div data-not-reviewed="">
+            <CardFact tone="warning" strong>
+              {t.requests.notReviewed(card.notReviewedDays)}
+            </CardFact>
           </div>
-        ) : (
-          <Answer
-            key={`answer:${card.taskId}:${card.question.id}`}
-            taskId={card.taskId}
-            question={card.question}
-            owner={role === 'owner'}
-            onAnswered={onChange}
-          />
-        )
-      ) : null}
-      {!card.plan && (role === 'pm' || role === 'owner') && card.taskId !== null ? (
-        <Priority taskId={card.taskId} priority={card.priority} onChanged={onChange} />
-      ) : null}
+        ) : null}
+        {card.followUpOf ? <FollowUpOf original={card.followUpOf} /> : null}
+        {card.column === 'with_engineering' ? (
+          <CardFact tone="destructive" strong>
+            {t.requests.withEngineering}
+          </CardFact>
+        ) : null}
+        {card.mayTakeMoreRounds && !delivered(card.column) && card.column !== 'cancelled' ? (
+          <CardFact>{t.requests.mayTakeMoreRounds}</CardFact>
+        ) : null}
+        {delivered(card.column) ? (
+          <>
+            <Live card={card} role={role} now={now} />
+            <LiveActions card={card} role={role} onChange={onChange} />
+          </>
+        ) : null}
+        {role !== 'viewer' && retry ? (
+          <div className="space-y-1">
+            <p className="text-xs">{t.requests.answerNotPosted}</p>
+            <Retry
+              key={`retry:${retry.taskId}:${retry.questionId}`}
+              label={t.requests.postAgain}
+              send={() =>
+                post(`/api/requests/${retry.taskId}/answer`, {
+                  questionId: retry.questionId,
+                  text: '',
+                }).then(() => undefined)
+              }
+              onDone={onChange}
+            />
+          </div>
+        ) : null}
+        {card.question && card.taskId !== null ? (
+          role === 'viewer' ? (
+            <div className="space-y-2 rounded-lg bg-muted/40 p-3">
+              <QuestionText question={card.question} />
+            </div>
+          ) : (
+            <Answer
+              key={`answer:${card.taskId}:${card.question.id}`}
+              taskId={card.taskId}
+              question={card.question}
+              owner={role === 'owner'}
+              onAnswered={onChange}
+            />
+          )
+        ) : null}
+        {!card.plan && (role === 'pm' || role === 'owner') && card.taskId !== null ? (
+          <Priority taskId={card.taskId} priority={card.priority} onChanged={onChange} />
+        ) : null}
+      </div>
     </li>
   )
 }
@@ -499,6 +572,7 @@ function Retry({
     <div className="flex flex-wrap items-center gap-2 text-xs">
       <Button
         size="sm"
+        className={CARD_BUTTON}
         variant="secondary"
         disabled={busy}
         onClick={() => {
@@ -537,19 +611,20 @@ function Live({
   const check = card.releaseCheck
   return (
     <div className="space-y-1">
-      <p>
+      <CardFact tone={card.inProduction ? 'success' : 'info'}>
         {card.inProduction
           ? t.requests.inProductionSince(card.versions.join(', '))
           : t.requests.publishedIn(card.versions.join(', '))}
-      </p>
+      </CardFact>
       {check ? (
-        <p className="flex flex-wrap items-center gap-2 text-xs">
-          <span aria-hidden className="size-2 rounded-full bg-success" />
+        <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+          <span aria-hidden className="size-1.5 rounded-full bg-success" />
           {t.requests.releaseCheckPassed(check.tag, ago(check.passedAt, now, t.time))}
           {role === 'pm' || role === 'owner' ? (
             <Button
               size="sm"
-              variant="secondary"
+              variant="ghost"
+              className={CARD_BUTTON}
               onClick={() => {
                 if (round) return setRound(null)
                 get<BusinessRoundView>(`/api/requests/rounds/${check.roundId}`).then(
@@ -600,8 +675,18 @@ function LiveActions({
   const [error, setError] = useState<string>()
   const [reused, setReused] = useState<number>()
   const review = card.review
+  if (card.unrequested)
+    return (
+      <p data-unrequested="" className="text-xs text-muted-foreground">
+        {copy.shippedUnrequested}
+      </p>
+    )
   if (review?.kind === 'accepted')
-    return <p>{copy.acceptedLive(review.actor, new Date(review.at).toLocaleString())}</p>
+    return (
+      <p className="text-xs text-muted-foreground">
+        {copy.acceptedLive(review.actor, new Date(review.at).toLocaleString())}
+      </p>
+    )
   const allowed =
     card.taskId !== null &&
     (role === 'pm' || role === 'owner' || (role === 'requester' && card.mine))
@@ -632,16 +717,24 @@ function LiveActions({
       ) : null}
       {reused !== undefined ? <p role="status">{copy.alreadyOpen(reused)}</p> : null}
       {allowed ? (
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-1.5 pt-0.5">
           {!review && !editing ? (
-            <Button size="sm" disabled={busy} onClick={() => void send('accept')}>
+            <Button
+              size="sm"
+              variant="secondary"
+              className={CARD_BUTTON}
+              disabled={busy}
+              onClick={() => void send('accept')}
+            >
+              <Check aria-hidden className="size-3.5" />
               {copy.acceptLive}
             </Button>
           ) : null}
           {card.canAskForChanges ? (
             <Button
               size="sm"
-              variant="secondary"
+              variant="ghost"
+              className={CARD_BUTTON}
               disabled={busy}
               aria-expanded={editing}
               onClick={() => setEditing(!editing)}
@@ -671,6 +764,7 @@ function LiveActions({
           />
           <Button
             size="sm"
+            className={CARD_BUTTON}
             disabled={busy || !note.trim() || note.length > REVIEW_NOTE_LIMIT}
             onClick={() => void send('changes')}
           >
@@ -762,6 +856,7 @@ function Answer({
           ) : null}
           <Button
             size="sm"
+            className={CARD_BUTTON}
             disabled={busy || text.trim() === ''}
             onClick={() => {
               setBusy(true)
@@ -812,7 +907,7 @@ function Priority({
   const shown = pending ?? confirmed
   return (
     <label className="flex items-center gap-2 text-xs">
-      <span className="text-muted-foreground">{t.requests.priority}</span>
+      <span className="text-[11px] text-muted-foreground">{t.requests.priority}</span>
       <NativeSelect
         aria-label={t.requests.priority}
         value={shown ?? ''}
@@ -835,7 +930,8 @@ function Priority({
             )
             .finally(() => setPending(undefined))
         }}
-        className="w-auto"
+        size="sm"
+        className={CARD_SELECT}
       >
         {shown === null ? <option value="">{t.requests.noPriority}</option> : null}
         {/* A priority a label gives outside the ones a PM picks from (priority:0, priority:7) is shown as it is. */}

@@ -66,6 +66,17 @@ export const TRUST_ROUTES = {
     scope: 'trust:read',
     reads: ['events'],
   },
+  /**
+   * The inline guard every text the factory publishes passes (#1956): `allow`, `modify` with the rewritten text, or
+   * 422 `POLICY_BLOCKED` naming the policy. Only `trust/guard.ts` calls it.
+   */
+  guard: {
+    method: 'POST',
+    path: '/guard',
+    scope: 'trust:write',
+    sends: ['direction', 'content'],
+    reads: ['action', 'content', 'code', 'policy', 'reason'],
+  },
   /** Runs a validator's spec on a sample before it is created (#1958). */
   testValidator: {
     method: 'POST',

@@ -76,6 +76,8 @@ describe('TRUST_ROUTES', () => {
       trustUrl(base, TRUST_ROUTES.enforcementEventLog, {}, { since: '2026-12-30T00:00:00.000Z' }),
     ).toBe(`${base}/enforcement-events?since=2026-12-30T00%3A00%3A00.000Z`)
     expect(TRUST_ROUTES.enforcementEvents.scope).toBe('trust:write')
+    expect(trustUrl(base, TRUST_ROUTES.guard)).toBe(`${base}/guard`)
+    expect(TRUST_ROUTES.guard.method).toBe('POST')
     expect(trustUrl(base, TRUST_ROUTES.testValidator)).toBe(`${base}/validators:test`)
     expect(trustUrl(base, TRUST_ROUTES.createValidator)).toBe(`${base}/validators`)
     expect(trustUrl(base, TRUST_ROUTES.deleteValidator, { name: 'loopfactory-x' })).toBe(

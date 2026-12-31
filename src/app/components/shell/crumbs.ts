@@ -28,6 +28,8 @@ export function crumbs(pathname: string, t: Copy): string[] {
   if (pathname.startsWith('/self-improvement'))
     return [t.menu.groups.operation, t.places.selfImprovement]
   if (pathname.startsWith('/automations')) return [t.menu.groups.operation, t.places.automations]
+  if (pathname.startsWith('/requests')) return [t.menu.groups.operation, t.places.requests]
+  if (pathname.startsWith('/history')) return [t.menu.groups.factory, t.places.history]
   if (pathname.startsWith('/onboarding')) return [t.onboarding.title]
   const place = guideIdFor(pathname)
   if (!place) return []

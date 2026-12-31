@@ -24,6 +24,8 @@ import {
   loopTraceItem,
   trustEventsItem,
   trustItem,
+  trustGuardItem,
+  TRUST_GUARD_WINDOW_MS,
   securityModelItem,
   issuesItem,
   labelItem,
@@ -909,6 +911,7 @@ describe('the report', () => {
     loopTrace: readOf(undefined),
     trust: readOf(undefined),
     trustEvents: readOf(undefined),
+    trustGuard: readOf(undefined),
     securityPass: readOf(undefined),
     providerProofs: providerHistory({
       vercel: { at: proofTime, sha: 'a', passed: ['test'], failed: [] },
@@ -947,12 +950,13 @@ describe('the report', () => {
       'looptrace',
       'trust',
       'trust_events',
+      'trust_guard',
       'agent_guide',
       'lockfile',
       'test_entry',
       'watch_monitor',
     ])
-    expect(items.filter((i) => i.family === 'operation')).toHaveLength(19)
+    expect(items.filter((i) => i.family === 'operation')).toHaveLength(20)
     expect(items.filter((i) => i.family === 'codebase').map((i) => i.id)).toEqual([
       'agent_guide',
       'lockfile',
@@ -1001,6 +1005,7 @@ describe('the report', () => {
       looptrace: 'ok',
       trust: 'ok',
       trust_events: 'ok',
+      trust_guard: 'ok',
       security_model: 'ok',
       agent_guide: 'ok',
       lockfile: 'ok',
@@ -1033,6 +1038,7 @@ describe('the report', () => {
       loopTrace: down,
       trust: down,
       trustEvents: down,
+      trustGuard: down,
       securityPass: down,
       guide: down,
       manifest: down,
@@ -1108,6 +1114,53 @@ describe('trustEventsItem (#1960)', () => {
     expect(item.status).toBe('unknown')
     expect(item.cause).toContain(url)
     expect(item.cause).toContain('fetch failed')
+  })
+})
+
+describe('trustGuardItem (#1956)', () => {
+  const on = readOf({ name: 'loop-guardrails', build: 'develop-dce7c7e', gitSha: 'dce7c7e' })
+  const failure = (ageMs: number) =>
+    readOf({
+      at: '2026-12-31T10:00:00.000Z',
+      ageMs,
+      error: "the trust layer's guard was not reached: it answered 502",
+    })
+
+  it('warns, with when and what came back, on a guard that was not reached in the last day', () => {
+    const item = trustGuardItem(on, failure(60_000))
+    expect(item).toMatchObject({
+      id: 'trust_guard',
+      status: 'warn',
+      say: { code: 'trust_guard_failed' },
+    })
+    expect(item.cause).toContain('2026-12-31T10:00:00.000Z')
+    expect(item.cause).toContain('it answered 502')
+  })
+
+  it('is fine once a day has passed since the last failure, or when it never failed', () => {
+    expect(trustGuardItem(on, failure(TRUST_GUARD_WINDOW_MS + 1))).toMatchObject({
+      status: 'ok',
+      say: { code: 'ok_trust_guard' },
+    })
+    expect(trustGuardItem(on, readOf(undefined)).status).toBe('ok')
+  })
+
+  it('is fine and off with the trust layer off', () => {
+    expect(trustGuardItem(readOf(undefined), failure(60_000))).toMatchObject({
+      status: 'ok',
+      say: { code: 'ok_trust_guard_off' },
+    })
+  })
+
+  it('is unknown when the last failure could not be read', () => {
+    const item = trustGuardItem(
+      on,
+      unread("reading the last time the trust layer's guard was not reached", 'db down', {
+        code: 'trust_guard',
+        values: {},
+      }),
+    )
+    expect(item.status).toBe('unknown')
   })
 })
 

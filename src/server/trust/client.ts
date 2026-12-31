@@ -96,6 +96,8 @@ export type TrustCallOptions = {
   query?: Record<string, string>
   body?: unknown
   now?: Date
+  /** Refusals whose JSON answer the caller reads, besides a 2xx (the guard's 422). */
+  accept?: readonly number[]
 }
 
 /** Sends one route and answers its JSON. Throws `TrustOff`, `TrustRateLimited` or `TrustUnreached`. */
@@ -103,6 +105,17 @@ export async function trustCall(
   route: TrustRoute,
   options: TrustCallOptions = {},
 ): Promise<unknown> {
+  return (await trustAnswer(route, options)).body
+}
+
+/**
+ * Sends one route and answers its status and JSON: a 2xx, or a status the caller listed in `accept`. Throws
+ * `TrustOff`, `TrustRateLimited` or `TrustUnreached` (with the status of a refusal) otherwise.
+ */
+export async function trustAnswer(
+  route: TrustRoute,
+  options: TrustCallOptions = {},
+): Promise<{ status: number; body: unknown }> {
   const env = options.env ?? process.env
   const send = options.send ?? fetch
   const base = trustBase(env)
@@ -130,7 +143,7 @@ export async function trustCall(
   }
   const wait = limitOf(response.status, response.headers.get('retry-after'), options.now)
   if (wait !== undefined) throw new TrustRateLimited(response.status, wait)
-  if (!response.ok) {
+  if (!response.ok && !options.accept?.includes(response.status)) {
     const whole = await response.text().catch(() => '')
     const text = whole.slice(0, 300)
     throw new TrustUnreached(
@@ -139,11 +152,11 @@ export async function trustCall(
       codeOf(whole),
     )
   }
-  if (response.status === 204) return undefined
+  if (response.status === 204) return { status: response.status, body: undefined }
   const body = await response.text().catch(() => '')
-  if (!body.trim()) return undefined
+  if (!body.trim()) return { status: response.status, body: undefined }
   try {
-    return JSON.parse(body) as unknown
+    return { status: response.status, body: JSON.parse(body) as unknown }
   } catch {
     throw new TrustUnreached(
       clean(`${where} answered something that is not JSON`, env),
