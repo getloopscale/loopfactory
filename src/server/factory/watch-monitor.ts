@@ -1,4 +1,4 @@
-import { and, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, sql } from 'drizzle-orm'
+import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, sql } from 'drizzle-orm'
 
 import type { Database } from '../db'
 import {
@@ -42,8 +42,9 @@ import { errorMessage } from './error-message'
 
 /**
  * A LoopTrace monitor over the outcome of the factory's passes for each configuration watch, and what its breach
- * does (#1669). The monitor is created once per watch with a secret the factory generated and keeps sealed; a
- * breach LoopTrace delivers, signed with that secret, takes the watch and opens the same revert #1657 opens, with
+ * does (#1669). The monitor is created once, with a secret the factory generated and keeps sealed, and shared by
+ * every watch open while it lives, since LoopTrace dedups it on fields that are the same for each (#2008); a
+ * breach LoopTrace delivers, signed with that secret, takes each watch and opens the same revert #1657 opens, with
  * no person in between. Nothing here merges.
  */
 
@@ -131,10 +132,35 @@ async function outcomesBefore(
 }
 
 /**
- * Creates the monitor of every watch still watching that has none, its threshold set from the outcomes before the
- * integration (`outcomeMonitorThreshold`). The row and its sealed secret are written
- * first, so a pass that fails, or one that runs again, asks LoopTrace with the same secret, and a watch whose row
- * has a monitor is never asked for again.
+ * The monitor a watch's row already holds, with its secret and threshold. LoopTrace dedups a monitor on its evaluator,
+ * operator, threshold, label and filter, which are the same for every watch, so asking it again would answer this
+ * monitor and replace its secret, and every delivery signed with the new one would be refused (#2008).
+ */
+async function heldMonitor(db: Database) {
+  const [held] = await db
+    .select({
+      monitorId: configurationWatchMonitor.monitorId,
+      sealedSecret: configurationWatchMonitor.sealedSecret,
+      windowSize: configurationWatchMonitor.windowSize,
+      breachCount: configurationWatchMonitor.breachCount,
+      rateThreshold: configurationWatchMonitor.rateThreshold,
+      baselineRate: configurationWatchMonitor.baselineRate,
+      baselineOutcomes: configurationWatchMonitor.baselineOutcomes,
+    })
+    .from(configurationWatchMonitor)
+    .where(isNotNull(configurationWatchMonitor.monitorId))
+    .orderBy(asc(configurationWatchMonitor.watchId))
+    .limit(1)
+  return held
+}
+
+/**
+ * Gives a monitor to every watch still watching that has none. While a row holds a monitor, a watch shares it: its row
+ * takes that monitor's id, secret and threshold, and LoopTrace is not asked, so the secret every delivery is signed
+ * with stays the one the factory keeps (#2008). Otherwise the monitor is created with a threshold set from the outcomes
+ * before the integration (`outcomeMonitorThreshold`). The row and its sealed secret are written first, so a pass that
+ * fails, or one that runs again, asks LoopTrace with the same secret, and a watch whose row has a monitor is never
+ * asked for again.
  */
 export async function ensureWatchMonitors(deps: EnsureMonitorsDeps): Promise<EnsureMonitorsResult> {
   const monitor = deps.monitor ?? OUTCOME_MONITOR
@@ -152,6 +178,19 @@ export async function ensureWatchMonitors(deps: EnsureMonitorsDeps): Promise<Ens
   let evaluatorId: string | undefined
   for (const w of watches) {
     try {
+      const held = await heldMonitor(deps.db)
+      if (held) {
+        const { monitorId, ...shared } = held
+        await deps.db
+          .insert(configurationWatchMonitor)
+          .values({ watchId: w.id, monitorId, ...shared, error: null })
+          .onConflictDoUpdate({
+            target: configurationWatchMonitor.watchId,
+            set: { monitorId, ...shared, error: null },
+          })
+        result.created.push({ watchId: w.id, monitorId: monitorId! })
+        continue
+      }
       const threshold = outcomeMonitorThreshold(
         await outcomesBefore(deps.db, w.integratedAt, monitor.baselineDays),
         monitor,
@@ -263,8 +302,8 @@ async function breachingAfter(
 /**
  * One delivery of a watch's monitor. An unsigned post is a 400; a monitor the factory does not know is a 202 that
  * records and does nothing, since no secret can prove who sent it; a bad signature or a timestamp more than five
- * minutes away is a 401; a `webhook-id` already decided is a 200 that does nothing, and one still being decided a 409. A signed breach is recorded once and decided by
- * `decideMonitorBreach`: a revert goes through `revertWatch`, which takes the watch from `watching`, so an
+ * minutes away is a 401, logged with the monitor and why; a `webhook-id` already decided is a 200 that does nothing, and one still being decided a 409. A signed breach is recorded once and decided by
+ * `decideMonitorBreach` for each watch that shares the monitor: a revert goes through `revertWatch`, which takes the watch from `watching`, so an
  * integration gets one revert whatever else asks for it.
  */
 export async function handleMonitorDelivery(
@@ -287,7 +326,7 @@ export async function handleMonitorDelivery(
   const named = monitorOfSchema.safeParse(json)
   if (!named.success) return answer(400, 'no_monitor')
   const monitorId = named.data.data.monitorId
-  const [known] = await deps.db
+  const holders = await deps.db
     .select({
       sealedSecret: configurationWatchMonitor.sealedSecret,
       windowSize: configurationWatchMonitor.windowSize,
@@ -307,19 +346,35 @@ export async function handleMonitorDelivery(
     .innerJoin(configurationWatch, eq(configurationWatch.id, configurationWatchMonitor.watchId))
     .innerJoin(task, eq(task.id, configurationWatch.taskId))
     .where(eq(configurationWatchMonitor.monitorId, monitorId))
-  if (!known) return answer(202, 'unknown_monitor')
+    .orderBy(asc(configurationWatch.id))
+  if (holders.length === 0) return answer(202, 'unknown_monitor')
   if (!deps.sealKey) return answer(503, 'not_configured')
-  const secret = openSecret(known.sealedSecret, deps.sealKey)
+  // Every watch sharing the monitor holds its one secret (#2008); the delivery is recorded under the first watching.
+  const first = holders.find((h) => h.status === 'watching') ?? holders[0]
+  const secret = openSecret(first.sealedSecret, deps.sealKey)
   const verified = verifyMessage(
     secret,
     { id, timestamp, body, signature },
     Math.floor(now.getTime() / 1000),
   )
-  if (!verified.ok) return answer(401, verified.reason === 'stale' ? 'stale' : 'bad_signature')
+  if (!verified.ok) {
+    const reason = verified.reason === 'stale' ? 'stale' : 'bad_signature'
+    // Without this line only LoopTrace's record shows the 401 (#2008). Never the secret or the signature.
+    console.warn(
+      JSON.stringify({
+        event: 'looptrace_delivery_refused',
+        monitorId,
+        webhookId: id,
+        reason,
+        watchIds: holders.map((h) => h.watchId),
+      }),
+    )
+    return answer(401, reason)
+  }
   const sentAt = new Date(Number(timestamp) * 1000)
   const taken = await deps.db
     .insert(monitorDelivery)
-    .values({ webhookId: id, monitorId, watchId: known.watchId, outcome: 'received', sentAt })
+    .values({ webhookId: id, monitorId, watchId: first.watchId, outcome: 'received', sentAt })
     .onConflictDoNothing()
     .returning({ webhookId: monitorDelivery.webhookId })
   if (taken.length === 0) {
@@ -346,56 +401,94 @@ export async function handleMonitorDelivery(
       await settle('not_a_breach', 'the body is not the breach of a window monitor')
       return answer(202, 'not_a_breach')
     }
-    const after = await breachingAfter(
-      deps.db,
-      breach.data.data.traceIds,
-      known.integratedAt,
-      sentAt,
-    )
-    const decision = decideMonitorBreach(
-      {
-        watch: { status: known.status, integratedAt: known.integratedAt },
+    // Each watch sharing the monitor is decided on its own: its integration, its days and its breaching passes.
+    const decided: { watchId: number; outcome: DeliveryOutcome; detail: string | null }[] = []
+    let asked = false
+    for (const known of holders) {
+      const after = await breachingAfter(
+        deps.db,
+        breach.data.data.traceIds,
+        known.integratedAt,
         sentAt,
-        windowSize: known.windowSize,
-        breachCount: known.breachCount,
-        breachingAfter: after,
-      },
-      deps.config ?? CONFIGURATION_WATCH,
-    )
-    if (decision.kind === 'ignore') {
-      await settle(decision.reason, `${after} breaching passes after the integration`)
-      return answer(202, decision.reason)
-    }
-    const opened = await revertWatch(
-      deps,
-      databaseStore(deps.db, now),
-      {
-        id: known.watchId,
-        repository: known.repository,
-        issueNumber: known.issueNumber,
-        issueTitle: known.issueTitle,
-        sha: known.sha,
-        pullRequestNumber: known.pullRequestNumber,
-        integratedAt: known.integratedAt,
-      },
-      breachSignal(
-        breach.data,
+      )
+      const decision = decideMonitorBreach(
         {
+          watch: { status: known.status, integratedAt: known.integratedAt },
+          sentAt,
           windowSize: known.windowSize,
           breachCount: known.breachCount,
-          baselineRate: known.baselineRate,
-          baselineOutcomes: known.baselineOutcomes,
+          breachingAfter: after,
         },
-        after,
-      ),
-    )
-    await settle(opened ? 'reverted' : 'watch_closed', null)
-    return answer(200, opened ? 'reverted' : 'watch_closed')
+        deps.config ?? CONFIGURATION_WATCH,
+      )
+      if (decision.kind === 'ignore') {
+        decided.push({
+          watchId: known.watchId,
+          outcome: decision.reason,
+          detail: `${after} breaching passes after the integration`,
+        })
+        continue
+      }
+      const opened = await revertWatch(
+        deps,
+        databaseStore(deps.db, now),
+        {
+          id: known.watchId,
+          repository: known.repository,
+          issueNumber: known.issueNumber,
+          issueTitle: known.issueTitle,
+          sha: known.sha,
+          pullRequestNumber: known.pullRequestNumber,
+          integratedAt: known.integratedAt,
+        },
+        breachSignal(
+          breach.data,
+          {
+            windowSize: known.windowSize,
+            breachCount: known.breachCount,
+            baselineRate: known.baselineRate,
+            baselineOutcomes: known.baselineOutcomes,
+          },
+          after,
+        ),
+      )
+      asked = true
+      decided.push({
+        watchId: known.watchId,
+        outcome: opened ? 'reverted' : 'watch_closed',
+        detail: null,
+      })
+    }
+    const { outcome, detail } = deliveryOutcome(decided)
+    await settle(outcome, detail)
+    // 200 once a revert was asked for, whether it opened or the watch was already taken; 202 when none was.
+    return answer(asked ? 200 : 202, outcome)
   } catch (error) {
     // Undecided: the delivery is let go, so LoopTrace's retry under the same id is decided again.
     await deps.db.delete(monitorDelivery).where(eq(monitorDelivery.webhookId, id))
     throw error
   }
+}
+
+type DeliveryOutcome = 'reverted' | 'watch_closed' | 'outside_window' | 'before_integration'
+
+/**
+ * The one outcome a delivery is recorded with, from the decision of each watch sharing the monitor: a revert if any
+ * opened, else the decision of the first watch still watching, else `watch_closed`. With more than one watch, the
+ * detail names each watch's decision.
+ */
+function deliveryOutcome(
+  decided: { watchId: number; outcome: DeliveryOutcome; detail: string | null }[],
+): { outcome: DeliveryOutcome; detail: string | null } {
+  const chosen =
+    decided.find((d) => d.outcome === 'reverted') ??
+    decided.find((d) => d.outcome !== 'watch_closed') ??
+    decided[0]
+  if (decided.length === 1) return { outcome: chosen.outcome, detail: chosen.detail }
+  const detail = decided
+    .map((d) => `watch ${d.watchId}: ${d.outcome}${d.detail ? ` (${d.detail})` : ''}`)
+    .join('; ')
+  return { outcome: chosen.outcome, detail }
 }
 
 export type SweepMonitorsDeps = ConfigWatchGithub & {
@@ -480,10 +573,13 @@ async function pollBreaches(
         isNotNull(configurationWatchMonitor.monitorId),
       ),
     )
+  // A monitor shared by several watches (#2008) is read once, and its breach decided for each of them.
+  const read = new Map<string, Promise<string[]>>()
   for (const w of open) {
     const monitorId = w.monitorId!
     try {
-      const traceIds = await deps.looptrace.breaches(monitorId)
+      if (!read.has(monitorId)) read.set(monitorId, deps.looptrace.breaches(monitorId))
+      const traceIds = await read.get(monitorId)!
       const after = await breachingAfter(deps.db, traceIds, w.integratedAt, now)
       const decision = decideMonitorBreach(
         {
@@ -523,7 +619,8 @@ async function pollBreaches(
 
 /**
  * Deletes the monitor of each watch that ended (`reverted` or `clear`) and clears its id, so the row keeps the
- * threshold it was set with and is never asked again. A delete LoopTrace refuses (a key without
+ * threshold it was set with and is never asked again. A monitor a watch still watching shares (#2008) is not deleted:
+ * the ended row only lets go of it. A delete LoopTrace refuses (a key without
  * `observability:delete` answers 403) is kept as the row's error and tried by the next pass.
  */
 async function deleteEndedMonitors(
@@ -543,10 +640,26 @@ async function deleteEndedMonitors(
         isNotNull(configurationWatchMonitor.monitorId),
       ),
     )
+  const deleted = new Set<string>()
   for (const { watchId, monitorId } of ended) {
     const id = monitorId!
     try {
-      await deps.looptrace.deleteMonitor(id)
+      const [shared] = await deps.db
+        .select({ watchId: configurationWatchMonitor.watchId })
+        .from(configurationWatchMonitor)
+        .innerJoin(configurationWatch, eq(configurationWatch.id, configurationWatchMonitor.watchId))
+        .where(
+          and(
+            eq(configurationWatchMonitor.monitorId, id),
+            eq(configurationWatch.status, 'watching'),
+            ne(configurationWatchMonitor.watchId, watchId),
+          ),
+        )
+        .limit(1)
+      if (!shared && !deleted.has(id)) {
+        await deps.looptrace.deleteMonitor(id)
+        deleted.add(id)
+      }
       await deps.db
         .update(configurationWatchMonitor)
         .set({ monitorId: null, error: null })
@@ -556,7 +669,7 @@ async function deleteEndedMonitors(
             eq(configurationWatchMonitor.monitorId, id),
           ),
         )
-      result.deleted.push({ watchId, monitorId: id })
+      if (!shared) result.deleted.push({ watchId, monitorId: id })
     } catch (error) {
       const message = errorMessage(error)
       await deps.db

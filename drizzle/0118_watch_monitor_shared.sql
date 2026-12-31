@@ -1,0 +1,2 @@
+ALTER TABLE "configuration_watch_monitor" DROP CONSTRAINT "configuration_watch_monitor_monitor_id_unique";--> statement-breakpoint
+CREATE INDEX "configuration_watch_monitor_monitor_id" ON "configuration_watch_monitor" USING btree ("monitor_id");
