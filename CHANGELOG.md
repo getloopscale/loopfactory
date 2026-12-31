@@ -41,6 +41,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The Requests page is laid out like Engineering, from the same parts: a metrics strip that shows the main figures on one line and opens on demand, a search and repository filter, eight lanes of the same width that fit a 1920 pixel screen, boxed cards with lighter buttons, and the page's trail in the top bar. Accepted still offers the older requests when no recent one is in it (#1990)
 - The LoopTrace dataset `loopfactory evals` holds only the cases the suite has. Each `pnpm evals:check` deletes the item of a case taken out of `evals/cases.json` and the held-out item of a case that became one of its cases, so a fixed case is never drawn as held out. A held-out item LoopTrace draws that the check holds no case for now fails the check with its id, instead of being left unmeasured. The factory's console key needs `observability:delete` for the deletes; without it they are logged as `eval_looptrace_prune_failed` and the check goes on (#1896)
 - The panel menu lists Requests before Engineering, in the open and the folded menu (#1857)
 - A judge's calibration on the Self-improvement page is no longer `insufficient` for one abstention. It is calibrated when it abstains on at most 10% of the entries and its false pass rate, counting each abstention on a pass that went badly as a false pass, is within the owner's limit (#1671)

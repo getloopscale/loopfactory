@@ -378,6 +378,20 @@ export const ptBR: Copy = {
     title: 'Pedidos',
     lede: 'Cada pedido, de quando você pede até estar no ar.',
     newRequest: 'Novo pedido',
+    columnAbout: {
+      needs_answer: 'A fábrica espera a sua resposta',
+      queued: 'Esperando a vez',
+      being_built: 'Agentes constroem, checam e revisam',
+      with_engineering: 'Uma pessoa do time cuida',
+      ready: 'Pronto, esperando uma versão',
+      to_accept: 'No ar, esperando quem pediu',
+      accepted: 'No ar e aceito',
+      cancelled: 'Retirado ou fechado',
+    },
+    summary: (open: number, needYou: number) =>
+      `${open} em aberto, ${needYou} ${needYou === 1 ? 'precisa' : 'precisam'} de você`,
+    search: 'Buscar pedidos',
+    inColumnShort: (days: number, hours: number) => (days > 0 ? `${days}d ${hours}h` : `${hours}h`),
     columns: {
       needs_answer: 'Precisa da sua resposta',
       queued: 'Na fila',

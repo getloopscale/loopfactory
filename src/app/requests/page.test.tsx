@@ -90,6 +90,7 @@ function serve(board: Partial<BusinessBoardView>, answers: Record<string, unknow
 
 afterEach(() => {
   cleanup()
+  window.localStorage.clear()
   vi.unstubAllGlobals()
   agents.length = 0
   sent.length = 0
@@ -108,11 +109,21 @@ const metrics = (over: Partial<BusinessMetrics> = {}): BusinessMetrics => ({
   ...over,
 })
 
+/** The measures strip, opened: closed, it shows only the lead figures, as the engineering page's does. */
+async function openMeasures(copy: typeof en = en): Promise<HTMLElement> {
+  const strip = await screen.findByRole('group', { name: copy.requests.metrics.title })
+  // The strip remembers it was opened, so a second render in the same test starts open.
+  const show = within(strip).queryByRole('button', { name: copy.pulse.show })
+  if (show) fireEvent.click(show)
+  expect(within(strip).getByRole('button', { name: copy.pulse.hide })).toBeDefined()
+  return screen.getByRole('group', { name: copy.requests.metrics.title })
+}
+
 describe('the measures of the board', () => {
   it('shows each measure, and cost only when the server gives it', async () => {
     serve({ role: 'pm', metrics: metrics({ costPerRequest: { meanUsd: 4.5, incomplete: true } }) })
     render(<Page />)
-    const strip = await screen.findByRole('region', { name: en.requests.metrics.title })
+    const strip = await openMeasures()
     const text = strip.textContent ?? ''
     expect(text).toContain('1d 2h')
     expect(text).toContain(en.requests.metrics.p90('2d 2h'))
@@ -127,7 +138,7 @@ describe('the measures of the board', () => {
 
     serve({ role: 'requester', metrics: metrics() })
     render(<Page />)
-    await screen.findByRole('region', { name: en.requests.metrics.title })
+    await openMeasures()
     expect(screen.queryByText(en.requests.metrics.cost)).toBeNull()
   })
 
@@ -143,7 +154,7 @@ describe('the measures of the board', () => {
       })
       render(<Page />, language)
       const m = copy.requests.metrics
-      const region = await screen.findByRole('region', { name: m.title })
+      const region = await openMeasures(copy)
       expect(region.closest('[data-top]')).toBeNull()
       const layout = region.closest('[data-layout="board"]')!
       expect(layout).not.toBeNull()
@@ -156,8 +167,7 @@ describe('the measures of the board', () => {
       const wrapper = region.closest('[data-measures]')!
       expect(wrapper.className.split(' ')).toContain('shrink-0')
       expect(wrapper.parentElement).toBe(layout)
-      const columns = screen.getByTestId('request-columns').parentElement!
-      expect(columns.parentElement).toBe(layout)
+      expect(screen.getByTestId('request-columns').parentElement).toBe(layout)
       const figures = within(region)
       for (const label of [
         m.requestToLive,
@@ -189,7 +199,7 @@ describe('the measures of the board', () => {
       }),
     })
     render(<Page />)
-    await screen.findByRole('region', { name: en.requests.metrics.title })
+    await openMeasures()
     expect(screen.getAllByText(en.requests.metrics.noData)).toHaveLength(5)
     expect(screen.queryByText('0%')).toBeNull()
   })
@@ -275,7 +285,9 @@ describe('the business board', () => {
     expect(screen.getByText(/Number 3 in the queue/)).toBeDefined()
     expect(screen.getByText(en.requests.withEngineering)).toBeDefined()
     expect(screen.getByText(en.requests.stalled)).toBeDefined()
-    expect(screen.getByText(en.requests.inColumn(2, 2))).toBeDefined()
+    expect(screen.getByTitle(en.requests.inColumn(2, 2)).textContent).toBe(
+      en.requests.inColumnShort(2, 2),
+    )
     expect(screen.getByText(en.requests.mayTakeMoreRounds)).toBeDefined()
     for (const column of Object.values(en.requests.columns))
       expect(screen.getByRole('region', { name: column })).toBeDefined()
@@ -292,7 +304,9 @@ describe('the business board', () => {
     render(<Page />)
     const stopped = within(await screen.findByRole('region', { name: 'Cancelled' }))
     expect(stopped.getByText(cancelled.title)).toBeDefined()
-    expect(stopped.getByText('paulo/app#7')).toBeDefined()
+    expect(stopped.getByTitle('paulo/app#7').getAttribute('href')).toBe(
+      'https://github.com/paulo/app/issues/7',
+    )
     expect(stopped.queryByText(en.requests.withEngineering)).toBeNull()
     expect(stopped.queryByText(en.requests.stalled)).toBeNull()
     expect(stopped.queryByText(en.requests.mayTakeMoreRounds)).toBeNull()
@@ -307,22 +321,35 @@ describe('the business board', () => {
     serve({ cards: [card({ title: 'Building' }), card({ issueNumber: 8, column: 'to_accept' })] })
     render(<Page />)
     expect(await screen.findByText('Building')).toBeDefined()
-    const row = screen.getByTestId('request-columns')
     const regions = Object.values(en.requests.columns).map((name) =>
       screen.getByRole('region', { name }),
     )
     expect(regions).toHaveLength(8)
+    const row = regions[0].parentElement!
+    expect(screen.getByTestId('request-columns').contains(row)).toBe(true)
     for (const region of regions) expect(region.parentElement).toBe(row)
     expect(row.style.gridTemplateColumns).toContain('repeat(8,')
     expect(row.parentElement!.className).toContain('overflow-x-auto')
-    for (const region of regions)
-      expect(region.querySelector('[data-column-scroll]')!.className).toContain('overflow-y-auto')
+    // A column with cards scrolls them by itself; an empty one only says it is empty.
+    for (const name of [en.requests.columns.being_built, en.requests.columns.to_accept]) {
+      const list = screen.getByRole('region', { name }).querySelector('ul')!
+      expect(list.className).toContain('overflow-y-auto')
+    }
     // It takes the height its frame gives and nothing more, so a short window never makes the page scroll.
     const page = row.closest('[data-layout="board"]')!
     expect(page.className.split(' ')).toEqual(
       expect.arrayContaining(['h-full', 'min-h-0', 'flex-col']),
     )
     expect(page.className).not.toMatch(/\bmin-h-(?!0\b)|100vh/)
+  })
+
+  it('offers the older accepted requests when no recent one is in Accepted', async () => {
+    serve({ cards: [card({ title: 'Building' })], olderLive: 3 })
+    render(<Page />)
+    expect(await screen.findByText('Building')).toBeDefined()
+    const accepted = within(screen.getByRole('region', { name: en.requests.columns.accepted }))
+    expect(accepted.getByText(en.requests.empty)).toBeDefined()
+    expect(accepted.getByRole('button', { name: en.requests.olderLive(3) })).toBeDefined()
   })
 
   it('shows the older accepted requests when asked, and only the recent ones again', async () => {
@@ -382,7 +409,7 @@ describe('the business board', () => {
     expect(top.className.split(' ')).toEqual(
       expect.arrayContaining(['max-h-[40%]', 'shrink-0', 'overflow-y-auto']),
     )
-    const columns = screen.getByTestId('request-columns').parentElement!
+    const columns = screen.getByTestId('request-columns')
     expect(columns.className.split(' ')).toEqual(expect.arrayContaining(['min-h-0', 'flex-1']))
     expect(columns.parentElement).toBe(top.parentElement)
   })
