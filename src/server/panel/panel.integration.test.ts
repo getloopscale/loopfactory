@@ -52,6 +52,7 @@ import {
   health,
   inbox,
   inboxQueueAlerts,
+  listCockpitTasks,
   listTasks,
   roleModels,
   taskDetail,
@@ -113,6 +114,45 @@ async function seed(
   }
   return t.id
 }
+
+describe('listCockpitTasks', () => {
+  it('returns every undelivered task, the latest N delivered and the total', async () => {
+    const building = await seed('build')
+    const failed = await seed('failed')
+    const merging = await seed('done', { headSha: 'abc' })
+    // Integrated, but waiting for the checks of its integration branch: the Cockpit can show it held.
+    const waiting = await seed('done', { mergedSha: 'm0', awaitingCiSha: 'm0' })
+    await seed('cancelled')
+    const delivered: number[] = []
+    for (let n = 0; n < 5; n++)
+      delivered.push(await seed('done', { mergedSha: `m${n + 1}` }, [{ stage: 'done' }]))
+    delivered.push(await seed('released', {}, [{ stage: 'released' }]))
+    delivered.push(await seed('done', { resolvedSha: 'r1' }, [{ stage: 'done' }]))
+    // Each delivered task's last activity is a day later than the one before it.
+    for (const [n, id] of delivered.entries())
+      await getPool().query(
+        `update stage_event set at = now() - interval '30 days' + ($1 || ' days')::interval where task_id = $2`,
+        [n, id],
+      )
+
+    const { tasks, deliveredTotal } = await listCockpitTasks(getDb(), 3)
+
+    expect(deliveredTotal).toBe(7)
+    expect(new Set(tasks.map((t) => t.id))).toEqual(
+      new Set([building, failed, merging, waiting, ...delivered.slice(-3)]),
+    )
+  })
+
+  it('returns no delivered task for 0 and still counts them', async () => {
+    const open = await seed('review')
+    await seed('released', {}, [{ stage: 'released' }])
+
+    const { tasks, deliveredTotal } = await listCockpitTasks(getDb(), 0)
+
+    expect(tasks.map((t) => t.id)).toEqual([open])
+    expect(deliveredTotal).toBe(1)
+  })
+})
 
 describe('listTasks', () => {
   it('builds a card per task with its column, attempts, cost and last activity', async () => {

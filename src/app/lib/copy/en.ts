@@ -309,6 +309,7 @@ export const en = {
     },
     today: 'Today',
     queuedNoPlace: 'Waits in the queue',
+    stale: (error: string) => `The last read failed (${error}). The list shows the last one read.`,
     waitsMerge: 'Waits to integrate',
     offLine: 'Off the line',
     offLineHeading: (count: number) => `Off the line (${count})`,
