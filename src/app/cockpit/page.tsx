@@ -4,7 +4,13 @@ import { useCallback, useMemo } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { MetaLine } from 'loopzero-ui/meta-line'
 
-import type { CoordinatorActionView, InboxItem, PulseReport, TaskCard } from '../../shared/panel'
+import type {
+  CockpitTasks,
+  CoordinatorActionView,
+  InboxItem,
+  PulseReport,
+  TaskCard,
+} from '../../shared/panel'
 import { Crew } from '../components/cockpit/Crew'
 import { waitLine } from '../components/cockpit/CockpitCard'
 import { CockpitHeading } from '../components/cockpit/CockpitNav'
@@ -48,7 +54,8 @@ function Figure({
  */
 export default function FloorPage() {
   const { t } = useCopy()
-  const tasks = useResource<{ tasks: TaskCard[] }>('/api/panel/tasks')
+  // Only what the line shows: every task still on it, the latest deliveries and their total (#1967).
+  const tasks = useResource<CockpitTasks>(`/api/panel/tasks?delivered=${DELIVERIES}`)
   const inbox = useResource<{ items: InboxItem[] }>('/api/panel/inbox')
   const pulse = useResource<PulseReport>('/api/panel/pulse', { everyMs: 30_000 })
   const feed = useResource<{ actions: CoordinatorActionView[] }>('/api/panel/coordinator', {
@@ -73,7 +80,11 @@ export default function FloorPage() {
       queued: [],
       delivered: [],
     }
-    for (const task of tasks.data?.tasks ?? []) by[stateOf(task, waits)].push(task)
+    // The server leaves out the older deliveries; one the owner still has to decide on comes with its inbox item.
+    const seen = new Map((tasks.data?.tasks ?? []).map((task) => [task.id, task]))
+    for (const item of asked.values())
+      if (!seen.has(item.task.id)) seen.set(item.task.id, item.task)
+    for (const task of seen.values()) by[stateOf(task, waits)].push(task)
     for (const state of SECTIONS) by[state].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     return by
   }, [tasks.data, asked])
@@ -108,7 +119,9 @@ export default function FloorPage() {
     return { now: wait || t.cockpit.waitsMerge }
   }
 
-  const error = tasks.error ?? inbox.error
+  // A failed read keeps the last list on screen: the note says it may be behind.
+  const stale = tasks.data !== undefined && tasks.error !== undefined
+  const error = stale ? inbox.error : (tasks.error ?? inbox.error)
   const lead = pulse.data
     ? pulse.data.leadTimeP50Minutes === null
       ? t.cockpit.pulse.noDelivery
@@ -127,6 +140,11 @@ export default function FloorPage() {
       >
         <CockpitHeading title={t.cockpit.heading} lede={t.cockpit.lede} waiting={asked.size} />
         {error ? <p className="mb-4 text-sm text-destructive">{error}</p> : null}
+        {stale && tasks.error ? (
+          <p role="status" className="mb-4 text-sm text-muted-foreground">
+            {t.cockpit.stale(tasks.error)}
+          </p>
+        ) : null}
 
         <div
           className={
@@ -146,6 +164,10 @@ export default function FloorPage() {
                 SECTIONS.map((state) => {
                   const rows = groups[state]
                   const shown = state === 'delivered' ? rows.slice(0, DELIVERIES) : rows
+                  const count =
+                    state === 'delivered'
+                      ? Math.max(tasks.data?.deliveredTotal ?? 0, rows.length)
+                      : rows.length
                   return (
                     <LineSection
                       key={state}
@@ -153,14 +175,14 @@ export default function FloorPage() {
                       title={t.cockpit.sections[state].title}
                       lede={t.cockpit.sections[state].lede}
                       empty={t.cockpit.sections[state].empty}
-                      count={rows.length}
+                      count={count}
                       footer={
-                        state === 'delivered' && rows.length > shown.length ? (
+                        state === 'delivered' && count > shown.length ? (
                           <Link
                             to="/engineering"
                             className="text-muted-foreground underline underline-offset-2"
                           >
-                            {t.cockpit.delivered.all(rows.length)}
+                            {t.cockpit.delivered.all(count)}
                           </Link>
                         ) : undefined
                       }

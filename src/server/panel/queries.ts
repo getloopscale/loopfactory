@@ -79,6 +79,7 @@ import {
   type RiskAssessment,
   type SecurityReviewView,
   type Stage,
+  type CockpitTasks,
   type TaskCard,
   type TaskDetail,
   type TimelineEvent,
@@ -560,6 +561,43 @@ export async function listTasks(db: Database): Promise<TaskCard[]> {
     .where(ne(task.stage, 'cancelled'))
     .orderBy(desc(task.id))
   return (await cards(db, rows)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+}
+
+/**
+ * A delivered task as the Cockpit groups it (`stateOf` in `app/lib/cockpit.ts`): released, or done with its work
+ * integrated or found resolved. A done task that waits for the checks of its integration branch can be held by a
+ * red base, which the Cockpit shows apart, so it is not counted delivered here.
+ */
+const deliveredTask = sql`(${task.stage} = 'released' or (${task.stage} = 'done' and (${task.mergedSha} is not null or ${task.resolvedSha} is not null) and ${task.awaitingCiSha} is null))`
+
+/**
+ * The Cockpit's tasks (#1967): every task that is neither cancelled nor delivered, the `delivered` delivered ones
+ * with the latest activity, and the count of every delivered task. `listTasks` builds a card for each task the
+ * factory ever had, a megabyte once most of them are delivered, while the Cockpit lists six of those.
+ */
+export async function listCockpitTasks(db: Database, delivered: number): Promise<CockpitTasks> {
+  const open = await db
+    .select()
+    .from(task)
+    .where(and(ne(task.stage, 'cancelled'), sql`not ${deliveredTask}`))
+  const lastActivity = sql`coalesce((select max(e.at) from stage_event e where e.task_id = ${task.id}), ${task.createdAt})`
+  const latest =
+    delivered > 0
+      ? await db
+          .select()
+          .from(task)
+          .where(deliveredTask)
+          .orderBy(desc(lastActivity), desc(task.id))
+          .limit(delivered)
+      : []
+  const [total] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(task)
+    .where(deliveredTask)
+  const tasks = (await cards(db, [...open, ...latest])).sort((a, b) =>
+    b.updatedAt.localeCompare(a.updatedAt),
+  )
+  return { tasks, deliveredTotal: Number(total?.n ?? 0) }
 }
 
 /**
