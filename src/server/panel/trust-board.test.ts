@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { sourceOf, trustBoard } from './trust-board'
 
-const TOKEN = 'loopscale_live_thefactoryskey0123456'
+// A fake console key, built at run time so the source holds no credential-shaped literal.
+const TOKEN = ['loopscale', 'live', 'k'.repeat(20)].join('_')
 
 let server: Server
 let handler: (req: IncomingMessage, res: ServerResponse) => void

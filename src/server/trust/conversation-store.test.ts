@@ -3,17 +3,19 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Database } from '../db'
 
 import {
+  chatRefsOf,
   conversationKey,
   conversationRefSchema,
   queueConversations,
   queueEndedConversation,
+  releaseConversation,
   trustSentDestination,
 } from './conversation-store'
 import type { ConversationRef } from './conversation'
 
 const env = {
   FACTORY_TRUST_BASE_URL: 'https://app.getloopscale.com/v1/trust',
-  FACTORY_TRUST_TOKEN: 'loopscale_live_abc1234567890',
+  FACTORY_TRUST_TOKEN: ['loopscale', 'live', 'k'.repeat(20)].join('_'),
 }
 const db = {} as Database
 
@@ -40,8 +42,10 @@ describe('queueing a conversation for the trust layer', () => {
   it('names each conversation by one key', () => {
     expect(conversationKey(pass)).toBe('trust-pass-12')
     expect(conversationKey({ kind: 'message', messageId: 3 })).toBe('trust-message-3')
-    expect(conversationKey({ kind: 'chat', chatId: 'c1', messages: 4 })).toBe('trust-chat-c1@4')
-    for (const ref of [pass, { kind: 'chat', chatId: 'c1', messages: 4 }]) {
+    expect(conversationKey({ kind: 'chat', chatId: 'c1', from: 2, messages: 4 })).toBe(
+      'trust-chat-c1@4',
+    )
+    for (const ref of [pass, { kind: 'chat', chatId: 'c1', from: 2, messages: 4 }]) {
       expect(conversationRefSchema.parse(ref)).toEqual(ref)
     }
   })
@@ -82,5 +86,35 @@ describe('queueing a conversation for the trust layer', () => {
     expect(sent.rows.size).toBe(0)
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('trust_conversation_not_queued'))
     warn.mockRestore()
+  })
+
+  it('sends a chat from the message after its last send, and an unchanged one not at all', () => {
+    const sent = ['trust-chat-c1@2', 'trust-chat-c1@4', 'trust-chat-c2@3', 'trust-chat-c10@9']
+    expect(
+      chatRefsOf(
+        [
+          { chatId: 'c1', messages: 6 },
+          { chatId: 'c2', messages: 3 },
+          { chatId: 'c3', messages: 2 },
+        ],
+        sent,
+      ),
+    ).toEqual([
+      { kind: 'chat', chatId: 'c1', from: 4, messages: 6 },
+      { kind: 'chat', chatId: 'c3', from: 0, messages: 2 },
+    ])
+  })
+
+  it('gives the claim back when the job has failed for good, so the next sweep sends it again', async () => {
+    const sent = sentTable()
+    const enqueue = vi.fn(async () => undefined)
+    await queueConversations(db, [pass], { env, ...sent, enqueue })
+    expect(await releaseConversation(db, pass, { env, ...sent })).toBe(true)
+    expect(await queueConversations(db, [pass], { env, ...sent, enqueue })).toBe(1)
+    expect(enqueue).toHaveBeenCalledTimes(2)
+
+    // An input that is not a conversation, or the trust layer off, gives nothing back.
+    expect(await releaseConversation(db, { runId: 'x' }, { env, ...sent })).toBe(false)
+    expect(await releaseConversation(db, pass, { env: {}, ...sent })).toBe(false)
   })
 })

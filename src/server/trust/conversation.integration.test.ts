@@ -11,7 +11,8 @@ import { agentEvent, ingress, task } from '../db/schema'
 import job from '../jobs/export-conversation'
 import { recordPass } from '../trace/record'
 
-import { endedChats, queueConversations } from './conversation-store'
+import { trustDestination } from './contract'
+import { endedConversations, queueConversations } from './conversation-store'
 
 type Queued = { name: string; input: Record<string, unknown>; idempotencyKey: string }
 const queued: Queued[] = []
@@ -23,7 +24,8 @@ vi.mock('../factory/job-backend', () => ({
   jobBackend: () => ({ enqueue, enqueueInTransaction: enqueue }),
 }))
 
-const TOKEN = 'ghs_abcdefghijklmnopqrstuvwxyz0123456789'
+// A fake GitHub token, built at run time so the source holds no credential-shaped literal.
+const TOKEN = ['ghs', 'x'.repeat(36)].join('_')
 const at = new Date(Date.UTC(2026, 11, 30, 9))
 
 let server: Server
@@ -54,7 +56,7 @@ beforeEach(async () => {
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
   env = {
     FACTORY_TRUST_BASE_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/trust`,
-    FACTORY_TRUST_TOKEN: 'loopscale_live_thefactoryskey0123456',
+    FACTORY_TRUST_TOKEN: ['loopscale', 'live', 'k'.repeat(20)].join('_'),
   }
   for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value)
   vi.spyOn(console, 'log').mockImplementation(() => {})
@@ -156,11 +158,25 @@ describe('a finished conversation reaches the observation plane (#1959)', () => 
     expect(JSON.stringify(posted[0]!.body)).not.toContain(TOKEN)
 
     // A second pass over the same conversation, for the same destination, queues and sends nothing.
-    expect(await queueConversations(getDb(), [{ kind: 'pass', runId }], { env })).toBe(0)
+    const host = trustDestination(env)!
+    const swept = await endedConversations(getDb(), host, new Date(at.getTime() + 60_000))
+    expect(swept).toEqual([{ kind: 'pass', runId }])
+    expect(await queueConversations(getDb(), swept, { env })).toBe(0)
     expect(queued.filter((q) => q.name === 'export-conversation')).toHaveLength(1)
+
+    // A job that failed for good gives its record back, and the next sweep queues it again.
+    await job.onFailed!({
+      jobId: 'j1',
+      name: 'export-conversation',
+      input: jobs[0]!.input,
+      attempt: 5,
+      error: 'down',
+      reason: 'attempts_exhausted',
+    })
+    expect(await queueConversations(getDb(), swept, { env })).toBe(1)
   })
 
-  it('finds a chat once it has been idle, with its message count', async () => {
+  it('sends an idle chat once, and a continued one with only its new messages', async () => {
     await getPool().query(
       `insert into chat (id, created_at, updated_at) values ('c1', now() - interval '2 hours', now() - interval '1 hour'),
        ('c2', now(), now())`,
@@ -171,8 +187,24 @@ describe('a finished conversation reaches the observation plane (#1959)', () => 
        ('c1', 1, 'm1', 'assistant', '[{"type":"text","text":"hello"}]'),
        ('c2', 0, 'm2', 'user', '[{"type":"text","text":"still talking"}]')`,
     )
-    expect(await endedChats(getDb())).toEqual([{ kind: 'chat', chatId: 'c1', messages: 2 }])
-    expect(await queueConversations(getDb(), await endedChats(getDb()), { env })).toBe(1)
-    expect(await queueConversations(getDb(), await endedChats(getDb()), { env })).toBe(0)
+    const host = trustDestination(env)!
+    const ended = () => endedConversations(getDb(), host)
+    expect(await ended()).toEqual([{ kind: 'chat', chatId: 'c1', from: 0, messages: 2 }])
+    expect(await queueConversations(getDb(), await ended(), { env })).toBe(1)
+    expect(await queueConversations(getDb(), await ended(), { env })).toBe(0)
+
+    // The owner comes back to it: only what was said since is sent, as a conversation of its own.
+    await getPool().query(
+      `insert into chat_message (chat_id, position, id, role, parts) values
+       ('c1', 2, 'm3', 'user', '[{"type":"text","text":"one more"}]')`,
+    )
+    const refs = await ended()
+    expect(refs).toEqual([{ kind: 'chat', chatId: 'c1', from: 2, messages: 3 }])
+    expect(await queueConversations(getDb(), refs, { env })).toBe(1)
+    await job.handler({ input: refs[0] } as never)
+    expect(posted.at(-1)!.body).toMatchObject({
+      conversationId: 'chat-c1@3',
+      messages: [{ role: 'user', content: 'one more' }],
+    })
   })
 })

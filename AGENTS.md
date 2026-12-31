@@ -819,10 +819,13 @@ reads that file, not a convention.
   `Retry-After` is `TrustRateLimited`, a wait. The doctor's `trust` item names the build `GET version` answered.
 - **The factory's conversations reach the trust layer's observation plane from a job, never from the run (#1959).**
   `recordPass` queues each pass's transcript, `finish` in `factory/conversation.ts` each answered message to a stopped
-  agent, and the `trust-conversations` cron each panel chat idle for 30 minutes; the `export-conversation` job builds
-  it (`trust/conversation.ts`), passes every text through `redactSecrets` and posts it to `POST conversations`. Each is
-  claimed once per destination in `trace_sent`, under `trust:<host>` and a `trust-` key (`trust/conversation-store.ts`),
-  so a second pass sends nothing and a move to another tenant sends it again. The panel's Trust page
+  agent, and the `trust-conversations` cron each panel chat idle for 30 minutes and every conversation of the last 7
+  days its destination has not got; the `export-conversation` job builds it (`trust/conversation.ts`), passes every
+  text through `redactSecrets` and posts it to `POST conversations`. Each is claimed once per destination in
+  `trace_sent`, under `trust:<host>` and a `trust-` key (`trust/conversation-store.ts`), so a second pass sends nothing
+  and a move to another tenant sends the period again; a job that fails for good gives its claim back (`onFailed`). A
+  chat continued after its send goes again as `chat-<id>@<count>` with only the messages since, never counted twice.
+  Tests build their fake credentials at run time (`conversation.test.ts` scans for literals a secret scanner reports). The panel's Trust page
   (`/api/panel/trust`, `panel/trust-board.ts`) reads `policy-violations`, `themes` and `trends`, links a violation to
   the task its conversation id names (`pass-<run>`, `task-message-<id>`), and says `unknown` with why when the trust
   layer is not reached. No route uses `trust:content`: the factory never reads a conversation's text back.

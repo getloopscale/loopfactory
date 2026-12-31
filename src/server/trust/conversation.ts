@@ -19,7 +19,8 @@ import type { TrustConversation, TrustMessage } from './client'
 export type ConversationRef =
   | { kind: 'pass'; runId: number }
   | { kind: 'message'; messageId: number }
-  | { kind: 'chat'; chatId: string; messages: number }
+  /** The chat's messages from position `from` (those already sent stay out) up to `messages`. */
+  | { kind: 'chat'; chatId: string; from: number; messages: number }
 
 const iso = (at: Date | null | undefined) => (at ? at.toISOString() : null)
 
@@ -33,11 +34,15 @@ const said = (
   at: iso(at),
 })
 
-/** The conversation id the trust layer knows a source by; a later send of the same source names the same one. */
+/**
+ * The conversation id the trust layer knows a source by; a later send of the same source names the same one. A chat
+ * continued after it was sent is sent again as a conversation of its own, `chat-<id>@<count>`, holding only what was
+ * said since, so the trust layer never counts a message twice.
+ */
 export function conversationIdOf(ref: ConversationRef): string {
   if (ref.kind === 'pass') return `pass-${ref.runId}`
   if (ref.kind === 'message') return `task-message-${ref.messageId}`
-  return `chat-${ref.chatId}`
+  return `chat-${ref.chatId}@${ref.messages}`
 }
 
 /** A pass's stored steps: what the agent said, each tool it called and what came back. Costs are not words. */
@@ -96,15 +101,22 @@ const textOfParts = (parts: Record<string, unknown>[]) =>
     .filter((t) => t.trim() !== '')
     .join('\n')
 
-/** An owner's chat with a panel assistant. The system's own messages are the factory's prompt, not the talk. */
-export function chatConversation(row: ChatRow, rows: readonly ChatMessageRow[]): TrustConversation {
-  const messages = rows.flatMap((m): TrustMessage[] => {
+/**
+ * An owner's chat with a panel assistant, from position `from`: what an earlier send held stays out. The system's
+ * own messages are the factory's prompt, not the talk.
+ */
+export function chatConversation(
+  row: ChatRow,
+  from: number,
+  rows: readonly ChatMessageRow[],
+): TrustConversation {
+  const messages = rows.slice(from).flatMap((m): TrustMessage[] => {
     if (m.role === 'system') return []
     const content = textOfParts(m.parts)
     return content ? [said(m.role, content)] : []
   })
   return {
-    conversationId: conversationIdOf({ kind: 'chat', chatId: row.id, messages: rows.length }),
+    conversationId: conversationIdOf({ kind: 'chat', chatId: row.id, from, messages: rows.length }),
     source: 'panel_chat',
     taskId: null,
     startedAt: iso(row.createdAt),
@@ -135,6 +147,7 @@ export async function loadConversation(
     .from(chatMessage)
     .where(eq(chatMessage.chatId, ref.chatId))
     .orderBy(asc(chatMessage.position))
-  const conversation = chatConversation(row, rows)
+  // A message saved after the chat was queued waits for its own send.
+  const conversation = chatConversation(row, ref.from, rows.slice(0, ref.messages))
   return conversation.messages.length > 0 ? conversation : undefined
 }

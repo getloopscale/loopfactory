@@ -16,7 +16,8 @@ import {
 } from './client'
 import { TRUST_ROUTES } from './contract'
 
-const TOKEN = 'loopscale_live_s3cr3tvalue0123456789'
+// A fake console key, built at run time so the source holds no credential-shaped literal.
+const TOKEN = ['loopscale', 'live', 'k'.repeat(20)].join('_')
 
 type Handler = (req: IncomingMessage, res: ServerResponse) => void
 

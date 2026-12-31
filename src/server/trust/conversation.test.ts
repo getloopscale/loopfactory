@@ -1,7 +1,10 @@
+import { readFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+
+import { redactSecrets } from '../factory/transcript'
 
 import { sendConversation, type TrustConversation } from './client'
 import { TRUST_ROUTES } from './contract'
@@ -12,9 +15,11 @@ import {
   passConversation,
 } from './conversation'
 
-// A fake GitHub token, a fake console key and a bearer header, as an agent or the owner might paste them.
-const GITHUB_TOKEN = 'ghs_abcdefghijklmnopqrstuvwxyz0123456789'
-const CONSOLE_KEY = 'loopscale_live_fakefakefakefake1234'
+// A fake GitHub token, a fake console key and a bearer header, as an agent or the owner might paste them. Built when
+// the test runs, so no credential-shaped literal sits in the source for a secret scanner to report.
+const GITHUB_TOKEN = ['ghs', 'x'.repeat(36)].join('_')
+const CONSOLE_KEY = ['loopscale', 'live', 'f'.repeat(20)].join('_')
+const BEARER = ['authorization:', 'Bearer', 'abc.def'].join(' ')
 
 let server: Server
 let received: { method?: string; url?: string; body: unknown }[]
@@ -34,7 +39,7 @@ beforeEach(async () => {
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
   env = {
     FACTORY_TRUST_BASE_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/trust`,
-    FACTORY_TRUST_TOKEN: 'loopscale_live_thefactoryskey0123456',
+    FACTORY_TRUST_TOKEN: ['loopscale', 'live', 'k'.repeat(20)].join('_'),
   }
 })
 
@@ -88,7 +93,7 @@ describe('the conversations sent to the trust layer', () => {
   })
 
   it("keeps only the words of a chat, never the system's prompt", () => {
-    const conversation = chatConversation({ id: 'c1', createdAt: at(0), updatedAt: at(9) }, [
+    const conversation = chatConversation({ id: 'c1', createdAt: at(0), updatedAt: at(9) }, 0, [
       { role: 'system', parts: [{ type: 'text', text: 'You are the guide.' }] },
       { role: 'user', parts: [{ type: 'text', text: 'Show me the queue' }] },
       {
@@ -99,8 +104,9 @@ describe('the conversations sent to the trust layer', () => {
         ],
       },
     ])
+    expect(conversation.conversationId).toBe('chat-c1@3')
     expect(conversation.conversationId).toBe(
-      conversationIdOf({ kind: 'chat', chatId: 'c1', messages: 3 }),
+      conversationIdOf({ kind: 'chat', chatId: 'c1', from: 0, messages: 3 }),
     )
     expect(conversation.messages).toEqual([
       { role: 'user', content: 'Show me the queue', at: null },
@@ -109,9 +115,9 @@ describe('the conversations sent to the trust layer', () => {
   })
 
   it('a fake token reaches the stub redacted', async () => {
-    const leaky = `use ${GITHUB_TOKEN} and ${CONSOLE_KEY}, authorization: Bearer abc.def`
+    const leaky = `use ${GITHUB_TOKEN} and ${CONSOLE_KEY}, ${BEARER}`
     const conversations: TrustConversation[] = [
-      chatConversation({ id: 'c2', createdAt: at(0), updatedAt: at(1) }, [
+      chatConversation({ id: 'c2', createdAt: at(0), updatedAt: at(1) }, 0, [
         { role: 'user', parts: [{ type: 'text', text: leaky }] },
       ]),
       messageConversation({
@@ -146,5 +152,33 @@ describe('the conversations sent to the trust layer', () => {
         ]),
       })
     }
+  })
+
+  it('sends a continued chat once more with only what was said since its last send', () => {
+    const rows = [
+      { role: 'user' as const, parts: [{ type: 'text', text: 'first question' }] },
+      { role: 'assistant' as const, parts: [{ type: 'text', text: 'first answer' }] },
+      { role: 'user' as const, parts: [{ type: 'text', text: 'second question' }] },
+      { role: 'assistant' as const, parts: [{ type: 'text', text: 'second answer' }] },
+    ]
+    const later = chatConversation({ id: 'c3', createdAt: at(0), updatedAt: at(9) }, 2, rows)
+    expect(later.conversationId).toBe('chat-c3@4')
+    expect(later.messages.map((m) => m.content)).toEqual(['second question', 'second answer'])
+  })
+})
+
+// The fake credentials of these tests (#1959) are built at run time: no file of the trust layer's tests holds a
+// literal a secret scanner reads as a credential (CWE-798).
+describe('the trust tests', () => {
+  it.each([
+    'src/server/trust/conversation.test.ts',
+    'src/server/trust/conversation.integration.test.ts',
+    'src/server/trust/conversation-store.test.ts',
+    'src/server/trust/client.test.ts',
+    'src/server/panel/trust-board.test.ts',
+  ])('%s holds no credential-shaped literal', (file) => {
+    // Only the shapes of credentials: a header the tests name (`authorization: \`Bearer ${TOKEN}\``) holds none.
+    const source = readFileSync(file, 'utf8').replace(/authorization/gi, 'header')
+    expect(redactSecrets(source)).toBe(source)
   })
 })
