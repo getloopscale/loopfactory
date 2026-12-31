@@ -189,6 +189,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- `evals:check` runs again on a database of 2.9 GB: the hook that copies the database now allows both transfers, the
+  migration and a margin, sized from the source like the transfers themselves, instead of a fixed 15 minutes that ended
+  the suite before any case. The copy also leaves out the rows of `release_check_shot`, the release check screenshots
+  that no evaluation reads (#2000).
 - An evaluation case now starts where the task's work left the integration branch: the merge base of the integration
   branch before the merge and the commit the run started on. A run that continued its task started on its own earlier
   commits, so the case's base could already hold the fix and the agent rightly changed nothing. The case
