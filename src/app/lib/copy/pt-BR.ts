@@ -569,6 +569,7 @@ export const ptBR: Copy = {
     },
     today: 'Hoje',
     queuedNoPlace: 'Aguarda na fila',
+    stale: (error: string) => `A última leitura falhou (${error}). A lista mostra a última lida.`,
     waitsMerge: 'Aguarda a integração',
     offLine: 'Fora da linha',
     offLineHeading: (count: number) => `Fora da linha (${count})`,
@@ -578,6 +579,9 @@ export const ptBR: Copy = {
     emptyLane: 'vazia',
     more: (count: number) => `mais ${count} no quadro`,
     place: (position: number) => `${position}º na fila`,
+    evaluating: (ago: string) => `Avaliando a configuração retida, iniciada ${ago}`,
+    evaluationPlace: (position: number) =>
+      `Aguarda a avaliação da configuração retida, ${position}º na fila`,
     mainRed: 'main vermelha',
     attempts: (count: number) => `${count} tentativas`,
     waitingOnBase: (branch: string, checks: number) =>

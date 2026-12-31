@@ -1,11 +1,12 @@
 import { issueRef } from './item-ref'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, inArray, isNull } from 'drizzle-orm'
 
 import type { Database } from '../db'
 import { task, watch } from '../db/schema'
 import type { GithubApp } from '../github/app'
 import type { CommitChecks, GithubApi } from '../github/pulls'
 import { ownMessage as message } from './error-message'
+import { recoveredDetail, revertNumber, revertStateOf, supersededBy } from './red-watch'
 
 /** What the checks on a commit say, without waiting for ones that have not finished. */
 export type MainState = { state: 'green' | 'red' | 'pending' | 'none'; failing: string[] }
@@ -219,7 +220,13 @@ async function settle(
     }
     await deps.db
       .update(watch)
-      .set({ status: 'red', endedAt: now, revertUrl, detail })
+      .set({
+        status: 'red',
+        endedAt: now,
+        revertUrl,
+        revertState: revertUrl ? 'open' : null,
+        detail,
+      })
       .where(eq(watch.id, w.id))
   } else if (seen.state === 'base') {
     const detail = `left to the base, failing on the parent too: ${seen.base.join(', ')}`
@@ -272,6 +279,77 @@ export async function pollWatches(deps: WatchDeps): Promise<WatchResult> {
       await watchOne(deps, { now, windowMs, end, result }, item)
     } catch (error) {
       result.errors.push({ id: item.w.id, repository: item.w.repository, error: message(error) })
+    }
+  }
+  return result
+}
+
+/**
+ * Ends every red watch a later release of the same branch passed (#1965): the default branch is green again, so
+ * the alert leaves the inbox. It is marked acknowledged, like one a person dealt with, and its detail says which
+ * release ended it. Returns the ids it ended.
+ */
+export async function endRecoveredWatches(db: Database, now = new Date()): Promise<number[]> {
+  const red = await db
+    .select()
+    .from(watch)
+    .where(and(eq(watch.status, 'red'), isNull(watch.acknowledgedAt)))
+  if (red.length === 0) return []
+  const green = await db
+    .select()
+    .from(watch)
+    .where(
+      and(
+        eq(watch.status, 'green'),
+        inArray(watch.repository, [...new Set(red.map((w) => w.repository))]),
+      ),
+    )
+  const ended: number[] = []
+  for (const w of red) {
+    const by = supersededBy(w, green)
+    if (!by) continue
+    const done = await db
+      .update(watch)
+      .set({ acknowledgedAt: now, detail: recoveredDetail(w.detail, by) })
+      .where(and(eq(watch.id, w.id), eq(watch.status, 'red'), isNull(watch.acknowledgedAt)))
+      .returning({ id: watch.id })
+    if (done.length > 0) ended.push(w.id)
+  }
+  return ended
+}
+
+export type RevertStateResult = {
+  read: number
+  /** The revert pull requests this pass could not read, each with what went wrong. The others went on. */
+  errors: { id: number; repository: string; error: string }[]
+}
+
+/**
+ * Reads the revert pull request of every red watch still in the inbox whose revert was last seen open (or never
+ * read), and keeps its state as GitHub reports it: open, merged or closed (#1965). A merged or closed revert is
+ * not read again. A read that fails leaves the row as it was.
+ */
+export async function refreshRevertStates(
+  deps: Pick<WatchDeps, 'db' | 'github' | 'api'>,
+): Promise<RevertStateResult> {
+  const rows = await deps.db
+    .select()
+    .from(watch)
+    .where(and(eq(watch.status, 'red'), isNull(watch.acknowledgedAt)))
+  const result: RevertStateResult = { read: 0, errors: [] }
+  for (const w of rows) {
+    if (!w.revertUrl || w.revertState === 'merged' || w.revertState === 'closed') continue
+    const number = revertNumber(w.revertUrl)
+    if (number === null) continue
+    try {
+      const { token } = await deps.github.installationToken(w.repository)
+      const pr = await deps.api.readPullRequest(w.repository, token, number)
+      const state = revertStateOf(pr)
+      result.read += 1
+      if (state !== w.revertState)
+        await deps.db.update(watch).set({ revertState: state }).where(eq(watch.id, w.id))
+    } catch (error) {
+      result.errors.push({ id: w.id, repository: w.repository, error: message(error) })
     }
   }
   return result
