@@ -31,8 +31,6 @@ const TRIED: DoctorTriedSentences = {
   merge_queue: (v) => `ler os rulesets de ${v.branches} em ${v.repo}`,
   proofs: (v) => `ler as provas dos checks de ${v.repo}`,
   file: (v) => `ler ${v.path} em ${v.ref} de ${v.repo}`,
-  monitor_deliveries: (v) =>
-    `ler as entregas dos monitores do LoopTrace das observações de configuração abertas de ${v.repo}`,
   looptrace: (v) => `ler a versão e a prontidão do LoopTrace atrás do Console em ${v.urls}`,
 }
 
@@ -1457,22 +1455,6 @@ export const ptBR: Copy = {
       ok_not_applicable: {
         cause: (v) =>
           `Não se aplica: ${v.repo} não tem package.json, go.work nem go.mod em ${v.ref}.`,
-        repair: () => '',
-      },
-      watch_monitor_failed: {
-        cause: (v) =>
-          `Um monitor do LoopTrace de uma observação de configuração aberta não conseguiu entregar sua quebra à fábrica (${v.monitor}). Suas últimas entregas: ${v.deliveries}.`,
-        repair: () =>
-          'Confira se o LoopTrace alcança o webhook indicado por FACTORY_LOOPTRACE_WEBHOOK_URL e se FACTORY_LOOPTRACE_WEBHOOK_KEY é a chave com que o monitor foi criado. A medição de cada hora ainda lê os traces em quebra de cada monitor, então uma quebra registrada ali abre o revert.',
-      },
-      ok_watch_monitor: {
-        cause: (v) =>
-          `As últimas entregas dos monitores do LoopTrace das observações abertas: ${v.deliveries}.`,
-        repair: () => '',
-      },
-      ok_watch_monitor_none: {
-        cause: (v) =>
-          `Nenhuma observação de configuração aberta de ${v.repo} tem monitor do LoopTrace.`,
         repair: () => '',
       },
       ok_go_module: {

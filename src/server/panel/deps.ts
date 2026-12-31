@@ -20,8 +20,6 @@ import { createGithubApp } from '../github/app'
 import { fetchIssue, listIssuesSince } from '../github/issues'
 import { createIssuesApi } from '../github/issues-api'
 import { createGithubApi } from '../github/pulls'
-import { traceBase } from '../trace/contract'
-import { looptraceMonitors } from '../trace/monitors'
 
 import { ActionRefused, type ActionDeps } from './actions'
 import type { ConversationDeps } from './conversation'
@@ -100,22 +98,7 @@ export function doctorDeps(env: NodeJS.ProcessEnv = process.env): DoctorDeps {
     api: createGithubApi(),
     issues: createIssuesApi(),
     ...providerIfConfigured(env),
-    ...monitorsIfConfigured(env),
   }
-}
-
-/**
- * LoopTrace's monitors, for the deliveries of the open watches' monitors (#1887), when tracing is configured. A base
- * outside the console contract leaves them out, so the item says what it could not read.
- */
-function monitorsIfConfigured(env: NodeJS.ProcessEnv): Pick<DoctorDeps, 'monitors'> {
-  let base: string | undefined
-  try {
-    base = traceBase(env)
-  } catch {
-    return {}
-  }
-  return base ? { monitors: looptraceMonitors(base, env) } : {}
 }
 
 /** What the repositories, jobs and plans pages need, read when they run. */
