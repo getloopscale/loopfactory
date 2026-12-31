@@ -13,6 +13,7 @@ import {
   pinnedCli,
   PROMPT_FILE,
   answerFields,
+  cacheCounts,
   sum,
   tokenCounts,
   type CodingHarness,
@@ -367,6 +368,11 @@ export function parseClaudeResult(exitCode: number, stdout: string, stderr: stri
         ),
         parsed.usage?.output_tokens,
       ),
+      // The cached part of that input, apart, for LoopTrace's cache share (#1897).
+      ...cacheCounts(
+        parsed.usage?.cache_read_input_tokens,
+        parsed.usage?.cache_creation_input_tokens,
+      ),
       ...(parsed.session_id ? { sessionId: parsed.session_id } : {}),
       ...refusalFields(refusal, summary),
       ...(!ok && exitCode === TIMED_OUT ? { timedOut: true } : {}),
@@ -419,6 +425,8 @@ function streamUsage(stdout: string): Partial<HarnessResult> {
   if (messages.size === 0) return {}
   let tokensIn: number | undefined
   let tokensOut: number | undefined
+  let cacheRead: number | undefined
+  let cacheCreation: number | undefined
   let costUsd: number | undefined = 0
   const models = new Set<string | undefined>()
   for (const { model, usage } of messages.values()) {
@@ -428,12 +436,15 @@ function streamUsage(stdout: string): Partial<HarnessResult> {
       sum(usage.input_tokens, usage.cache_creation_input_tokens, usage.cache_read_input_tokens),
     )
     tokensOut = sum(tokensOut, usage.output_tokens)
+    cacheRead = sum(cacheRead, usage.cache_read_input_tokens)
+    cacheCreation = sum(cacheCreation, usage.cache_creation_input_tokens)
     const cost = claudeCost(model, usage)
     costUsd = cost === undefined || costUsd === undefined ? undefined : costUsd + cost
   }
   const [only] = models
   return {
     ...tokenCounts(tokensIn, tokensOut),
+    ...cacheCounts(cacheRead, cacheCreation),
     ...(models.size > 1 ? { model: null } : only !== undefined ? { model: only } : {}),
     ...(costUsd !== undefined ? { costUsd, costEstimated: true } : {}),
   }

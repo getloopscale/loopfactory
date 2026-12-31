@@ -116,7 +116,7 @@ export function passFacts(
  * told that everything inside a block is data.
  */
 const inert = (text: string) =>
-  text.replace(/<\/(pass-facts|issue|transcript|task-history)>/gi, '<\\/$1>')
+  text.replace(/<\/(pass-facts|issue|transcript|task-history|task-so-far)>/gi, '<\\/$1>')
 
 /** The message one judge gets for one pass. */
 export function judgeMessage(input: {
@@ -127,8 +127,10 @@ export function judgeMessage(input: {
   issue?: PassIssue
   /** The band of the pass's role, given to an `efficiency` judge (#1812). */
   band?: PassBand
+  /** The task's history, given to a `task_compliance` judge so it sees what the pass owed (#1946). */
+  history?: TaskHistory
 }): string {
-  const { scorer, run, task, events, issue, band } = input
+  const { scorer, run, task, events, issue, band, history } = input
   const parts = [
     `Scorer: ${scorer.key}`,
     '',
@@ -138,6 +140,9 @@ export function judgeMessage(input: {
   ]
   if (issue) {
     parts.push('', '<issue>', inert(`${issue.title}\n\n${cut(issue.body, ISSUE_MAX)}`), '</issue>')
+  }
+  if (history) {
+    parts.push('', '<task-so-far>', inert(taskSoFarOf(history, run)), '</task-so-far>')
   }
   parts.push('', '<transcript>', inert(transcriptOf(events)), '</transcript>')
   return parts.join('\n')
@@ -257,6 +262,56 @@ export function historyOf(history: TaskHistory): string {
     ...passes,
   ].join('\n')
   return cut(text, HISTORY_MAX)
+}
+
+const SO_FAR_MAX = 12_000
+
+/**
+ * What one builder pass owed, from its task's history (#1946): its place among the task's builder passes, the
+ * builder passes before it, and what was recorded since the last of them and before it ended: the review rounds with
+ * their findings (one that asked for changes is what sent it back) and the stages (a failed check, a send-back, a
+ * rework build). A first pass owed the issue; a later one owes what it was sent back with, and what the issue asks
+ * that the earlier passes did not deliver. Nothing recorded after the pass is shown.
+ */
+export function taskSoFarOf(history: TaskHistory, run: Pick<PassRun, 'at'>): string {
+  const end = run.at.getTime()
+  const earlier = history.passes.filter((p) => p.role === 'builder' && p.at.getTime() < end)
+  const from = earlier.length ? earlier[earlier.length - 1]!.at.getTime() : -Infinity
+  const inWindow = (at: Date) => at.getTime() > from && at.getTime() <= end
+  const passes = earlier.map(
+    (p, i) =>
+      `[earlier pass ${i + 1}] ${p.at.toISOString()} builder${p.conversation ? ' (a message of the owner)' : ''} attempt ${p.attempt}, ${p.ok ? 'ok' : 'with an error'}`,
+  )
+  const reviews = history.reviews
+    .filter((r) => inWindow(r.at))
+    .flatMap((r) => {
+      const findings = asFindings(r.findings)
+      return [
+        `[review] round ${r.round}, ${r.verdict}, commit ${r.sha.slice(0, 12)}, ${r.at.toISOString()}: ${cut(r.summary, SUMMARY_MAX)}`,
+        ...findings.slice(0, FINDINGS_MAX).map(findingLine),
+        ...(findings.length > FINDINGS_MAX
+          ? [`  [... ${findings.length - FINDINGS_MAX} more findings left out ...]`]
+          : []),
+      ]
+    })
+  const stages = history.stages
+    .filter((event) => inWindow(event.at))
+    .map((event) => `[stage] ${event.at.toISOString()} ${event.stage}${detailOf(event.detail)}`)
+  const text = [
+    earlier.length === 0
+      ? 'This is the first builder pass of the task: it owed what the issue asks.'
+      : `This is builder pass ${earlier.length + 1} of the task: it owed what it was sent back with below, and what the issue asks that the earlier passes did not deliver.`,
+    '',
+    `Earlier builder passes: ${earlier.length}`,
+    ...passes,
+    '',
+    earlier.length === 0
+      ? `Recorded before this pass ended: ${reviews.length + stages.length}`
+      : `Recorded since the last earlier pass and before this one ended: ${reviews.length + stages.length}`,
+    ...reviews,
+    ...stages,
+  ].join('\n')
+  return cut(text, SO_FAR_MAX)
 }
 
 /** The message one judge of a task gets: the task, its issue and its history. */

@@ -94,6 +94,17 @@ describe('the question a scorer asks the Decisions API', () => {
     expect(instructions).not.toMatch(/^- "/m)
   })
 
+  it('asks the task-compliance question about what the pass owed (#1946)', () => {
+    const { instructions, choices } = decisionsQuestion(compliance)
+    expect(instructions).toContain('Assess: Whether this one pass did what it owed')
+    expect(instructions).toContain('<task-so-far>')
+    expect(instructions).not.toContain('insufficient_evidence')
+    expect(instructions).not.toContain('"cause"')
+    expect(choices.find((c) => c.value === 'partial')?.description).toMatch(
+      /^the pass left undone something it owed/,
+    )
+  })
+
   it('is sent to the Decisions endpoint with the key as a bearer token and the pass as input', async () => {
     const fetch = fakeFetch(recorded('choice'))
     await decisionsJudge(efficiency, { apiKey: KEY, fetch })('<pass-facts>...</pass-facts>')
