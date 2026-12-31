@@ -35,9 +35,7 @@ it('reads nothing when tracing is off', async () => {
 it('asks the Console for the version and readiness with its key', async () => {
   const request = console_(answer)
   const facts = await readLoopTrace(env, request as never)
-  expect(facts).toEqual(
-    readOf({ ...answer, ready: true, recorded: RECORDED_LOOPTRACE }),
-  )
+  expect(facts).toEqual(readOf({ ...answer, ready: true, recorded: RECORDED_LOOPTRACE }))
   expect(request.mock.calls.map(([url]) => String(url)).sort()).toEqual([
     `${BASE}/health/ready`,
     `${BASE}/version`,
