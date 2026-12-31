@@ -260,7 +260,8 @@ const pullNumber = (url: unknown): number | null => {
  * Starts a watch for each integration of held agent configuration the factory made by itself in the last
  * `watchDays`: a `done` event with a merge commit, in the factory's own repository, whose change touches agent
  * configuration (`heldForEvaluation`), in a run with no `handoff`, since a handed-over change is merged by a
- * person. The merge commit is watched once.
+ * person. A handoff followed by a `merge` that carries an `evaluation` is the draft a held change waits in, which a
+ * passed evaluation then integrated by itself (#1482), so it is watched too. The merge commit is watched once.
  */
 export async function startConfigurationWatches(
   db: Database,
@@ -292,7 +293,12 @@ export async function startConfigurationWatches(
   })
   if (candidates.length === 0) return []
   const events = await db
-    .select({ id: stageEvent.id, taskId: stageEvent.taskId, stage: stageEvent.stage })
+    .select({
+      id: stageEvent.id,
+      taskId: stageEvent.taskId,
+      stage: stageEvent.stage,
+      detail: stageEvent.detail,
+    })
     .from(stageEvent)
     .where(
       inArray(
@@ -305,7 +311,9 @@ export async function startConfigurationWatches(
   for (const c of candidates) {
     const earlier = events.filter((e) => e.taskId === c.taskId && e.id < c.id)
     const intake = earlier.map((e) => e.stage).lastIndexOf('intake')
-    if (earlier.slice(Math.max(0, intake)).some((e) => e.stage === 'handoff')) continue
+    const run = earlier.slice(Math.max(0, intake))
+    const handoff = run.map((e) => e.stage).lastIndexOf('handoff')
+    if (handoff >= 0 && !run.slice(handoff).some(mergedByEvaluation)) continue
     const detail = (c.detail ?? {}) as Record<string, unknown>
     const number = pullNumber(detail.pullRequestUrl) ?? pullNumber(c.pullRequestUrl)
     if (number === null) continue
@@ -324,6 +332,13 @@ export async function startConfigurationWatches(
     started.push(...made.map((m) => m.id))
   }
   return started
+}
+
+/** A `merge` a passed evaluation entered by itself: `recordMerge` keeps the evaluation's receipt on it. */
+function mergedByEvaluation(event: { stage: string; detail: unknown }): boolean {
+  if (event.stage !== 'merge') return false
+  const detail = (event.detail ?? {}) as Record<string, unknown>
+  return typeof detail.evaluation === 'object' && detail.evaluation !== null
 }
 
 /** The store of the watches in the database: each change only from the status it expects. */
