@@ -820,6 +820,13 @@
       "when": 1799000000004,
       "tag": "0119_release_check_finding_refusal",
       "breakpoints": true
+    },
+    {
+      "idx": 117,
+      "version": "7",
+      "when": 1799000000005,
+      "tag": "0120_agent_run_model_usage",
+      "breakpoints": true
     }
   ]
 }

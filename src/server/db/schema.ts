@@ -732,6 +732,11 @@ export const agentRun = pgTable(
     /** Tokens the agent reported; null for an agent that reports none. */
     tokensIn: integer('tokens_in'),
     tokensOut: integer('tokens_out'),
+    /**
+     * What each model the pass ran took of its cost and tokens, as the agent measured it (#2017); null when it did
+     * not measure every model, or before this was recorded. Exported as one span per model (`trace/spans.ts`).
+     */
+    modelUsage: jsonb('model_usage').$type<import('../factory/harness').ModelUsage[]>(),
     attempt: integer('attempt').notNull(),
     costUsd: real('cost_usd'),
     costEstimated: boolean('cost_estimated').notNull().default(false),

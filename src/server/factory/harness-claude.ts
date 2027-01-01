@@ -14,6 +14,9 @@ import {
   PROMPT_FILE,
   answerFields,
   cacheCounts,
+  costsAgree,
+  type ModelUsage,
+  primaryModel,
   sum,
   tokenCounts,
   type CodingHarness,
@@ -320,12 +323,51 @@ function isResult(line: string): boolean {
 
 /**
  * The model Claude Code reports using: its name when exactly one, null when it reports several (the pass has no
- * single model, and the configured one is not claimed for it), undefined when it reports none.
+ * single model, and the configured one is not claimed for it), undefined when it reports none. With a measured
+ * breakdown of several, the one that took most of the cost (`primaryModel`, #2017).
  */
-function ranModel(usage: Record<string, unknown> | undefined): string | null | undefined {
+function ranModel(
+  usage: Record<string, unknown> | undefined,
+  breakdown: ModelUsage[] | undefined,
+): string | null | undefined {
   const names = Object.keys(usage ?? {})
   if (names.length === 0) return undefined
-  return names.length === 1 ? names[0] : null
+  if (names.length === 1) return names[0]
+  return (breakdown && primaryModel(breakdown)) ?? null
+}
+
+const measured = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0
+
+/**
+ * What each model of Claude Code's `modelUsage` took, in its own fields (`costUSD`, `inputTokens`, `outputTokens`,
+ * `cacheReadInputTokens`, `cacheCreationInputTokens`). Undefined when it names no model, when any model has no
+ * measured cost, or when the costs do not add up to `total_cost_usd`: a breakdown that cannot be trusted whole is not
+ * kept in part, and no share is ever estimated.
+ */
+function modelBreakdown(
+  usage: Record<string, unknown> | undefined,
+  totalCost: number | undefined,
+): ModelUsage[] | undefined {
+  const entries = Object.entries(usage ?? {})
+  if (entries.length === 0) return undefined
+  const out: ModelUsage[] = []
+  for (const [model, value] of entries) {
+    if (!model.trim() || typeof value !== 'object' || value === null) return undefined
+    const v = value as Record<string, unknown>
+    if (!measured(v.costUSD)) return undefined
+    const tokensIn = sum(v.inputTokens, v.cacheReadInputTokens, v.cacheCreationInputTokens)
+    out.push({
+      model,
+      costUsd: v.costUSD,
+      ...(tokensIn === undefined ? {} : { tokensIn }),
+      ...(measured(v.outputTokens) ? { tokensOut: v.outputTokens } : {}),
+      ...(measured(v.cacheReadInputTokens) ? { cacheReadTokens: v.cacheReadInputTokens } : {}),
+      ...(measured(v.cacheCreationInputTokens)
+        ? { cacheCreationTokens: v.cacheCreationInputTokens }
+        : {}),
+    })
+  }
+  return costsAgree(out, totalCost) ? out : undefined
 }
 
 export function parseClaudeResult(exitCode: number, stdout: string, stderr: string): HarnessResult {
@@ -346,6 +388,8 @@ export function parseClaudeResult(exitCode: number, stdout: string, stderr: stri
       api_error_status?: number | null
     }
     const { summary, answer } = answerFields(String(parsed.result ?? ''))
+    const breakdown = modelBreakdown(parsed.modelUsage, parsed.total_cost_usd)
+    const model = ranModel(parsed.modelUsage, breakdown)
     // A run killed by the timeout after it printed its result had finished: a command it left in the
     // background kept the process alive past its last word, and the checks still judge the work.
     const ok = (exitCode === 0 || exitCode === TIMED_OUT) && parsed.is_error !== true
@@ -358,7 +402,9 @@ export function parseClaudeResult(exitCode: number, stdout: string, stderr: stri
       // On `--resume` this is the session's running total; it becomes this pass's cost where it is booked
       // (`passCostOf` in `session-cost.ts`, #1783).
       costUsd: parsed.total_cost_usd,
-      ...(ranModel(parsed.modelUsage) !== undefined ? { model: ranModel(parsed.modelUsage) } : {}),
+      ...(model !== undefined ? { model } : {}),
+      // Like the cost, on `--resume` the session's running totals per model, made this pass's in `passCostOf`.
+      ...(breakdown ? { modelUsage: breakdown } : {}),
       ...tokenCounts(
         // Input counts what the agent read, cached or not.
         sum(
