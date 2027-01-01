@@ -1,7 +1,8 @@
 /**
  * Syncs the factory's own validators (`validators.ts`) to the tenant's trust layer (#1958). It lists the tenant's
- * validators, creates each declared one that is missing once `POST validators:test` matched its sample, and deletes
- * each the factory created (by `FACTORY_VALIDATOR_PREFIX`) that the file no longer declares. A validator without the
+ * validators by name, creates each declared one that is missing once `POST validators:test` matched its sample, and
+ * deletes, by the `id` the list gave, each the factory created (by `FACTORY_VALIDATOR_PREFIX`) that the file no longer
+ * declares. A validator without the
  * prefix is never touched. A delete goes with `FACTORY_TRUST_DELETE_TOKEN`; without it the sync creates and never
  * deletes, and says so. Each change is one log line; a second run with nothing to change sends nothing but the list.
  */
@@ -77,23 +78,28 @@ export async function syncTrustValidators(
   if (!trustBase(env)) return undefined
   const call: TrustCallOptions = { env, ...(options.send ? { send: options.send } : {}) }
 
-  const present = new Set((await readTrustValidators(call)).validators)
+  // The tenant's validators by name, each with the id a delete takes (#2018).
+  const present = new Map(
+    (await readTrustValidators(call)).validators.map((v) => [v.name, v.id] as const),
+  )
   const result: TrustSyncResult = { created: [], deleted: [], notDeleted: [] }
 
   for (const validator of declared) {
     if (present.has(validator.name)) continue
-    const spec = specOf(validator)
+    const created = specOf(validator)
     const matched = await forValidator(validator.name, () =>
-      testTrustValidator(spec, validator.sample(), call),
+      testTrustValidator(created.spec, validator.sample(), call),
     )
     if (!matched) throw new TrustValidatorMissesSample(validator.name)
-    await forValidator(validator.name, () => createTrustValidator(spec, call))
+    await forValidator(validator.name, () => createTrustValidator(created, call))
     result.created.push(validator.name)
     log(JSON.stringify({ event: 'trust_validator_created', name: validator.name }))
   }
 
   const names = new Set(declared.map((v) => v.name))
-  const stale = [...present].filter((n) => n.startsWith(FACTORY_VALIDATOR_PREFIX) && !names.has(n))
+  const stale = [...present.keys()].filter(
+    (n) => n.startsWith(FACTORY_VALIDATOR_PREFIX) && !names.has(n),
+  )
   if (stale.length > 0 && !trustCanDelete(env)) {
     result.notDeleted = stale
     log(
@@ -106,7 +112,7 @@ export async function syncTrustValidators(
     return result
   }
   for (const name of stale) {
-    await forValidator(name, () => deleteTrustValidator(name, call))
+    await forValidator(name, () => deleteTrustValidator(present.get(name) ?? name, call))
     result.deleted.push(name)
     log(JSON.stringify({ event: 'trust_validator_deleted', name }))
   }
