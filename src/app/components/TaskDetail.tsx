@@ -22,6 +22,7 @@ import { failedChecksOf, failureExcerpt } from '../../shared/failed-checks'
 import {
   type ReviewView,
   type RunView,
+  type TaskCard,
   type TaskDetail,
   type TimelineEvent,
 } from '../../shared/panel'
@@ -38,7 +39,7 @@ import { AgentIcon } from './cockpit/AgentIcon'
 import { Assist } from './Assist'
 import { PageHeader, Quiet, READABLE, Row, RowIcon, Rows, STACK, Surface } from './ui/Surface'
 import { ItemId } from './ui/ItemId'
-import { ago, money, shortSha } from '../lib/format'
+import { ago, money, shortSha, stallWords } from '../lib/format'
 import { useCopy } from '../lib/copy'
 import { post } from '../lib/api'
 import { CI_TONE } from './Ci'
@@ -862,6 +863,21 @@ function SecurityReviews({ reviews }: { reviews: TaskDetail['securityReviews'] }
  * shown in the side panel of the board and as a page of its own, so it takes the heading above it
  * (the way back) from whoever shows it.
  */
+/** Why a queued task does not start, when the supervisor found its run or its repository's queue stalled (#2026). */
+export function QueueStall({ task }: { task: TaskCard }) {
+  const { t } = useCopy()
+  const stall = stallWords(task.queue, t.board)
+  if (!stall) return null
+  return (
+    <p
+      role="status"
+      className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm"
+    >
+      {stall}
+    </p>
+  )
+}
+
 export function TaskDetailView({
   id,
   above,
@@ -938,6 +954,7 @@ export function TaskDetailView({
         </div>
 
         <TaskActions detail={detail} onDone={resource.reload} />
+        <QueueStall task={task} />
         <FailedChecks
           detail={detail}
           onOpenEvidence={split ? () => setTab('evidence') : undefined}

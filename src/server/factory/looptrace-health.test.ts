@@ -20,8 +20,8 @@ function console_(version: unknown, readyStatus = 200) {
 /** `/v1/version` as LoopTrace answers it (`VersionResponse` in the recorded document). */
 const answer = {
   name: 'looptrace',
-  version: 'develop-f54ccb8',
-  git_sha: 'f54ccb8cfd14',
+  version: 'develop-421be4b',
+  git_sha: '421be4b9d869',
   built_at: '2026-12-28T10:00:00Z',
   node: 'v22.24.0',
 }
@@ -40,8 +40,8 @@ it('asks the Console for the version and readiness with its key', async () => {
   expect(facts).toEqual(
     readOf({
       name: 'looptrace',
-      version: 'develop-f54ccb8',
-      gitSha: 'f54ccb8cfd14',
+      version: 'develop-421be4b',
+      gitSha: '421be4b9d869',
       buildTime: '2026-12-28T10:00:00Z',
       ready: true,
       recorded: RECORDED_LOOPTRACE,

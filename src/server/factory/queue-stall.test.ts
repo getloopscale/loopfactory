@@ -190,12 +190,27 @@ describe('due runs no worker takes (#1253)', () => {
     expect(found.detail).not.toContain('sandbox provider refused')
   })
 
-  it('is not one while the sandbox provider is paused', () => {
+  it('is one while the sandbox provider is paused, naming the pause rather than the workers (#2026)', () => {
     const providerPause = {
       until: minutesAgo(-5).toISOString(),
       since: minutesAgo(20).toISOString(),
       reason: '403: credit_exhausted',
     }
-    expect(quiet({}, { providerPause })).toEqual([])
+    const [found] = quiet({}, { providerPause })
+
+    expect(found.detail).toContain(
+      '1 queued run of getloopscale/loopzero, none started for 15 minutes',
+    )
+    expect(found.detail).toContain('the sandbox provider refused for credit or spending')
+    expect(found.detail).not.toContain(CHECK_WORKERS)
+  })
+
+  it('is not one while the sandbox provider is paused but the runs waited less than the idle limit', () => {
+    const providerPause = {
+      until: minutesAgo(-5).toISOString(),
+      since: minutesAgo(20).toISOString(),
+      reason: '403: credit_exhausted',
+    }
+    expect(quiet({ waitingSince: minutesAgo(14) }, { providerPause })).toEqual([])
   })
 })
