@@ -169,7 +169,7 @@ function withoutDigitRuns(value) {
     if (Array.isArray(v)) return v.map(walk)
     if (v !== null && typeof v === 'object') {
       const out = {}
-      for (const [k, x] of Object.entries(v)) out[k] = walk(x)
+      for (const [k, x] of Object.entries(v)) out[walk(k)] = walk(x)
       return out
     }
     return v
@@ -205,7 +205,8 @@ async function decide(call) {
   if (verdict.action === 'block' && verdict.policy === '${DIGIT_RUN_POLICY}') {
     const marked = withoutDigitRuns(value)
     if (marked.runs.length > 0) {
-      verdict = await ask(direction, tool, encode(marked.value), value)
+      // The reason must quote neither the call nor its marked copy.
+      verdict = await ask(direction, tool, encode(marked.value), [value, marked.value])
       if (verdict.action === 'modify') verdict = { ...verdict, content: restoreDigitRuns(verdict.content, marked.runs) }
     }
   }

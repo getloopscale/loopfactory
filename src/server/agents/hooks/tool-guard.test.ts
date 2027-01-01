@@ -293,6 +293,28 @@ describe('the tool guard hook', () => {
       )
     })
 
+    it('never hands the agent a blocked output through the reason of the second ask', async () => {
+      answer = (body) =>
+        /\d{10}/.test(body.content)
+          ? policyBlocked('pii_exposure', 'a phone number')
+          : policyBlocked('secrets', `found ${JSON.parse(body.content).stdout}`)
+      const { answer: out } = await hook(bashOutput(`${JOURNAL_WHEN} ${FAKE_TOKEN}`))
+      expect(JSON.stringify(out)).not.toContain(FAKE_TOKEN)
+      expect(out.hookSpecificOutput.additionalContext).toBe(
+        'Blocked by the trust layer: no reason given (policy secrets)',
+      )
+    })
+
+    it('swaps out a digit run in a key too, and gives it back', async () => {
+      const call = {
+        hook_event_name: 'PostToolUse',
+        tool_name: 'Bash',
+        tool_response: { [JOURNAL_WHEN]: FAKE_TOKEN },
+      }
+      const { answer: out } = await hook(call)
+      expect(out.hookSpecificOutput.updatedToolOutput).toEqual({ [JOURNAL_WHEN]: '[REDACTED]' })
+    })
+
     it('fails closed when the guard is down on the second ask', async () => {
       let calls = 0
       answer = (body) => (calls++ === 0 ? production(body) : new Status(503, {}))
