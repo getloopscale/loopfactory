@@ -1,6 +1,6 @@
 import type { TaskCard } from '../../../shared/panel'
 import { useCopy } from '../../lib/copy'
-import { ago, runsAgain, stepLine } from '../../lib/format'
+import { ago, runsAgain, stallWords, stepLine } from '../../lib/format'
 
 import { AgentIcon } from './AgentIcon'
 import { STEP_ICON } from './icons'
@@ -16,7 +16,11 @@ export function waitLine(task: TaskCard, t: ReturnType<typeof useCopy>['t']): st
   if (task.retryable && task.retryAt)
     return `${t.cockpit.retry[task.retryable]}, ${runsAgain(task.retryAt, Date.now(), t.time)}`
   if (task.returned) return t.cockpit.returned[task.returned.reason] ?? t.cockpit.returned.other
-  if (task.queue?.position) return t.cockpit.place(task.queue.position)
+  const stall = stallWords(task.queue, t.board)
+  const place = task.queue?.position ? t.cockpit.place(task.queue.position) : null
+  // A queued run the supervisor found stalled says why next to its place, so a wait reads as one (#2026).
+  if (stall) return place ? `${place}, ${stall}` : stall
+  if (place) return place
   return ''
 }
 

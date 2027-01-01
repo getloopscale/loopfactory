@@ -805,6 +805,7 @@ export const ptBR: Copy = {
     },
     queuePlace: (n: number) => `${n}ª na fila`,
     queueHeld: 'retida na fila',
+    queueStalled: (why: string) => `Não começa: ${why}`,
     topRank: (n: number) => `${n}ª posição do top 10`,
     search: 'Buscar tarefas',
     windowGroup: 'Encerradas nos últimos',

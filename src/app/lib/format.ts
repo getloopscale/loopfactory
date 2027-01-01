@@ -61,6 +61,11 @@ export function inQueueOrder<T extends { queue: QueueView | null }>(tasks: T[]):
   return [...tasks].sort((a, b) => place(a) - place(b))
 }
 
+/** Why a queued task's run does not start, as the supervisor found it (#2026); null while nothing is found. */
+export function stallWords(queue: QueueView | null, board: Copy['board']): string | null {
+  return queue?.stalled ? board.queueStalled(queue.stalled) : null
+}
+
 /** The rank of a queued task among the first `TOP_OF_QUEUE` places of the line, or nothing past them. */
 export function topRank(queue: QueueView | null): number | null {
   const position = queue?.position ?? null
