@@ -45,6 +45,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The factory's LoopTrace contract is checked against the OpenAPI document of `develop-421be4b`, the LoopTrace the production Console runs since 2027-01-01 14:48 UTC, in place of `develop-f54ccb8`. (#1671)
 - The LoopTrace contract is checked against the document the production Console serves, `develop-f54ccb8`, in
   place of `develop-8f25e8c`, so the doctor's LoopTrace item matches the build that answers the factory (#1671).
 - The `rework` scorer asks no model: its label is computed from the finished task's history. A task approved in its first round with no rework, send-back or retry is `no_avoidable_rework`, one whose send-back stood is `severe_avoidable_rework`, and any other history is no verdict. Its verdicts record `history` as the judge, cost nothing and are not sent to LoopTrace. It is never calibrated or labelled, gets no LoopTrace evaluator, and in `auto` its failures file as a calibrated judge's do. The Self-improvement page shows it as computed from history, with no judge model (#1947)

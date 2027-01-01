@@ -662,6 +662,11 @@ export type QueueView = {
   reasons: { priority: number | null; bug: boolean; unblocks: number } | null
   /** The scheduler's verdict on the issue, when it judged it. */
   readiness: { verdict: 'ready' | 'needs_refinement' | 'blocked'; missing: string } | null
+  /**
+   * Why its run does not start, from an open finding of the supervisor: its own queued run, or the queue of its
+   * repository (#2026). Absent while nothing is found, and from an older server.
+   */
+  stalled?: string
 }
 
 /**
