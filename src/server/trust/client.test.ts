@@ -52,8 +52,9 @@ const service: Handler = (req, res) => {
     return json(res, 200, {
       name: 'loop-guardrails',
       version: 'develop-dce7c7e',
-      gitSha: 'dce7c7e',
-      builtAt: '2026-12-31T09:00:00Z',
+      git_sha: 'dce7c7e',
+      built_at: '2026-12-31T09:00:00Z',
+      node: 'v24.0.0',
     })
   }
   if (req.url === '/v1/trust/validators') {
@@ -129,38 +130,65 @@ describe('the trust client', () => {
     })
   })
 
-  it('posts an enforcement event and counts the log per policy', async () => {
+  it('posts an enforcement event and counts the log per validator since a time (#2039)', async () => {
     const bodies: unknown[] = []
+    const logged = (validatorName: string | null, createdAt: string) => ({
+      tenantId: 't',
+      direction: 'tool_input',
+      decision: 'block',
+      validatorName,
+      category: 'loopfactory',
+      redacted: '[block] x',
+      createdAt,
+    })
     handler = (req, res) => {
       if (req.method === 'POST') {
         let text = ''
         req.on('data', (chunk: Buffer) => (text += chunk.toString()))
         req.on('end', () => {
           bodies.push(JSON.parse(text))
-          json(res, 201, { stored: true })
+          json(res, 201, { ok: true })
         })
         return
       }
       json(res, 200, {
-        events: [{ policy: 'only_tools' }, { policy: 'redact_secrets' }, { policy: 'only_tools' }],
+        events: [
+          logged('only_tools', '2026-12-31T08:00:00.000Z'),
+          logged('redact_secrets', '2026-12-31T07:00:00.000Z'),
+          logged(null, '2026-12-31T06:00:00.000Z'),
+          logged('only_tools', '2026-12-30T12:00:00.000Z'),
+          logged('only_tools', '2026-12-30T11:59:59.000Z'),
+        ],
+        has_more: false,
       })
     }
-    await postEnforcementEvent({ policy: 'only_tools' }, { env })
-    expect(bodies).toEqual([{ policy: 'only_tools' }])
+    const request = {
+      decision: 'block',
+      direction: 'tool_input',
+      redacted: '[block] only_tools/run-1/t',
+      validatorName: 'only_tools',
+      category: 'loopfactory',
+    } as const
+    await postEnforcementEvent(request, { env })
+    expect(bodies).toEqual([request])
     const since = new Date('2026-12-30T12:00:00.000Z')
     expect(await readEnforcementCounts(since, { env })).toEqual({
       only_tools: 2,
       redact_secrets: 1,
+      unclassified: 1,
     })
     expect(asked.map((a) => `${a.method} ${a.url}`)).toEqual([
       'POST /v1/trust/enforcement-events',
-      'GET /v1/trust/enforcement-events?since=2026-12-30T12%3A00%3A00.000Z',
+      'GET /v1/trust/enforcement-events?limit=200',
     ])
   })
 
   it('reads a bare list of events, and refuses another shape', async () => {
-    handler = (_req, res) => json(res, 200, [{ policy: 'public_text' }])
-    expect(await readEnforcementCounts(new Date(), { env })).toEqual({ public_text: 1 })
+    handler = (_req, res) =>
+      json(res, 200, [{ validatorName: 'public_text', createdAt: '2026-12-31T00:00:00.000Z' }])
+    expect(await readEnforcementCounts(new Date(0), { env })).toEqual({ public_text: 1 })
+    handler = (_req, res) => json(res, 200, { events: [{ policy: 'public_text' }] })
+    await expect(readEnforcementCounts(new Date(0), { env })).rejects.toBeInstanceOf(TrustUnreached)
     handler = (_req, res) => json(res, 200, { count: 3 })
     await expect(readEnforcementCounts(new Date(), { env })).rejects.toBeInstanceOf(TrustUnreached)
   })
@@ -318,10 +346,26 @@ describe('the trust client', () => {
         })
       if (req.url === '/v1/trust/themes')
         return json(res, 200, [{ label: 'billing', conversations: 4 }])
-      if (req.url === '/v1/trust/trends')
+      if (req.url?.startsWith('/v1/trust/trends?')) {
+        const signal = new URL(req.url, 'http://x').searchParams.get('signal')
+        const buckets =
+          signal === 'intent'
+            ? [
+                { bucket: '2026-12-29T00:00:00.000Z', total: 0, byLabel: {} },
+                { bucket: '2026-12-30T00:00:00.000Z', total: 3, byLabel: { ask: 3 } },
+              ]
+            : [
+                { bucket: '2026-12-29T00:00:00.000Z', total: 1, byLabel: { pii: 1 } },
+                { bucket: '2026-12-30T00:00:00.000Z', total: 0, byLabel: {} },
+              ]
         return json(res, 200, {
-          trends: [{ periodStart: '2026-12-30', sentiment: 0.2, intents: { ask: 3 } }],
+          signal,
+          granularity: 'day',
+          from: '2026-12-01T00:00:00.000Z',
+          to: '2026-12-31T00:00:00.000Z',
+          buckets,
         })
+      }
       return json(res, 404, {})
     }
     expect(await readTrustViolations({ env })).toEqual([
@@ -335,14 +379,23 @@ describe('the trust client', () => {
       },
     ])
     expect(await readTrustThemes({ env })).toEqual([{ name: 'billing', count: 4 }])
-    expect(await readTrustTrends({ env })).toEqual([
+    asked = []
+    expect(await readTrustTrends({ env, now: new Date('2026-12-31T00:00:00.000Z') })).toEqual([
+      { period: '2026-12-29', conversations: null, violations: 1, sentiment: null, intents: {} },
       {
         period: '2026-12-30',
         conversations: null,
-        violations: null,
-        sentiment: 0.2,
+        violations: 0,
+        sentiment: null,
         intents: { ask: 3 },
       },
+    ])
+    // Every query parameter the document requires, once per signal (#2039).
+    const window =
+      'granularity=day&from=2026-12-01T00%3A00%3A00.000Z&to=2026-12-31T00%3A00%3A00.000Z'
+    expect(asked.map((a) => a.url).sort()).toEqual([
+      `/v1/trust/trends?signal=intent&${window}`,
+      `/v1/trust/trends?signal=policy-violations&${window}`,
     ])
   })
 

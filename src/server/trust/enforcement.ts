@@ -4,14 +4,22 @@
  * stands for and the task or session, and never any part of the text that was refused or rewritten.
  *
  * Events leave through the `report-enforcement` job, one per event under its key, so a refusal seen twice is queued
- * once; the key also goes in the body, so a retry after a post that did arrive is one event for the service.
+ * once. The job posts the document's `EnforcementEventRequest` (`enforcementRequest`, #2039), whose only identity is
+ * the masked marker: the service ignores any other field, so a job delivered again after a post that did arrive is a
+ * second event in its log.
  */
 
 import { z } from 'zod'
 
 import { jobBackend } from '../factory/job-backend'
 
-import { postEnforcementEvent, TrustOff, type TrustCallOptions } from './client'
+import {
+  postEnforcementEvent,
+  TrustOff,
+  type EnforcementRequest,
+  type TrustCallOptions,
+  type TrustDirection,
+} from './client'
 import { trustBase, type TrustEnv } from './contract'
 
 /** Each policy the factory enforces on its own, and whether it blocks or rewrites. */
@@ -28,9 +36,24 @@ export const ENFORCEMENT_POLICIES = {
 
 export type EnforcementPolicy = keyof typeof ENFORCEMENT_POLICIES
 
+/**
+ * The leg of the agent loop each policy's content belongs to, from where the factory met it, never from what a user
+ * typed: a refused tool call is a tool's input; public text and a stored transcript step are the factory's output; an
+ * overlay adjustment is an input the factory was asked to apply.
+ */
+export const ENFORCEMENT_DIRECTIONS: Record<EnforcementPolicy, TrustDirection> = {
+  only_tools: 'tool_input',
+  public_text: 'output',
+  redact_secrets: 'output',
+  overlay_gate: 'input',
+}
+
 const POLICIES = Object.keys(ENFORCEMENT_POLICIES) as [EnforcementPolicy, ...EnforcementPolicy[]]
 
-/** The event as the trust layer reads it from `POST enforcement-events`, and as the job receives it. */
+/**
+ * The event as the factory builds it and the `report-enforcement` job receives it. Jobs already queued keep this
+ * shape; `enforcementRequest` turns it into the body the service takes.
+ */
 export const enforcementEventSchema = z.object({
   idempotencyKey: z.string().min(1).max(300),
   kind: z.enum(['block', 'rewrite']),
@@ -66,6 +89,26 @@ export function enforcementEvent(
     source: 'loopfactory',
     ...subject,
     occurredAt: at.toISOString(),
+  }
+}
+
+/** How the event's kind is a decision of the service: a rewrite is a `modify`. */
+const DECISIONS = { block: 'block', rewrite: 'modify' } as const
+
+/**
+ * The body of `POST enforcement-events` (#2039): `kind` as `decision`, `policy` as `validatorName`, `source` as
+ * `category`, the policy's leg as `direction`, and a masked marker built from the decision and the event's key (ids
+ * only, never the text) as `redacted`. The key, the task or session and the time are not sent apart: the document
+ * takes no such fields, and the key, which names the task or session, is in the marker.
+ */
+export function enforcementRequest(event: EnforcementEvent): EnforcementRequest {
+  const decision = DECISIONS[event.kind]
+  return {
+    decision,
+    direction: ENFORCEMENT_DIRECTIONS[event.policy],
+    redacted: `[${decision}] ${event.idempotencyKey}`,
+    validatorName: event.policy,
+    category: event.source,
   }
 }
 
@@ -121,7 +164,7 @@ export const reportEnforcement: ReportEnforcement = (event) => {
 }
 
 /**
- * Posts one event, the body of the `report-enforcement` job. Answers false when the trust layer was turned off since
+ * Posts one event as `enforcementRequest` makes it, the body of the `report-enforcement` job. Answers false when the trust layer was turned off since
  * the event was queued: nothing to send. A rate limit or an unreachable service throws, for the queue to retry.
  */
 export async function sendEnforcement(
@@ -129,7 +172,7 @@ export async function sendEnforcement(
   options: TrustCallOptions = {},
 ): Promise<boolean> {
   try {
-    await postEnforcementEvent(enforcementEventSchema.parse(event), options)
+    await postEnforcementEvent(enforcementRequest(enforcementEventSchema.parse(event)), options)
     return true
   } catch (error) {
     if (error instanceof TrustOff) return false

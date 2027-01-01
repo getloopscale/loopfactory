@@ -105,8 +105,10 @@ function readAnswer(status: number, body: unknown, text: string): Answer {
     return { kind: 'unreached', why: 'it answered 422 without a policy it blocked under' }
   }
   if (answer.action === 'allow') return { kind: 'post', text }
-  if (answer.action === 'modify' && typeof answer.content === 'string') {
-    return { kind: 'post', text: answer.content }
+  // The recorded document answers the rewrite as `modified` (#2039); `content` is what an older guard answered.
+  if (answer.action === 'modify') {
+    const rewritten = typeof answer.modified === 'string' ? answer.modified : answer.content
+    if (typeof rewritten === 'string') return { kind: 'post', text: rewritten }
   }
   return { kind: 'unreached', why: `it answered ${status} in another shape` }
 }
@@ -133,7 +135,7 @@ export function outputGuard(options: GuardOptions = {}): OutputGuard {
         env,
         send: options.send,
         body: { direction: 'output', content: text },
-        accept: [422],
+        accept: TRUST_ROUTES.guard.refusals,
       })
       answer = readAnswer(status, body, text)
     } catch (error) {

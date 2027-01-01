@@ -1,4 +1,4 @@
-import { readEnforcementCounts, readTrustVersion } from '../trust/client'
+import { ENFORCEMENT_LOG_LIMIT, readEnforcementCounts, readTrustVersion } from '../trust/client'
 import {
   TRUST_BASE_VARIABLE,
   TRUST_ROUTES,
@@ -41,7 +41,7 @@ export async function readTrust(env: TrustEnv, request: typeof fetch): Promise<F
 
 /**
  * How many enforcement events the trust layer logged in the last day, per policy (#1960), for the repository doctor:
- * one `GET enforcement-events?since=` through `TRUST_ROUTES`. Undefined when the trust layer is off; a read that
+ * one `GET enforcement-events?limit=` through `TRUST_ROUTES`, the newest events, of which those of the last day count. Undefined when the trust layer is off; a read that
  * fails is a fact that was not read, with the URL tried and why.
  */
 export async function readTrustEvents(
@@ -59,7 +59,12 @@ export async function readTrustEvents(
   if (!base) return readOf(undefined)
   const since = new Date(now.getTime() - TRUST_EVENTS_WINDOW_MS)
   const what = triedOf('trust_events', {
-    urls: trustUrl(base, TRUST_ROUTES.enforcementEventLog, {}, { since: since.toISOString() }),
+    urls: trustUrl(
+      base,
+      TRUST_ROUTES.enforcementEventLog,
+      {},
+      { limit: String(ENFORCEMENT_LOG_LIMIT) },
+    ),
   })
   try {
     return readOf({ counts: await readEnforcementCounts(since, { env, send: request, now }) })
