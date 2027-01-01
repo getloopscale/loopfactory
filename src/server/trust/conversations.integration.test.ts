@@ -113,16 +113,12 @@ describe('conversations to the trust layer (#1959)', () => {
     expect(received[0]).toMatchObject({ method: 'POST', url: '/v1/trust/conversations' })
     expect(received[0]!.body).not.toContain(FAKE_GITHUB)
     expect(JSON.parse(received[0]!.body)).toMatchObject({
-      source: 'loopfactory',
-      externalId: `loopfactory:message:${message.id}`,
+      id: `loopfactory:message:${message.id}`,
+      channel: 'agent-message',
+      metadata: { taskId: t.id, repository: 'o/trust', issue: 1959 },
       messages: [
-        {
-          role: 'user',
-          content: 'here is my token [redacted]',
-          seq: 1,
-          metadata: { channel: 'agent-message', taskId: t.id, repository: 'o/trust', issue: 1959 },
-        },
-        { role: 'agent', content: 'thanks, I will not use it', seq: 2 },
+        { role: 'user', content: 'here is my token [redacted]' },
+        { role: 'assistant', content: 'thanks, I will not use it' },
       ],
     })
 

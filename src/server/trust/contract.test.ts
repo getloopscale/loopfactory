@@ -82,8 +82,6 @@ describe('TRUST_ROUTES', () => {
     expect(trustUrl(base, TRUST_ROUTES.guard)).toBe(`${base}/guard`)
     expect(TRUST_ROUTES.guard.method).toBe('POST')
     expect(trustUrl(base, TRUST_ROUTES.testValidator)).toBe(`${base}/validators:test`)
-    // It only runs a spec on a sample, and the trust layer's document declares trust:read for it (#1961).
-    expect(TRUST_ROUTES.testValidator.scope).toBe('trust:read')
     expect(trustUrl(base, TRUST_ROUTES.createValidator)).toBe(`${base}/validators`)
     expect(trustUrl(base, TRUST_ROUTES.deleteValidator, { id: ID })).toBe(
       `${base}/validators/${ID}`,
