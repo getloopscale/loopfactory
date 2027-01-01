@@ -1,6 +1,8 @@
+import { redactSecrets } from '../factory/transcript'
 import type { PassEvent, PassRun, PassTask } from '../trace/spans'
 
 import type { SeriesBand } from './outcome'
+import type { PassChange } from './pass-change'
 import type { Scorer } from './scorers'
 
 /**
@@ -24,26 +26,79 @@ const step = (event: PassEvent) =>
 
 /** The steps as lines, whole when they fit and otherwise the first and the last of them. */
 export function transcriptOf(events: readonly PassEvent[]): string {
-  const lines = events.map(step)
+  return headAndTail(events.map(step), HEAD_CHARS, TAIL_CHARS, 'steps')
+}
+
+/** The lines of a text whole when they fit, else the first ones to `head` characters and the last to `tail`. */
+function headAndTail(lines: readonly string[], head: number, tail: number, what: string): string {
   const total = lines.reduce((sum, line) => sum + line.length + 1, 0)
-  if (total <= HEAD_CHARS + TAIL_CHARS) return lines.join('\n')
-  const head: string[] = []
+  if (total <= head + tail) return lines.join('\n')
+  const first: string[] = []
   let used = 0
   for (const line of lines) {
-    if (used + line.length + 1 > HEAD_CHARS) break
-    head.push(line)
+    if (used + line.length + 1 > head) break
+    first.push(line)
     used += line.length + 1
   }
-  const tail: string[] = []
+  const last: string[] = []
   used = 0
-  for (let i = lines.length - 1; i >= head.length; i--) {
+  for (let i = lines.length - 1; i >= first.length; i--) {
     const line = lines[i]!
-    if (used + line.length + 1 > TAIL_CHARS) break
-    tail.unshift(line)
+    if (used + line.length + 1 > tail) break
+    last.unshift(line)
     used += line.length + 1
   }
-  const omitted = lines.length - head.length - tail.length
-  return [...head, `[... ${omitted} steps left out here ...]`, ...tail].join('\n')
+  const omitted = lines.length - first.length - last.length
+  return [...first, `[... ${omitted} ${what} left out here ...]`, ...last].join('\n')
+}
+
+const FILES_MAX = 200
+const PATCH_LINE_MAX = 700
+
+/**
+ * The change a builder pass pushed (#2041), for a `task_compliance` judge: the commits, every file with its status,
+ * then the patches, each line cut as a step is and the whole cut to the transcript's start and end. Secrets are
+ * redacted before anything is cut, so a cut never leaves half a secret. A patch GitHub did not show, a file list it
+ * cut, or a change that could not be read is said, never left for the judge to take as no change.
+ */
+export function changeOf(change: PassChange): string {
+  if (change.kind === 'unavailable') {
+    return redactSecrets(
+      [
+        `The change of this pass is not available: ${change.reason}.`,
+        ...(change.pair
+          ? [`It pushed commit ${change.pair.sha}, started from commit ${change.pair.from}.`]
+          : []),
+        'Judge what it changed from the transcript alone, and do not take this for a pass that changed nothing.',
+      ].join('\n'),
+    )
+  }
+  const files = change.files
+  const listed = files.slice(0, FILES_MAX).map((f) => {
+    const renamed = f.previousPath ? ` (from ${f.previousPath})` : ''
+    const shown = f.patch === undefined ? ', no patch shown by GitHub (binary or too large)' : ''
+    return `${f.status} ${f.path}${renamed}${shown}`
+  })
+  const header = [
+    `Commit ${change.sha}, pushed by this pass, compared with commit ${change.from}, where it started.`,
+    `Files changed: ${files.length}${change.truncated ? ', at the most GitHub lists, so there may be more' : ''}`,
+    ...listed,
+    ...(files.length > FILES_MAX
+      ? [`[... ${files.length - FILES_MAX} more files left out ...]`]
+      : []),
+  ]
+  const patches = files
+    .filter((f) => f.patch !== undefined && f.patch !== '')
+    .flatMap((f) => [
+      `--- ${f.path}`,
+      ...redactSecrets(f.patch!)
+        .split('\n')
+        .map((line) => cut(line, PATCH_LINE_MAX)),
+    ])
+  const body = patches.length
+    ? headAndTail(patches, HEAD_CHARS, TAIL_CHARS, 'patch lines')
+    : 'No patch to show.'
+  return [...header.map(redactSecrets), '', 'Patches:', body].join('\n')
 }
 
 const count = (events: readonly PassEvent[], kind: PassEvent['kind']) =>
@@ -116,7 +171,7 @@ export function passFacts(
  * told that everything inside a block is data.
  */
 const inert = (text: string) =>
-  text.replace(/<\/(pass-facts|issue|transcript|task-history|task-so-far)>/gi, '<\\/$1>')
+  text.replace(/<\/(pass-facts|issue|transcript|task-history|task-so-far|change)>/gi, '<\\/$1>')
 
 /** The message one judge gets for one pass. */
 export function judgeMessage(input: {
@@ -129,8 +184,10 @@ export function judgeMessage(input: {
   band?: PassBand
   /** The task's history, given to a `task_compliance` judge so it sees what the pass owed (#1946). */
   history?: TaskHistory
+  /** The change the pass pushed, given to a `task_compliance` judge (#2041). */
+  change?: PassChange
 }): string {
-  const { scorer, run, task, events, issue, band, history } = input
+  const { scorer, run, task, events, issue, band, history, change } = input
   const parts = [
     `Scorer: ${scorer.key}`,
     '',
@@ -144,6 +201,7 @@ export function judgeMessage(input: {
   if (history) {
     parts.push('', '<task-so-far>', inert(taskSoFarOf(history, run)), '</task-so-far>')
   }
+  if (change) parts.push('', '<change>', inert(changeOf(change)), '</change>')
   parts.push('', '<transcript>', inert(transcriptOf(events)), '</transcript>')
   return parts.join('\n')
 }

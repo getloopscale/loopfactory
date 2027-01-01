@@ -105,6 +105,19 @@ describe('the question a scorer asks the Decisions API', () => {
     )
   })
 
+  it('asks the task-compliance question with the change of the pass, as a new judge (#2041)', () => {
+    const { instructions, choices } = decisionsQuestion(compliance)
+    expect(instructions).toContain('<change> shows what this pass pushed')
+    expect(choices.find((c) => c.value === 'fully_compliant')?.description).toContain(
+      'shown by its change or a step of the transcript',
+    )
+    // The judge of #2012, which never saw the change, is not this one: its calibrations are not read for it.
+    expect(instructionsFingerprint('task_compliance', DECISIONS_JUDGE_MODEL)).not.toBe(
+      '66bd477579a8f9ea',
+    )
+    expect(ABSTENTION_BANDS.task_compliance).toEqual({ from: 0.72, to: 0.78 })
+  })
+
   it('is sent to the Decisions endpoint with the key as a bearer token and the pass as input', async () => {
     const fetch = fakeFetch(recorded('choice'))
     await decisionsJudge(efficiency, { apiKey: KEY, fetch })('<pass-facts>...</pass-facts>')
