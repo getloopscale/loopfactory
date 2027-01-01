@@ -38,6 +38,7 @@ vi.mock('./merge-task', async (original) => ({
 
 const stages = vi.hoisted(() => ({
   entered: [] as { stage: string; detail?: object; patch?: object }[],
+  pushed: [] as { from: string; sha: string }[],
 }))
 vi.mock('./stages', async (original) => ({
   ...(await original<typeof import('./stages')>()),
@@ -48,6 +49,8 @@ vi.mock('./stages', async (original) => ({
     detail?: object,
     patch?: object,
   ) => void stages.entered.push({ stage, detail, ...(patch ? { patch } : {}) }),
+  notePushed: async (_db: unknown, _task: number, pushed: { from: string; sha: string }) =>
+    void stages.pushed.push(pushed),
 }))
 
 const NOW = 1_800_000_000_000
@@ -999,6 +1002,17 @@ describe('the push of a run', () => {
     expect(log!.command).toContain('--no-renames')
     expect(log!.command).toContain('--cc')
     expect(log!.command).toContain('remote1..HEAD')
+  })
+
+  it('notes on the push the commit it started from and the commit it pushed (#2041)', async () => {
+    stages.pushed.length = 0
+    await pushing('src/a.ts\n', { remoteHead: 'remote1' }).push()
+    // A branch GitHub does not have yet started from the base.
+    await pushing('src/a.ts\n').push()
+    expect(stages.pushed).toEqual([
+      { from: 'remote1', sha: 'abc123' },
+      { from: 'base000', sha: 'abc123' },
+    ])
   })
 
   it('reads from the base when the clone does not hold the head GitHub has', async () => {
