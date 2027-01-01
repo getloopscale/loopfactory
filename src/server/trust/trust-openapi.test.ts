@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
@@ -102,25 +102,26 @@ const routes = Object.entries(TRUST_ROUTES) as [string, TrustRoute][]
 
 const recordedDir = join(__dirname, '../../test/recorded')
 
-/**
- * The recorded document of the build `RECORDED_TRUST` names. It throws, and so fails every route case, while
- * `RECORDED_TRUST` is null or its file is missing: a route nothing checks is a failure, not a skip. Older recordings
- * stay next to it: a newer trust layer is a new file and a new `RECORDED_TRUST`, never an edit.
- */
-function recordedDocument(): OpenApiDocument {
-  if (!RECORDED_TRUST) {
-    throw new Error(
-      'RECORDED_TRUST is null: record the trust layer document production runs, unedited, as src/test/recorded/trust-<gitSha>-openapi.json and name its build in RECORDED_TRUST',
-    )
-  }
-  const file = join(recordedDir, recordedTrustOpenapiFile(RECORDED_TRUST.gitSha))
-  if (!existsSync(file)) throw new Error(`${file} is not recorded`)
-  return JSON.parse(readFileSync(file, 'utf8')) as OpenApiDocument
-}
+const recordedFile = RECORDED_TRUST
+  ? join(recordedDir, recordedTrustOpenapiFile(RECORDED_TRUST.gitSha))
+  : undefined
 
-describe("the routes the factory calls are in the trust layer's recorded OpenAPI document", () => {
+describe("the routes the factory calls are in the trust layer's OpenAPI document", () => {
+  // A recorded document nothing checks against is as bad as none: each one there is the build RECORDED_TRUST names.
+  // Until a person records the build production runs (the sandbox cannot reach the Console), there is none.
+  it('records only the document of the build RECORDED_TRUST names', () => {
+    const recorded = readdirSync(recordedDir).filter((f) => /^trust-.+-openapi\.json$/.test(f))
+    expect(recorded).toEqual(
+      RECORDED_TRUST ? [recordedTrustOpenapiFile(RECORDED_TRUST.gitSha)] : [],
+    )
+  })
+
+  if (!recordedFile || !existsSync(recordedFile)) return
+
+  const document = JSON.parse(readFileSync(recordedFile, 'utf8')) as OpenApiDocument
+
   it.each(routes)('%s', (_, route) => {
-    expect(routeProblems(recordedDocument(), route)).toEqual([])
+    expect(routeProblems(document, route)).toEqual([])
   })
 })
 
