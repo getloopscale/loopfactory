@@ -54,23 +54,50 @@ export function parseConversationId(
 
 const iso = (date: Date) => date.toISOString()
 
-function message(
-  role: TrustConversationMessage['role'],
-  content: string,
-  at?: Date,
-): TrustConversationMessage | undefined {
-  const clean = redactSecrets(content).trim()
-  if (!clean) return undefined
-  return { role, content: clean, ...(at ? { at: iso(at) } : {}) }
-}
-
 const present = <T>(value: T | undefined): value is T => value !== undefined
 
-const taskMetadata = (owner: PassTask) => ({
-  taskId: owner.id,
-  repository: owner.repository,
-  issue: owner.issueNumber,
-})
+/** The `source` of every conversation the factory sends: with `externalId`, the key a re-ingest updates (#1961). */
+export const TRUST_CONVERSATION_SOURCE = 'loopfactory'
+
+/** A message before its place is known: its role, its text (not yet redacted), when it was said, and its kind. */
+type Said = { role: TrustConversationMessage['role']; content: string; at?: Date; tool?: boolean }
+
+/** The messages that hold text after redaction, numbered from 1 in order. */
+function numbered(said: Said[]): TrustConversationMessage[] {
+  const out: TrustConversationMessage[] = []
+  for (const s of said) {
+    const content = redactSecrets(s.content).trim()
+    if (!content) continue
+    const metadata = {
+      ...(s.at ? { at: iso(s.at) } : {}),
+      ...(s.tool ? { kind: 'tool' } : {}),
+    }
+    out.push({
+      role: s.role,
+      content,
+      seq: out.length + 1,
+      ...(Object.keys(metadata).length ? { metadata } : {}),
+    })
+  }
+  return out
+}
+
+/** The body of `POST conversations`, or undefined when no message holds text. */
+function conversation(
+  source: ConversationSource,
+  id: string,
+  startedAt: Date,
+  said: Said[],
+): TrustConversation | undefined {
+  const messages = numbered(said)
+  if (messages.length === 0) return undefined
+  return {
+    source: TRUST_CONVERSATION_SOURCE,
+    externalId: conversationId(source, id),
+    startedAt: iso(startedAt),
+    messages,
+  }
+}
 
 /** The text a chat message shows, whatever else its parts carry. */
 function chatText(parts: Record<string, unknown>[]): string {
@@ -85,71 +112,44 @@ export function chatConversation(
   row: { id: string; createdAt: Date; updatedAt: Date },
   messages: { role: 'user' | 'assistant' | 'system'; parts: Record<string, unknown>[] }[],
 ): TrustConversation | undefined {
-  const kept = messages
-    .filter((m) => m.role !== 'system')
-    .map((m) => message(m.role === 'user' ? 'user' : 'assistant', chatText(m.parts)))
-    .filter(present)
-  if (kept.length === 0) return undefined
-  return {
-    id: conversationId('chat', row.id),
-    channel: 'assistant',
-    startedAt: iso(row.createdAt),
-    endedAt: iso(row.updatedAt),
-    metadata: { source: 'chat' },
-    messages: kept,
-  }
+  return conversation(
+    'chat',
+    row.id,
+    row.createdAt,
+    messages
+      .filter((m) => m.role !== 'system')
+      .map((m) => ({ role: m.role === 'user' ? 'user' : 'agent', content: chatText(m.parts) })),
+  )
 }
 
 /** One message of the owner to a stopped task's agent and its answer, redacted. */
-export function messageConversation(
-  row: {
-    id: number
-    text: string
-    answer: string | null
-    mode: string
-    createdAt: Date
-    answeredAt: Date | null
-  },
-  owner: PassTask,
-): TrustConversation | undefined {
-  const kept = [
-    message('user', row.text, row.createdAt),
-    message('assistant', row.answer ?? '', row.answeredAt ?? undefined),
-  ].filter(present)
-  if (kept.length === 0) return undefined
-  return {
-    id: conversationId('message', String(row.id)),
-    channel: 'agent-message',
-    startedAt: iso(row.createdAt),
-    endedAt: iso(row.answeredAt ?? row.createdAt),
-    metadata: { source: 'message', mode: row.mode, ...taskMetadata(owner) },
-    messages: kept,
-  }
+export function messageConversation(row: {
+  id: number
+  text: string
+  answer: string | null
+  createdAt: Date
+  answeredAt: Date | null
+}): TrustConversation | undefined {
+  return conversation('message', String(row.id), row.createdAt, [
+    { role: 'user', content: row.text, at: row.createdAt },
+    { role: 'agent', content: row.answer ?? '', at: row.answeredAt ?? undefined },
+  ])
 }
 
 /** What an agent pass said and did, step by step, as stored (already redacted, and redacted again here). */
 export function passConversation(
-  run: { id: number; role: string; at: Date },
-  owner: PassTask,
+  run: { id: number; at: Date },
   events: PassEvent[],
 ): TrustConversation | undefined {
-  const kept = events
-    .map((e) => {
-      if (e.kind === 'message') return message('assistant', e.content, e.at)
-      if (e.kind === 'tool_use') return message('tool', `${e.tool ?? 'tool'}: ${e.content}`, e.at)
-      if (e.kind === 'tool_result') return message('tool', e.content, e.at)
-      return undefined
-    })
-    .filter(present)
-  if (kept.length === 0) return undefined
-  return {
-    id: conversationId('pass', String(run.id)),
-    channel: 'agent-pass',
-    startedAt: iso(events[0]?.at ?? run.at),
-    endedAt: iso(run.at),
-    metadata: { source: 'pass', role: run.role, runId: run.id, ...taskMetadata(owner) },
-    messages: kept,
-  }
+  const said = events.flatMap((e): Said[] => {
+    if (e.kind === 'message') return [{ role: 'agent', content: e.content, at: e.at }]
+    if (e.kind === 'tool_use')
+      return [{ role: 'agent', content: `${e.tool ?? 'tool'}: ${e.content}`, at: e.at, tool: true }]
+    if (e.kind === 'tool_result')
+      return [{ role: 'agent', content: e.content, at: e.at, tool: true }]
+    return []
+  })
+  return conversation('pass', String(run.id), events[0]?.at ?? run.at, said)
 }
 
 /** What the sweep and the job read and write, so they are tested without a database. */
@@ -281,21 +281,14 @@ export async function loadConversation(
   if (!Number.isInteger(id)) return undefined
   if (ref.source === 'message') {
     const [row] = await db
-      .select({
-        message: agentMessage,
-        owner: {
-          id: task.id,
-          repository: task.repository,
-          issueNumber: task.issueNumber,
-        },
-      })
+      .select({ message: agentMessage })
       .from(agentMessage)
       .innerJoin(task, eq(task.id, agentMessage.taskId))
       .where(eq(agentMessage.id, id))
-    return row ? messageConversation(row.message, row.owner) : undefined
+    return row ? messageConversation(row.message) : undefined
   }
   const pass = await loadPass(db, id)
-  return pass ? passConversation(pass.run, pass.task, pass.events) : undefined
+  return pass ? passConversation(pass.run, pass.events) : undefined
 }
 
 /** The task each conversation names, by conversation id: a pass's or an agent message's task. */

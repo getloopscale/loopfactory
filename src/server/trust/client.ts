@@ -324,24 +324,28 @@ export async function readEnforcementCounts(
   return counts
 }
 
-/** A message of a conversation as `POST conversations` takes it (#1959). Its text is redacted before it is built. */
+/**
+ * A message of a conversation as `POST conversations` takes it (#1959, #1961): `user` or `agent`, its text (redacted
+ * before it is built), its place in the conversation from 1, and what else the factory knows of it (`at`, when it was
+ * said; `kind: 'tool'` for a tool call or its result, which the document has no role for).
+ */
 export type TrustConversationMessage = {
-  role: 'user' | 'assistant' | 'tool'
+  role: 'user' | 'agent'
   content: string
-  at?: string
+  seq: number
+  metadata?: Record<string, string>
 }
 
 /**
- * One finished conversation as the observation plane reads it (#1959): an id the factory can read back
- * (`loopfactory:<source>:<id>`), the channel it came from, when it started and ended, what it is about (the task, when
- * it names one) and its messages, oldest first.
+ * One finished conversation as `POST conversations` takes it (#1961): the document's body is strict and accepts only
+ * these fields. `source` and `externalId` together are the key a re-ingest updates, so both are stable per
+ * conversation: `source` is always `loopfactory` and `externalId` is `loopfactory:<source>:<id>`, the id the trust
+ * layer's findings name back. Messages oldest first.
  */
 export type TrustConversation = {
-  id: string
-  channel: 'assistant' | 'agent-message' | 'agent-pass'
+  source: 'loopfactory'
+  externalId: string
   startedAt: string
-  endedAt: string
-  metadata: Record<string, string | number>
   messages: TrustConversationMessage[]
 }
 
