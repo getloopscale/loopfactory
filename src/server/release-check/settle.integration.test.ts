@@ -14,6 +14,7 @@ import {
   releaseCheckJourney,
   releaseCheckRound,
 } from '../db/schema'
+import { GuardBlocked } from '../trust/guard'
 
 import {
   endJourney,
@@ -1547,4 +1548,90 @@ it('reserves a slot across retries when a legacy claim has two possible creators
     filed: MAX_ISSUES_PER_ROUND - 1,
   })
   expect(opened).toHaveLength(MAX_ISSUES_PER_ROUND)
+})
+
+describe('a post the trust layer refuses (#2019)', () => {
+  const REASON = 'The text holds what looks like a phone number.'
+
+  /** A fake GitHub whose guard refuses the issue of every finding titled `refused`. */
+  function guarded(refused: string) {
+    const fake = github()
+    const open = fake.deps.openIssue
+    fake.deps.openIssue = async (repo, issue) => {
+      if (issue.title.includes(refused)) throw new GuardBlocked('pii_exposure', REASON)
+      return open(repo, issue)
+    }
+    return fake
+  }
+
+  const refusals = async () =>
+    (await getDb().select().from(releaseCheckFinding).orderBy(releaseCheckFinding.id)).map((f) => [
+      f.title,
+      f.state,
+      f.issueNumber,
+      f.refusedPolicy,
+      f.refusedReason,
+    ])
+
+  it('files the other finding, holds the refused one with the policy and reason, and settles', async () => {
+    const id = await round('v1.0.0')
+    await passAll(id, ['release', 'send-work-back'])
+    await reproduced(id, 'The tag is missing')
+    await reproduced(id, 'Old version still shown', 'high', '/repositories', 'send-work-back')
+    const { deps, opened } = guarded('Old version')
+
+    const settled = await settleRound(deps, id, { explored: true })
+
+    expect(settled).toEqual({ state: 'found', filed: 1, held: 1, duplicate: 0 })
+    expect(opened.map((issue) => issue.title)).toEqual(['release: The tag is missing'])
+    expect(await refusals()).toEqual([
+      ['The tag is missing', 'filed', 100, null, null],
+      ['Old version still shown', 'held', null, 'pii_exposure', REASON],
+    ])
+    expect((await roundRow(id)).state).toBe('found')
+    expect(await getDb().select().from(failureSignature)).toHaveLength(1)
+  })
+
+  it('does not try the held finding again when the job comes back', async () => {
+    const id = await round('v1.0.0')
+    await passAll(id, ['send-work-back'])
+    await reproduced(id, 'Old version still shown', 'high', '/repositories', 'send-work-back')
+    await settleRound(guarded('Old version').deps, id, { explored: true })
+    const { deps, writes } = github()
+
+    expect(await settleRound(deps, id, { explored: true })).toEqual({
+      state: 'found',
+      filed: 0,
+      held: 1,
+      duplicate: 0,
+    })
+    expect(writes).toEqual([])
+  })
+
+  it('lets a later round file it once the guard allows it', async () => {
+    const first = await round('v1.0.0')
+    await passAll(first, ['send-work-back'])
+    await reproduced(first, 'Old version still shown', 'high', '/repositories', 'send-work-back')
+    await settleRound(guarded('Old version').deps, first, { explored: true })
+    const later = await round('v1.0.1')
+    await passAll(later, ['send-work-back'])
+    await reproduced(later, 'Old version still shown', 'high', '/repositories', 'send-work-back')
+    const { deps, opened } = github()
+
+    expect(await settleRound(deps, later, { explored: true })).toMatchObject({ filed: 1 })
+    expect(opened.map((issue) => issue.title)).toEqual(['send-work-back: Old version still shown'])
+  })
+
+  it('still fails on any other error, leaving the finding to be filed on a retry', async () => {
+    const id = await round('v1.0.0')
+    await passAll(id, ['release'])
+    await reproduced(id, 'The tag is missing')
+    const { deps } = github()
+    deps.openIssue = async () => {
+      throw new Error('GitHub answered 502')
+    }
+
+    await expect(settleRound(deps, id, { explored: true })).rejects.toThrow('502')
+    expect(await states()).toEqual([['reproduced', null]])
+  })
 })

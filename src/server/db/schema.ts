@@ -1778,6 +1778,10 @@ export const releaseCheckFinding = pgTable(
     commentSuppressed: boolean('comment_suppressed').notNull().default(false),
     /** The round that last looked for a filed finding again. */
     checkedRoundId: integer('checked_round_id').references(() => releaseCheckRound.id),
+    /** The policy the trust layer's guard refused its issue or comment under, when it was held for that (#2019). */
+    refusedPolicy: text('refused_policy'),
+    /** The guard's reason for that refusal, redacted; never the text that was refused. */
+    refusedReason: text('refused_reason'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },

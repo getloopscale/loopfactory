@@ -205,6 +205,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A finding whose issue the trust layer's guard refuses no longer stops a release check round (#2019). It is `held` with the guard's policy and reason, which its card on the Release check board shows. The other findings of the round are still filed, the round settles, and the `release-check-round` job no longer retries every hour without telling anyone. A later round that reproduces it files it again
+
 - The `efficiency` and `task_compliance` judges no longer pass a pass by default (#1706). The efficiency judge is told the signs of waste to look for (an error that comes back, a command or file repeated, a pass that ended with an error or unfinished) and calls a pass above its role's mean efficient only when its reason names the steps that needed the work. The task-compliance judge goes through each item the pass owed and finds the step of the transcript that changes it; an item with no such step is left undone, whatever the end message claims. Neither judge is given anything recorded after the pass, so the calibration against the outcome stays honest
 
 - `evals:check` runs again on a database of 2.9 GB: the hook that copies the database now allows both transfers, the

@@ -3241,6 +3241,7 @@ export const ptBR: Copy = {
       'Nenhum painel de staging foi definido (FACTORY_RELEASE_CHECK_STAGING_URL), então nenhuma rodada começa.',
     mustSee: 'Precisa ver',
     seen: 'Visto',
+    refused: (policy: string) => `Não aberta, a camada de confiança recusou (${policy})`,
     expected: 'Esperado',
     journey: 'Jornada',
     steps: 'Passos',

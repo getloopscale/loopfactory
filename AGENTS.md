@@ -595,6 +595,9 @@ reads that file, not a convention.
   labelled `release-check`, `bug` and `factory`. The second agent classifies the symptom from `SYMPTOMS` and gives
   the page route, which stays in the evidence for each finding grouped under that signature. A later round that
   reproduces it comments on the open issue with its evidence. A `trial` round files nothing on GitHub: what it reproduced is `held` on the board.
+  An issue or comment the trust layer's guard refuses (`GuardBlocked`, #2019) holds that signature's findings with the policy and
+  the guard's reason (`refused_policy`, `refused_reason`, shown on the card), the rest are still filed, the round settles and
+  the job does not fail; a later round that reproduces it files it again.
   Once a round ends in any state but `running` (`trial` included), `runRound` closes the open `factory` issues opened on the
   test repositories since it started (`startedIssues`, `closeStartedIssues`, #1927), so staging cancels their tasks
   through `ingest/withdraw.ts` and none stays waiting on a question; a round the cron ends past its limit is cleaned up the same way by `releaseCheckPass` (`cleanup`), and a GitHub error there is logged and changes no result.
