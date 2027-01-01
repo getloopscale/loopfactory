@@ -23,7 +23,7 @@ import { listItemSchema, traceNodeShape } from './search'
 
 /**
  * LoopTrace's `/openapi.json` as the Console's production serves it to the factory's tenant at
- * `GET /v1/lens/openapi.json` (loop-trace `develop-f54ccb8`, recorded 2026-12-31 23:30 UTC from the production Console). A new call the factory makes goes into `TRACE_ROUTES`, and this test fails until the
+ * `GET /v1/lens/openapi.json` (loop-trace `develop-421be4b`, recorded 2027-01-01 14:55 UTC from the production Console). A new call the factory makes goes into `TRACE_ROUTES`, and this test fails until the
  * recorded document lists it.
  */
 const document = JSON.parse(
