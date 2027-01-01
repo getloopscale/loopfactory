@@ -1,8 +1,8 @@
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 
 import {
   RECORDED_TRUST,
@@ -145,8 +145,14 @@ describe("the routes the factory calls are in the trust layer's OpenAPI document
 })
 
 describe('the recorded document RECORDED_TRUST names', () => {
+  const made: string[] = []
+  afterEach(() => {
+    for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true })
+  })
+
   const folder = (files: Record<string, OpenApiDocument>) => {
     const dir = mkdtempSync(join(tmpdir(), 'trust-recorded-'))
+    made.push(dir)
     for (const [name, doc] of Object.entries(files))
       writeFileSync(join(dir, name), JSON.stringify(doc))
     return dir
