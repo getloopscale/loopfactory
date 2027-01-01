@@ -1388,9 +1388,13 @@ export const ptBR: Copy = {
         cause: (v) =>
           `Este repositório usa a imagem de sandbox ${v.image}, e a conta do provedor ${v.provider} não tem o template dela, então uma execução não consegue começar.`,
         repair: (v) =>
-          v.provider === 'e2b'
-            ? `Construa o template: pnpm e2b:template --${v.image}. Ou escolha a imagem padrão na página do repositório.`
-            : 'Escolha a imagem padrão na página do repositório, ou construa a imagem no provedor de sandbox.',
+          v.image === 'default'
+            ? v.provider === 'e2b'
+              ? 'Construa o template: pnpm e2b:template.'
+              : 'Construa a imagem no provedor de sandbox.'
+            : v.provider === 'e2b'
+              ? `Construa o template: pnpm e2b:template --${v.image}. Ou escolha a imagem padrão na página do repositório.`
+              : 'Escolha a imagem padrão na página do repositório, ou construa a imagem no provedor de sandbox.',
       },
       ...openRouterSentences({
         openrouter_low: {
