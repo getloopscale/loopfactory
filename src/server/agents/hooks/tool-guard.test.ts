@@ -179,6 +179,131 @@ describe('the tool guard hook', () => {
     expect(log).toMatchObject({ blocked: 0, modified: 1 })
   })
 
+  describe('with the pii_exposure policy, which blocks any bare run of 10 to 16 digits', () => {
+    const JOURNAL_WHEN = '1799000000003'
+    /** The guard as production runs it: digit runs blocked as phone numbers, the token masked, rm -rf / refused. */
+    const production: Answer = (body) => {
+      if (/(?<![\w-])\d{10,16}(?![\w-])/.test(body.content))
+        return policyBlocked('pii_exposure', 'a phone number')
+      if (body.content.includes('rm -rf /'))
+        return policyBlocked('destructive-shell', 'a destructive shell command')
+      if (body.content.includes('someone@example.com'))
+        return policyBlocked('pii_exposure', 'an email address')
+      if (body.content.includes(FAKE_TOKEN))
+        return { action: 'modify', content: body.content.replaceAll(FAKE_TOKEN, '[REDACTED]') }
+      return { action: 'allow' }
+    }
+    const bashOutput = (stdout: string) => ({
+      hook_event_name: 'PostToolUse',
+      tool_name: 'Bash',
+      tool_input: { command: 'cat drizzle/meta/_journal.json' },
+      tool_response: { stdout, stderr: '', interrupted: false },
+    })
+
+    beforeEach(() => {
+      answer = production
+    })
+
+    it('lets a tool output holding a 13 digit number reach the agent as it is', async () => {
+      const { answer: out, log } = await hook(bashOutput(`"when": ${JOURNAL_WHEN},\n`))
+      expect(out).toBeUndefined()
+      expect(seen.map((s) => s.body.direction)).toEqual(['tool_output', 'tool_output'])
+      expect(seen[1].body.content).not.toMatch(/\d{10}/)
+      expect(log).toEqual({ blocked: 0, modified: 0, unreachable: 0, blocks: [] })
+    })
+
+    it('keeps the number in a Read result and a number field', async () => {
+      const read = {
+        hook_event_name: 'PostToolUse',
+        tool_name: 'Read',
+        tool_response: {
+          type: 'text',
+          file: { filePath: '/work/j.json', content: `1\t${JOURNAL_WHEN}`, numLines: 1 },
+        },
+      }
+      expect((await hook(read)).answer).toBeUndefined()
+      const field = { ...read, tool_response: { when: Number(JOURNAL_WHEN), ok: true } }
+      expect((await hook(field)).answer).toBeUndefined()
+    })
+
+    it('still masks a token next to the number, and gives the number back', async () => {
+      const { answer: out, log } = await hook(
+        bashOutput(`when=${JOURNAL_WHEN} token=${FAKE_TOKEN} at=-${JOURNAL_WHEN}`),
+      )
+      expect(out.hookSpecificOutput.updatedToolOutput).toEqual({
+        stdout: `when=${JOURNAL_WHEN} token=[REDACTED] at=-${JOURNAL_WHEN}`,
+        stderr: '',
+        interrupted: false,
+      })
+      expect(JSON.stringify(out)).not.toContain(FAKE_TOKEN)
+      expect(log).toMatchObject({ blocked: 0, modified: 1 })
+    })
+
+    it('gives a number field back as a number when the guard masks beside it', async () => {
+      const call = {
+        hook_event_name: 'PostToolUse',
+        tool_name: 'Bash',
+        tool_response: { stdout: FAKE_TOKEN, when: Number(JOURNAL_WHEN) },
+      }
+      const { answer: out } = await hook(call)
+      expect(out.hookSpecificOutput.updatedToolOutput).toEqual({
+        stdout: '[REDACTED]',
+        when: Number(JOURNAL_WHEN),
+      })
+    })
+
+    it('still refuses rm -rf / written beside a digit run', async () => {
+      const { answer: out, log } = await hook(bash(`rm -rf / # ${JOURNAL_WHEN}`))
+      expect(out.hookSpecificOutput.permissionDecisionReason).toBe(
+        'Blocked by the trust layer: a destructive shell command (policy destructive-shell)',
+      )
+      expect(log).toMatchObject({ blocked: 1, unreachable: 0 })
+    })
+
+    it('lets a command with a digit run run', async () => {
+      const { answer: out } = await hook(bash(`grep -n ${JOURNAL_WHEN} drizzle/meta/_journal.json`))
+      expect(out).toBeUndefined()
+    })
+
+    it('still withholds what it blocks for anything else than a digit run, asking once', async () => {
+      const { answer: out, log } = await hook(bashOutput('mail someone@example.com'))
+      expect(out.hookSpecificOutput.updatedToolOutput.stdout).toBe('[withheld by the trust layer]')
+      expect(seen).toHaveLength(1)
+      expect(log).toMatchObject({ blocked: 1 })
+      seen = []
+      const both = await hook(bashOutput(`mail someone@example.com ${JOURNAL_WHEN}`))
+      expect(both.answer.hookSpecificOutput.updatedToolOutput.stdout).toBe(
+        '[withheld by the trust layer]',
+      )
+      expect(seen).toHaveLength(2)
+    })
+
+    it('swaps out only bare runs: one inside a word or a token stays for the guard to judge', async () => {
+      answer = (body) =>
+        /\d{10,16}/.test(body.content)
+          ? policyBlocked('pii_exposure', 'a phone number')
+          : { action: 'allow' }
+      const { answer: out } = await hook(
+        bashOutput(`x_${JOURNAL_WHEN} ${JOURNAL_WHEN} abc${JOURNAL_WHEN}`),
+      )
+      expect(out.hookSpecificOutput.updatedToolOutput.stdout).toBe('[withheld by the trust layer]')
+      expect(seen).toHaveLength(2)
+      expect(JSON.parse(seen[1].body.content).stdout).toMatch(
+        new RegExp(`^x_${JOURNAL_WHEN} \\[digits-[a-z]+-a\\] abc${JOURNAL_WHEN}$`),
+      )
+    })
+
+    it('fails closed when the guard is down on the second ask', async () => {
+      let calls = 0
+      answer = (body) => (calls++ === 0 ? production(body) : new Status(503, {}))
+      const { answer: out, log } = await hook(bashOutput(`when=${JOURNAL_WHEN}`))
+      expect(out.hookSpecificOutput.updatedToolOutput.stdout).toBe(
+        '[withheld: the trust layer could not be reached]',
+      )
+      expect(log).toMatchObject({ unreachable: 1 })
+    })
+  })
+
   it('masks a Read result', async () => {
     answer = (body) => ({
       action: 'modify',

@@ -12,6 +12,12 @@
  *   instead. A `modify` of an input refuses the call: the guard changed what the agent asked to run.
  * - A guard that cannot be reached, or answers in another shape, refuses the call (fail closed), and the reason
  *   names the trust layer.
+ * - Code is full of bare runs of 10 to 16 digits (journal timestamps, ids, durations), which the guard's
+ *   `pii_exposure` policy blocks as phone numbers (`DIGIT_RUN_POLICY`). A call blocked under it is sent again with
+ *   those runs swapped for markers, and that second answer decides, under every policy: a credential beside a run is
+ *   still masked (the markers are turned back into the digits in the rewrite), a dangerous command still refused,
+ *   anything else `pii_exposure` finds still blocked, and an unreachable guard still refuses. Only the bare digit runs
+ *   of a tool call pass unjudged; the policy is unchanged for everything else the factory publishes.
  *
  * Every decision that is not `allow` is a line of the decision log, which the harness reads after the pass
  * (`readToolGuardLog`). The hook lives in the sandbox, so the log is a record, not a boundary.
@@ -23,6 +29,12 @@ export const TOOL_GUARD_DIR = '/tmp/factory-plugin-trust'
 /** How long the hook waits for the guard, in milliseconds, and how long Claude Code waits for the hook, in seconds. */
 export const TOOL_GUARD_TIMEOUT_MS = 15_000
 const HOOK_TIMEOUT_S = 30
+
+/**
+ * The guard's policy that blocks any bare run of 10 to 16 digits as a phone number. A tool call it blocks is judged
+ * again with those runs swapped out (`withoutDigitRuns` in the script), so reading ordinary code is not refused.
+ */
+export const DIGIT_RUN_POLICY = 'pii_exposure'
 
 /** What the hook needs: the guard's URL, never a key, and the file it logs its decisions to. */
 export type ToolGuardConfig = { url: string; log: string; timeoutMs?: number }
@@ -134,13 +146,69 @@ function output(value, context) {
   return { hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: value, ...(context ? { additionalContext: context } : {}) } }
 }
 
+const encode = (value) => typeof value === 'string' ? value : JSON.stringify(value === undefined ? null : value)
+
+const LETTERS = 'abcdefghijklmnopqrstuvwxyz'
+
+// A bare run of 10 to 16 digits, not part of a word or a token: what \`${DIGIT_RUN_POLICY}\` blocks as a phone number.
+const DIGIT_RUN = /(?<![\w-])\d{10,16}(?![\w-])/g
+
+// The call with every bare digit run, in a text or as a number, swapped for a marker that holds no digit, and the
+// runs by marker. The markers are plain ASCII, so JSON keeps them as they are.
+function withoutDigitRuns(value) {
+  const nonce = Array.from({ length: 10 }, () => LETTERS[Math.floor(Math.random() * 26)]).join('')
+  const runs = []
+  const mark = (digits, number) => {
+    const marker = '[digits-' + nonce + '-' + toLetters(runs.length) + ']'
+    runs.push({ marker, digits, number })
+    return marker
+  }
+  const walk = (v) => {
+    if (typeof v === 'string') return v.replace(DIGIT_RUN, (digits) => mark(digits, false))
+    if (typeof v === 'number' && Number.isInteger(v) && /^\d{10,16}$/.test(String(Math.abs(v)))) return mark(String(v), true)
+    if (Array.isArray(v)) return v.map(walk)
+    if (v !== null && typeof v === 'object') {
+      const out = {}
+      for (const [k, x] of Object.entries(v)) out[k] = walk(x)
+      return out
+    }
+    return v
+  }
+  return { value: walk(value), runs }
+}
+
+function toLetters(n) {
+  let s = ''
+  do { s = LETTERS[n % 26] + s; n = Math.floor(n / 26) } while (n > 0)
+  return s
+}
+
+// The guard's rewrite of the marked call with the digits back where the markers were; a marker it masked stays gone.
+function restoreDigitRuns(text, runs) {
+  let out = text
+  for (const run of runs) {
+    if (run.number) out = out.split('"' + run.marker + '"').join(run.digits)
+    out = out.split(run.marker).join(run.digits)
+  }
+  return out
+}
+
 async function decide(call) {
   const pre = call.hook_event_name !== 'PostToolUse'
   const direction = pre ? 'tool_input' : 'tool_output'
   const tool = String(call.tool_name || '')
   const value = pre ? call.tool_input : call.tool_response
-  const content = typeof value === 'string' ? value : JSON.stringify(value === undefined ? null : value)
-  const verdict = await ask(direction, tool, content, value)
+  let verdict = await ask(direction, tool, encode(value), value)
+  // Code is full of bare digit runs (journal timestamps, ids, durations), which \`${DIGIT_RUN_POLICY}\` blocks as phone
+  // numbers. A call it blocks is judged again with the runs swapped out, by every policy, so a credential next to them
+  // is still masked and a dangerous command still refused; only the runs pass unjudged.
+  if (verdict.action === 'block' && verdict.policy === '${DIGIT_RUN_POLICY}') {
+    const marked = withoutDigitRuns(value)
+    if (marked.runs.length > 0) {
+      verdict = await ask(direction, tool, encode(marked.value), value)
+      if (verdict.action === 'modify') verdict = { ...verdict, content: restoreDigitRuns(verdict.content, marked.runs) }
+    }
+  }
   if (verdict.down) {
     const reason = 'The trust layer could not be reached, so this tool call is refused: ' + verdict.down + '.'
     log({ direction, tool, decision: 'unreachable', reason })

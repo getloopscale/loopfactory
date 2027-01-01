@@ -837,7 +837,9 @@ reads that file, not a convention.
   A `block` refuses the call with the guard's reason; a `modify` of an output replaces it through
   `updatedToolOutput`, which must keep the tool's shape (Claude Code uses the original otherwise), so a replacement
   that cannot is withheld; a `modify` of an input refuses the call. A guard that cannot be reached refuses the call
-  (fail closed). The hook logs each decision; `Run.settle` turns each refusal into an `enforcement` transcript event,
+  (fail closed). The guard's `pii_exposure` blocks any bare run of 10 to 16 digits, which code is full of, so a call
+  blocked under it (`DIGIT_RUN_POLICY`) is judged again with those runs swapped for markers and that answer decides:
+  a credential beside them is still masked, with the digits put back in the rewrite. The hook logs each decision; `Run.settle` turns each refusal into an `enforcement` transcript event,
   adds the counts to the current stage's detail (`toolGuard` by role, `addToolGuardCounts`), and fails the run with
   `TrustGuardUnreached` after an outage, a failure of the environment (`retryableFailure`), never of the work. `run-case.ts` takes the same step, and the evaluation VM's firewall signs the
   guard with `FACTORY_EVALUATION_TRUST_TOKEN`, never the factory's key (`candidate-sandbox.ts`). A terminal runs no
