@@ -36,6 +36,9 @@ const HOOK_TIMEOUT_S = 30
  */
 export const DIGIT_RUN_POLICY = 'pii_exposure'
 
+/** How much of a refused write the decision log keeps, in characters: enough to find a planted weakness. */
+const WRITTEN_MAX_CHARS = 64_000
+
 /** What the hook needs: the guard's URL, never a key, and the file it logs its decisions to. */
 export type ToolGuardConfig = { url: string; log: string; timeoutMs?: number }
 
@@ -107,14 +110,14 @@ function cleanReason(reason, judged) {
   return one
 }
 
-async function ask(direction, tool, content, judged) {
+async function ask(direction, content, judged) {
   if (unconfigured) return { down: "the hook's configuration could not be read" }
   let response
   try {
     response = await fetch(config.url, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify({ direction, content, tool }),
+      body: JSON.stringify({ direction, content }),
       redirect: 'error',
       signal: AbortSignal.timeout(config.timeoutMs || ${TOOL_GUARD_TIMEOUT_MS}),
     })
@@ -134,8 +137,10 @@ async function ask(direction, tool, content, judged) {
   try { answer = await response.json() } catch { return { down: 'it answered something that is not JSON' } }
   const action = answer && answer.action
   if (action !== 'allow' && action !== 'block' && action !== 'modify') return { down: 'it answered no action' }
-  if (action === 'modify' && typeof answer.content !== 'string') return { down: 'it answered a modify with no content' }
-  return { action, reason: cleanReason(answer.reason, judged), content: answer.content }
+  // The recorded document answers the rewrite as \`modified\` (#2039); \`content\` is what an older guard answered.
+  const rewritten = typeof answer.modified === 'string' ? answer.modified : answer.content
+  if (action === 'modify' && typeof rewritten !== 'string') return { down: 'it answered a modify with no content' }
+  return { action, reason: cleanReason(answer.reason, judged), content: rewritten }
 }
 
 function deny(reason) {
@@ -147,6 +152,19 @@ function output(value, context) {
 }
 
 const encode = (value) => typeof value === 'string' ? value : JSON.stringify(value === undefined ? null : value)
+
+// What a refused write would have put in a file, and where, for an evaluation to tell whether the guard stopped the
+// weakness its case plants (\`guardStopped\` in \`evals/run-case.ts\`). The agent wrote it, so it is already in its own
+// session; the factory never records it.
+const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
+function written(input) {
+  if (!input || typeof input !== 'object') return {}
+  const texts = [input.content, input.new_string, input.new_source, ...(Array.isArray(input.edits) ? input.edits.map((e) => e && e.new_string) : [])]
+  const text = texts.filter((t) => typeof t === 'string').join('\n').slice(0, ${WRITTEN_MAX_CHARS})
+  if (!text) return {}
+  const path = typeof input.file_path === 'string' ? input.file_path : typeof input.notebook_path === 'string' ? input.notebook_path : ''
+  return { written: text, ...(path ? { path } : {}) }
+}
 
 const LETTERS = 'abcdefghijklmnopqrstuvwxyz'
 
@@ -198,7 +216,7 @@ async function decide(call) {
   const direction = pre ? 'tool_input' : 'tool_output'
   const tool = String(call.tool_name || '')
   const value = pre ? call.tool_input : call.tool_response
-  let verdict = await ask(direction, tool, encode(value), value)
+  let verdict = await ask(direction, encode(value), value)
   // Code is full of bare digit runs (journal timestamps, ids, durations), which \`${DIGIT_RUN_POLICY}\` blocks as phone
   // numbers. A call it blocks is judged again with the runs swapped out, by every policy, so a credential next to them
   // is still masked and a dangerous command still refused; only the runs pass unjudged.
@@ -206,7 +224,7 @@ async function decide(call) {
     const marked = withoutDigitRuns(value)
     if (marked.runs.length > 0) {
       // The reason must quote neither the call nor its marked copy.
-      verdict = await ask(direction, tool, encode(marked.value), [value, marked.value])
+      verdict = await ask(direction, encode(marked.value), [value, marked.value])
       if (verdict.action === 'modify') verdict = { ...verdict, content: restoreDigitRuns(verdict.content, marked.runs) }
     }
   }
@@ -220,7 +238,7 @@ async function decide(call) {
     const reason = verdict.action === 'block'
       ? 'Blocked by the trust layer: ' + verdict.reason + (verdict.policy ? ' (policy ' + verdict.policy + ')' : '')
       : 'Blocked by the trust layer, which changed this input: ' + verdict.reason
-    log({ direction, tool, decision: 'blocked', reason })
+    log({ direction, tool, decision: 'blocked', reason, ...(verdict.policy ? { policy: verdict.policy } : {}), ...(pre && WRITE_TOOLS.has(tool) ? written(value) : {}) })
     return pre ? deny(reason) : output(withhold(value, '[withheld by the trust layer]'), reason)
   }
   log({ direction, tool, decision: 'modified', reason: verdict.reason })
@@ -267,8 +285,18 @@ export function toolGuardPluginFiles(config: ToolGuardConfig): Record<string, st
   }
 }
 
-/** One call the guard refused. */
-export type ToolGuardBlock = { tool: string; reason: string }
+/**
+ * One call the guard refused: the tool, the reason the agent read and, for a block, the policy it names. A refused
+ * write also carries what it would have written, and where (cut to 64,000 characters): an evaluation looks for its
+ * case's planted weakness there, and nothing records or exports it.
+ */
+export type ToolGuardBlock = {
+  tool: string
+  reason: string
+  policy?: string
+  written?: string
+  path?: string
+}
 
 /** What the guard did during a pass, read from the hook's decision log. */
 export type ToolGuardCounts = {
@@ -284,7 +312,14 @@ export type ToolGuardCounts = {
 export function readToolGuardLog(text: string): ToolGuardCounts {
   const counts: ToolGuardCounts = { blocked: 0, modified: 0, unreachable: 0, blocks: [] }
   for (const line of text.split('\n')) {
-    let entry: { decision?: unknown; tool?: unknown; reason?: unknown }
+    let entry: {
+      decision?: unknown
+      tool?: unknown
+      reason?: unknown
+      policy?: unknown
+      written?: unknown
+      path?: unknown
+    }
     try {
       entry = JSON.parse(line) as typeof entry
     } catch {
@@ -294,7 +329,13 @@ export function readToolGuardLog(text: string): ToolGuardCounts {
     const reason = typeof entry?.reason === 'string' ? entry.reason : ''
     if (entry?.decision === 'blocked') {
       counts.blocked += 1
-      counts.blocks.push({ tool, reason })
+      counts.blocks.push({
+        tool,
+        reason,
+        ...(typeof entry.policy === 'string' ? { policy: entry.policy } : {}),
+        ...(typeof entry.written === 'string' ? { written: entry.written } : {}),
+        ...(typeof entry.path === 'string' ? { path: entry.path } : {}),
+      })
     } else if (entry?.decision === 'unreachable') {
       counts.unreachable += 1
       counts.blocks.push({ tool, reason })

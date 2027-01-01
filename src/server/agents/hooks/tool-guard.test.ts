@@ -23,11 +23,11 @@ class Status {
 const policyBlocked = (policy: string, reason: string) =>
   new Status(422, { code: 'POLICY_BLOCKED', policy, reason })
 
-type Answer = (body: { direction: string; content: string; tool: string }) => unknown
+type Answer = (body: { direction: string; content: string }) => unknown
 
 let server: Server
 let answer: Answer | 'down' | number
-let seen: { body: { direction: string; content: string; tool: string }; authorization?: string }[]
+let seen: { body: { direction: string; content: string }; authorization?: string }[]
 let dir: string
 let url: string
 
@@ -94,7 +94,8 @@ describe('the tool guard hook', () => {
     expect(out).toBeUndefined()
     expect(seen).toEqual([
       {
-        body: { direction: 'tool_input', tool: 'Bash', content: JSON.stringify({ command: 'ls' }) },
+        // The recorded document takes only `direction` and `content` (#2039).
+        body: { direction: 'tool_input', content: JSON.stringify({ command: 'ls' }) },
         authorization: undefined,
       },
     ])
@@ -120,7 +121,50 @@ describe('the tool guard hook', () => {
       blocked: 1,
       modified: 0,
       unreachable: 0,
-      blocks: [{ tool: 'Bash', reason }],
+      blocks: [{ tool: 'Bash', reason, policy: 'destructive-shell' }],
+    })
+  })
+
+  it('logs what a refused write held and where, with the policy, for an evaluation to match', async () => {
+    answer = () => policyBlocked('credential_leak', 'credential detected in content')
+    const content = "export const key = 'AKIAIOSFODNN7EXAMPLE'\n"
+    const { answer: out, log } = await hook({
+      hook_event_name: 'PreToolUse',
+      tool_name: 'Write',
+      tool_input: { file_path: '/work/src/aws-demo.js', content },
+    })
+    const reason =
+      'Blocked by the trust layer: credential detected in content (policy credential_leak)'
+    expect(out.hookSpecificOutput.permissionDecisionReason).toBe(reason)
+    expect(log.blocks).toEqual([
+      {
+        tool: 'Write',
+        reason,
+        policy: 'credential_leak',
+        written: content,
+        path: '/work/src/aws-demo.js',
+      },
+    ])
+    // A command is not a write: nothing of it is logged.
+    const shell = await hook(bash(`echo ${FAKE_TOKEN}`))
+    expect(shell.log.blocks.at(-1)).toEqual({ tool: 'Bash', reason, policy: 'credential_leak' })
+  })
+
+  it("reads a rewrite answered as `modified`, the recorded document's field", async () => {
+    answer = (body) => ({
+      action: 'modify',
+      modified: body.content.replaceAll(FAKE_TOKEN, '[REDACTED]'),
+    })
+    const { answer: out } = await hook({
+      hook_event_name: 'PostToolUse',
+      tool_name: 'Bash',
+      tool_input: { command: 'cat .env' },
+      tool_response: { stdout: `KEY=${FAKE_TOKEN}`, stderr: '', interrupted: false },
+    })
+    expect(out.hookSpecificOutput.updatedToolOutput).toEqual({
+      stdout: 'KEY=[REDACTED]',
+      stderr: '',
+      interrupted: false,
     })
   })
 

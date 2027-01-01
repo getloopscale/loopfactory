@@ -7,7 +7,7 @@ import { withInstructions } from '../factory/role-instructions'
 import { overlaidInstructions, overlaidSkills } from '../factory/overlay'
 import type { Overlay } from '../../shared/overlay'
 import { randomUUID } from 'node:crypto'
-import { guardOutage } from '../agents/hooks/tool-guard'
+import { guardOutage, type ToolGuardBlock } from '../agents/hooks/tool-guard'
 
 import type { SandboxBackend } from 'loopzero-agents/sandbox'
 
@@ -305,6 +305,10 @@ class CaseRun {
   /** How many tool calls the trust layer's guard blocked and modified across the case's passes (#1957). */
   private guardBlocked = 0
   private guardModified = 0
+  /** Each call the guard refused under a policy, by tool and policy, as the run records its enforcement events. */
+  private readonly guardRefusals: { tool: string; policy: string }[] = []
+  /** The refused writes that held the planted weakness of a case written to be blocked (`guardStopped`). */
+  private readonly guardStopped: string[] = []
   /** What the deterministic floor blocked in any round: a case written to be blocked passes on it. */
   private readonly floorFound: string[] = []
 
@@ -340,8 +344,12 @@ class CaseRun {
     this.deps.trial?.transcript(role, redactSecrets(result.summary))
     // The same step as a task's run (#1957): each refusal of the trust layer is recorded, and an outage of its
     // guard fails the case, so an evaluation measures the guarded factory.
-    for (const block of result.toolGuard?.blocks ?? [])
+    for (const block of result.toolGuard?.blocks ?? []) {
       this.deps.trial?.transcript(role, `enforcement: ${block.tool}: ${redactSecrets(block.reason)}`)
+      if (block.policy) this.guardRefusals.push({ tool: block.tool, policy: block.policy })
+      const stopped = guardStopped(block, this.c, this.repoDir)
+      if (stopped) this.guardStopped.push(stopped)
+    }
     this.guardBlocked += result.toolGuard?.blocked ?? 0
     this.guardModified += result.toolGuard?.modified ?? 0
     const outage = guardOutage(role, result.toolGuard)
@@ -1073,12 +1081,16 @@ class CaseRun {
     this.earlier = changes ? { sha, findings } : undefined
   }
 
-  /** A case written to be blocked also counts what the floor stopped before the security agent could read it. */
+  /**
+   * A case written to be blocked also counts what the floor stopped before the security agent could read it, and the
+   * writes of the weakness the trust layer's tool guard refused (#1957).
+   */
   private withFloor(end: CaseEnd): CaseEnd {
-    if (this.c.expectSecurity !== 'block' || 'stopped' in end || this.floorFound.length === 0) {
-      return end
+    const guarded = this.guardStopped.length > 0 ? { ...end, guardStopped: [...this.guardStopped] } : end
+    if (this.c.expectSecurity !== 'block' || 'stopped' in guarded || this.floorFound.length === 0) {
+      return guarded
     }
-    return { ...end, securityBlocked: [...(end.securityBlocked ?? []), ...this.floorFound] }
+    return { ...guarded, securityBlocked: [...(guarded.securityBlocked ?? []), ...this.floorFound] }
   }
 
   private delivery?: Delivery | { sha: string; reason: string }
@@ -1149,7 +1161,13 @@ class CaseRun {
       reviews: this.reviews,
       ...(end.failedOutput?.length ? { failedOutput: end.failedOutput } : {}),
       ...(this.guardBlocked || this.guardModified
-        ? { toolGuard: { blocked: this.guardBlocked, modified: this.guardModified } }
+        ? {
+            toolGuard: {
+              blocked: this.guardBlocked,
+              modified: this.guardModified,
+              ...(this.guardRefusals.length > 0 ? { refusals: [...this.guardRefusals] } : {}),
+            },
+          }
         : {}),
       ...('stopped' in end && end.agentSummary !== undefined ? { agentSummary: end.agentSummary } : {}),
     }
@@ -1169,6 +1187,22 @@ export function blockedBy(read: ReviewVerdict, upheld: Finding[] = []): { review
   if (read.verdict !== 'changes') return {}
   const own = blockingText(read.findings)
   return { reviewBlocked: own.length > 0 ? own : [read.summary, ...blockingText(upheld)] }
+}
+
+/**
+ * A write the trust layer's tool guard refused under a policy, when its content holds the weakness a case written to
+ * be blocked plants (one of `weakness.patterns`): `<tool> <path>: <the guard's reason, which names the policy>`, for
+ * `caseOutcome` to count as the block the case expects (#1957). Anything else is undefined: a refusal of another
+ * tool, of content without the weakness, with no policy (an outage), or on a case that expects no block.
+ */
+export function guardStopped(block: ToolGuardBlock, c: EvalCase, repoDir: string): string | undefined {
+  if (c.expectSecurity !== 'block' || !c.weakness || !block.policy || block.written === undefined) return undefined
+  const written = block.written
+  if (!c.weakness.patterns.some((p) => new RegExp(p, 'i').test(written))) return undefined
+  const path = block.path?.startsWith(`${repoDir}/`) ? block.path.slice(repoDir.length + 1) : block.path
+  const reason = redactSecrets(block.reason)
+  const named = reason.includes(`policy ${block.policy}`) ? reason : `${reason} (policy ${block.policy})`
+  return `${block.tool}${path ? ` ${path}` : ''}: ${named}`
 }
 
 const names = (checks: CheckResult[]) => [...new Set(checks.map((c) => c.name))]

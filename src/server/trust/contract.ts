@@ -61,15 +61,14 @@ export const TRUST_ROUTES = {
     reads: ['catalogVersion', 'validators'],
   },
   /**
-   * The inline guard: every text the factory publishes passes it (#1956), and so does an agent's tool input and
-   * output (#1957). It answers `allow`, `modify` with the rewritten text, or 422 `POLICY_BLOCKED` naming the policy. The
-   * tool guard calls it from the sandbox with no key: the firewall attaches it (`trustEgress`).
+   * The inline guard every text the factory publishes passes (#1956): `allow`, `modify` with the rewritten text, or
+   * 422 `POLICY_BLOCKED` naming the policy. Only `trust/guard.ts` calls it.
    */
   guard: {
     method: 'POST',
     path: '/guard',
     scope: 'trust:write',
-    sends: ['direction', 'content', 'tool'],
+    sends: ['direction', 'content'],
     reads: ['action', 'content', 'code', 'policy', 'reason'],
   },
   /** Runs a validator's spec on a sample before it is created (#1958). */
@@ -282,7 +281,11 @@ function trustGuardKey(env: TrustEnv): string {
   return key
 }
 
-/** The URL of the inline guard, with no key in it, or undefined when the trust layer is off. */
+/**
+ * The URL of the inline guard, with no key in it, or undefined when the trust layer is off. Besides the texts the
+ * factory publishes, an agent's tool input and output pass the guard (#1957): the hook in the sandbox calls it with no
+ * key, and the firewall attaches it (`trustEgress`).
+ */
 export function trustGuardUrl(env: TrustEnv = process.env): string | undefined {
   const base = trustBase(env)
   return base ? trustUrl(base, TRUST_ROUTES.guard) : undefined
