@@ -334,8 +334,8 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
     repair: (v) =>
       v.image === 'default'
         ? v.provider === 'e2b'
-          ? 'Build the template: pnpm e2b:template. The tasks retry themselves once the provider has it.'
-          : 'Build the default image on the sandbox provider. The tasks retry themselves once the provider has it.'
+          ? 'Build the template: pnpm e2b:template.'
+          : 'Build the image on the sandbox provider.'
         : v.provider === 'e2b'
           ? `Build the template: pnpm e2b:template --${v.image}. Or choose the default image on the page of the repository.`
           : 'Choose the default image on the page of the repository, or build the image on the sandbox provider.',

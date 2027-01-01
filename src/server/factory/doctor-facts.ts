@@ -176,8 +176,8 @@ async function readSlots(
 }
 
 /**
- * Whether the provider has the template of the repository's image, the default one included: without it no run
- * starts, and each task fails while preparing its environment (#2032). Nothing to read from a provider that cannot say.
+ * Whether the provider has the template of the repository's image, the default one included: every run of a
+ * repository with no image set starts from it, so a missing default template blocks them all (#2033).
  */
 export async function readImage(
   provider: DoctorSources['sandboxes'],
