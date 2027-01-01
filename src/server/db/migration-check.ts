@@ -39,6 +39,7 @@ export const FUTURE_DATED_APPLIED: readonly string[] = [
   '0116_looptrace_calibration_destination',
   '0117_watch_revert_state',
   '0118_watch_monitor_shared',
+  '0119_release_check_finding_refusal',
 ]
 
 /**

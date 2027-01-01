@@ -1612,6 +1612,8 @@ export type ReleaseCheckFindingView = {
   actual: string
   issueNumber: number | null
   evidence: ReleaseCheckEvidenceView[]
+  /** The policy and reason the trust layer's guard refused its issue under, when it is held for that (#2019). */
+  refusal: { policy: string; reason: string } | null
 }
 
 /** One release check round with what it went through and what it found. */
