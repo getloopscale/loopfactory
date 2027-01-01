@@ -27,29 +27,48 @@ import {
 
 let server: Server
 let env: Record<string, string>
-let posted: unknown[]
-let stored: Map<string, { policy: string }>
+type Posted = {
+  decision: string
+  direction: string
+  redacted: string
+  validatorName: string
+  category: string
+}
+
+let posted: Posted[]
+let stored: { validatorName: string | null; createdAt: string }[]
 
 beforeEach(async () => {
   posted = []
-  stored = new Map()
+  stored = []
   server = createServer((req, res) => {
     if (req.method === 'POST' && req.url === '/v1/trust/enforcement-events') {
       let text = ''
       req.on('data', (chunk: Buffer) => (text += chunk.toString()))
       req.on('end', () => {
-        const event = JSON.parse(text) as { idempotencyKey: string; policy: string }
+        const event = JSON.parse(text) as Posted
         posted.push(event)
-        // The service keeps one event per key.
-        stored.set(event.idempotencyKey, { policy: event.policy })
+        // The service records every post: it ignores any field but the documented ones, so it keeps no key (#2039).
+        stored.push({
+          validatorName: event.validatorName ?? null,
+          createdAt: new Date().toISOString(),
+        })
         res.writeHead(201, { 'content-type': 'application/json' })
-        res.end('{}')
+        res.end('{"ok":true}')
       })
       return
     }
-    if (req.method === 'GET' && req.url?.startsWith('/v1/trust/enforcement-events?since=')) {
+    if (req.method === 'GET' && req.url === '/v1/trust/enforcement-events?limit=200') {
       res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ events: [...stored.values()] }))
+      const events = stored.map((e) => ({
+        tenantId: 't',
+        direction: 'output',
+        decision: 'block',
+        category: 'loopfactory',
+        redacted: '[block] x',
+        ...e,
+      }))
+      res.end(JSON.stringify({ events, has_more: false }))
       return
     }
     res.writeHead(404).end()
@@ -121,10 +140,20 @@ it('posts each refusal once and the doctor shows the counts per policy', async (
   const jobs = [...queue.values()]
   for (const input of jobs) await job.handler({ input } as never)
   expect(posted).toHaveLength(5)
-  expect(new Set(posted.map((e) => (e as EnforcementEvent).idempotencyKey)).size).toBe(5)
-  // A job delivered again (a worker stopped before its ack) sends the same key: still one event in the log.
-  await job.handler({ input: jobs[0] } as never)
-  expect(stored.size).toBe(5)
+  // Each refusal has its own marker, built from its key, and every body is the documented one.
+  expect(new Set(posted.map((e) => e.redacted)).size).toBe(5)
+  for (const body of posted) {
+    expect(Object.keys(body).sort()).toEqual(
+      ['category', 'decision', 'direction', 'redacted', 'validatorName'].sort(),
+    )
+  }
+  expect(posted.map((e) => [e.validatorName, e.decision, e.direction]).sort()).toEqual([
+    ['only_tools', 'block', 'tool_input'],
+    ['only_tools', 'block', 'tool_input'],
+    ['overlay_gate', 'block', 'input'],
+    ['public_text', 'modify', 'output'],
+    ['redact_secrets', 'modify', 'output'],
+  ])
   const sent = JSON.stringify(posted)
   for (const text of ['shell', 'write_file', 'evil.example', 'ghp_', 'coverage']) {
     expect(sent).not.toContain(text)
@@ -135,4 +164,10 @@ it('posts each refusal once and the doctor shows the counts per policy', async (
   expect(item.say?.values).toEqual({
     counts: 'only_tools 2, overlay_gate 1, public_text 1, redact_secrets 1',
   })
+
+  // A job delivered again (a worker stopped before its ack) posts again: the queue's key is the only deduplication,
+  // since the service ignores any field but the documented ones (#2039).
+  await job.handler({ input: jobs[0] } as never)
+  expect(stored).toHaveLength(6)
+  expect(posted[5]).toEqual(posted[0])
 })

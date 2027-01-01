@@ -106,6 +106,15 @@ describe('the inline guard over published text (#1956)', () => {
     expect(g.posted[0].body).toEqual({ body: TEXT })
   })
 
+  it('posts the rewritten text the recorded document answers as modified (#2039)', async () => {
+    handler = (_req, _body, res) => json(res, 200, { action: 'modify', modified: REWRITTEN })
+    const g = github()
+    await comment(g)
+    expect(g.posted).toHaveLength(1)
+    expect(g.posted[0].body).toEqual({ body: REWRITTEN })
+    expect(JSON.stringify(g.posted)).not.toContain(FAKE)
+  })
+
   it('posts the rewritten text on modify', async () => {
     handler = (_req, _body, res) => json(res, 200, { action: 'modify', content: REWRITTEN })
     const g = github()
@@ -165,6 +174,7 @@ describe('the inline guard over published text (#1956)', () => {
     const answers: Handler[] = [
       (_req, _body, res) => json(res, 200, { action: 'maybe' }),
       (_req, _body, res) => json(res, 200, { action: 'modify' }),
+      (_req, _body, res) => json(res, 200, { action: 'modify', modified: 7 }),
       (_req, _body, res) => json(res, 422, { code: 'INVALID', message: TEXT }),
       (_req, _body, res) => json(res, 500, { echo: TEXT }),
       (_req, _body, res) => {

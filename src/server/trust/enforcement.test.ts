@@ -8,9 +8,13 @@ import { redactSecrets } from '../factory/transcript'
 
 import { TrustRateLimited } from './client'
 import {
+  ENFORCEMENT_DIRECTIONS,
   ENFORCEMENT_JOB,
+  ENFORCEMENT_POLICIES,
   enforcementEvent,
   enforcementEventSchema,
+  enforcementRequest,
+  type EnforcementPolicy,
   queueEnforcement,
   sendEnforcement,
   type EnqueueEnforcement,
@@ -24,7 +28,7 @@ const ON = {
 const AT = new Date('2026-12-31T10:00:00.000Z')
 
 describe('enforcementEvent', () => {
-  it('is the shape the service reads: kind, policy, task or session, a key and a time', () => {
+  it('is the event the job queues: kind, policy, task or session, a key and a time', () => {
     expect(enforcementEvent('redact_secrets', { taskId: 3 }, '3/8', AT)).toEqual({
       idempotencyKey: 'redact_secrets/3/8',
       kind: 'rewrite',
@@ -36,6 +40,45 @@ describe('enforcementEvent', () => {
     const block = enforcementEvent('only_tools', { sessionId: 'run-1' }, 'run-1/t', AT)
     expect(block).toMatchObject({ kind: 'block', sessionId: 'run-1' })
     expect(enforcementEventSchema.parse(block)).toEqual(block)
+  })
+})
+
+describe('enforcementRequest (#2039)', () => {
+  it('maps kind to decision, policy to validatorName, source to category, and adds direction and a marker', () => {
+    const event = enforcementEvent('redact_secrets', { taskId: 3 }, '3/8', AT)
+    expect(enforcementRequest(event)).toEqual({
+      decision: 'modify',
+      direction: 'output',
+      redacted: '[modify] redact_secrets/3/8',
+      validatorName: 'redact_secrets',
+      category: 'loopfactory',
+    })
+  })
+
+  it.each(Object.keys(ENFORCEMENT_POLICIES) as EnforcementPolicy[])(
+    '%s: a block or a modify, its leg, and a marker of ids only',
+    (policy) => {
+      const request = enforcementRequest(
+        enforcementEvent(policy, { sessionId: 'run-9' }, 'run-9/toolu_z', AT),
+      )
+      expect(request.decision).toBe(ENFORCEMENT_POLICIES[policy] === 'block' ? 'block' : 'modify')
+      expect(request.direction).toBe(ENFORCEMENT_DIRECTIONS[policy])
+      expect(['input', 'tool_input', 'output', 'tool_output']).toContain(request.direction)
+      expect(request.redacted).toBe(`[${request.decision}] ${policy}/run-9/toolu_z`)
+      expect(request.redacted.length).toBeGreaterThan(0)
+      expect(request.redacted.length).toBeLessThanOrEqual(1024)
+      expect(request.validatorName).toBe(policy)
+      expect(Object.keys(request).sort()).toEqual(
+        ['category', 'decision', 'direction', 'redacted', 'validatorName'].sort(),
+      )
+    },
+  )
+
+  it('keeps the longest key under the marker limit', () => {
+    const request = enforcementRequest(
+      enforcementEvent('public_text', { taskId: 1 }, 'k'.repeat(300 - 'public_text/'.length), AT),
+    )
+    expect(request.redacted.length).toBeLessThanOrEqual(1024)
   })
 })
 
@@ -79,13 +122,27 @@ describe('queueEnforcement', () => {
 describe('sendEnforcement', () => {
   const event = enforcementEvent('overlay_gate', { sessionId: 'overlay-adjustment/4' }, 'x', AT)
 
-  it('posts the event as its JSON body', async () => {
+  it('posts the request the document declares as its JSON body (#2039)', async () => {
     const send = vi.fn<typeof fetch>(async () => Response.json({ ok: true }, { status: 201 }))
     expect(await sendEnforcement(event, { env: ON, send })).toBe(true)
     const [url, init] = send.mock.calls[0]!
     expect(url).toBe('http://127.0.0.1:1/v1/trust/enforcement-events')
     expect(init?.method).toBe('POST')
-    expect(JSON.parse(String(init?.body))).toEqual(event)
+    expect(JSON.parse(String(init?.body))).toEqual({
+      decision: 'block',
+      direction: 'input',
+      redacted: '[block] overlay_gate/x',
+      validatorName: 'overlay_gate',
+      category: 'loopfactory',
+    })
+  })
+
+  it('refuses a queued event outside the schema, sending nothing', async () => {
+    const send = vi.fn<typeof fetch>()
+    await expect(
+      sendEnforcement({ ...event, kind: 'allow' } as never, { env: ON, send }),
+    ).rejects.toThrow()
+    expect(send).not.toHaveBeenCalled()
   })
 
   it('sends nothing once the trust layer is off', async () => {

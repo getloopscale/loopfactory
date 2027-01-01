@@ -850,8 +850,11 @@ validators:test` matched each one's sample, and deletes the `loopfactory-` ones 
   `onlyTools` refuses, agent text `plain()` changes in a public question or handoff, a transcript step `redactSecrets`
   changes, and an overlay adjustment refused for loosening a gate are each one event built by `enforcementEvent`
   (`trust/enforcement.ts`): its kind, its policy, the task or session, and never the text. It is queued as a
-  `report-enforcement` job under the event's key, only when the trust layer is on, and the key goes in the body too.
-  The doctor's `trust_events` item counts `GET enforcement-events` of the last day per policy.
+  `report-enforcement` job under the event's key, only when the trust layer is on, and posted as the document's
+  `EnforcementEventRequest` (`enforcementRequest`, #2039): `decision`, `direction`, a `redacted` marker of the key,
+  `validatorName` (the policy) and `category`. The service keeps no key, so the queue is the only deduplication.
+  The doctor's `trust_events` item counts the last day's events of `GET enforcement-events` per `validatorName`.
+  `trust-openapi.test.ts` checks every `TRUST_ROUTES` entry against the recorded document `RECORDED_TRUST` names.
 - **The factory's conversations go to the trust layer's observation plane (#1959)**: the owner's chats with the
   assistant (one left alone for 30 minutes is taken as ended), each answered message to a stopped task's agent and
   each recorded pass. The `trust-conversations` cron (`trust/conversations.ts`) queues one `send-conversation` job
