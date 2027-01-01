@@ -1603,6 +1603,11 @@ describe('the change a task-compliance judge reads (#2041)', () => {
     fake.readChange = async () => {
       throw new Error('404 comparing')
     }
+    // Each judge answers with a label of its own scorer, so only an unreadable change could spoil the verdict.
+    fake.answer = (scorer) =>
+      scorer === 'efficiency'
+        ? '{"label":"efficient","reason":"fine"}'
+        : '{"label":"fully_compliant","reason":"did it"}'
     await scorePasses(fake.deps(), 'trial')
     const compliance = fake.asked.find((a) => a.scorer === 'task_compliance')!.message
     expect(compliance).toContain(
