@@ -97,7 +97,7 @@ async function runQueued() {
 
 describe('conversations to the trust layer (#1959)', () => {
   it('a finished conversation queues one job, posts once, and a second sweep sends nothing', async () => {
-    const { task: t, message } = await anAnsweredMessage()
+    const { message } = await anAnsweredMessage()
     const store = dbConversationStore(getDb())
 
     expect(await sweepConversations(store)).toBe(1)
@@ -113,12 +113,11 @@ describe('conversations to the trust layer (#1959)', () => {
     expect(received[0]).toMatchObject({ method: 'POST', url: '/v1/trust/conversations' })
     expect(received[0]!.body).not.toContain(FAKE_GITHUB)
     expect(JSON.parse(received[0]!.body)).toMatchObject({
-      id: `loopfactory:message:${message.id}`,
-      channel: 'agent-message',
-      metadata: { taskId: t.id, repository: 'o/trust', issue: 1959 },
+      source: 'loopfactory',
+      externalId: `loopfactory:message:${message.id}`,
       messages: [
-        { role: 'user', content: 'here is my token [redacted]' },
-        { role: 'assistant', content: 'thanks, I will not use it' },
+        { role: 'user', content: 'here is my token [redacted]', seq: 1 },
+        { role: 'agent', content: 'thanks, I will not use it', seq: 2 },
       ],
     })
 

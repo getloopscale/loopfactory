@@ -111,7 +111,7 @@ export const TRUST_ROUTES = {
     method: 'POST',
     path: '/conversations',
     scope: 'trust:write',
-    sends: ['id', 'channel', 'startedAt', 'endedAt', 'metadata', 'messages'],
+    sends: ['source', 'externalId', 'startedAt', 'messages'],
   },
   /** The policy violations the trust layer recorded in the workspace's conversations (#1959), never their text. */
   policyViolations: {
