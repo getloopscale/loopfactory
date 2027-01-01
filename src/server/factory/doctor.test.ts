@@ -799,6 +799,9 @@ describe('sandbox', () => {
     )
     const there = readOf({ name: 'default', provider: 'e2b', available: true })
     expect(sandboxItem(readOf({ image: there })).status).toBe('ok')
+    expect(item.repair).not.toContain('--')
+    const other = readOf({ name: 'default', provider: 'vercel', available: false })
+    expect(sandboxItem(readOf({ image: other })).repair).not.toContain('e2b:template')
   })
 
   it('is fine when the template exists, and unknown when it could not be read', () => {
