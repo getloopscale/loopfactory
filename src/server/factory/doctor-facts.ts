@@ -175,17 +175,21 @@ async function readSlots(
   })
 }
 
-/** Whether the provider has the template of the repository's image. Nothing to read for the default image. */
+/**
+ * Whether the provider has the template of the repository's image, the default one included: without it no run
+ * starts, and each task fails while preparing its environment (#2032). Nothing to read from a provider that cannot say.
+ */
 export async function readImage(
   provider: DoctorSources['sandboxes'],
   image: RepoConfig['sandboxImage'],
 ): Promise<SandboxFacts['image']> {
-  if (!image || image === 'default' || !provider?.imageAvailable) return undefined
+  if (!provider?.imageAvailable) return undefined
   const check = provider.imageAvailable.bind(provider)
+  const name = image ?? 'default'
   return attempt(triedOf('image'), async () => ({
-    name: image,
+    name,
     provider: provider.name ?? 'the sandbox',
-    available: await check(image),
+    available: await check(name),
   }))
 }
 

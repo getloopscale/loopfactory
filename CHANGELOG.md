@@ -45,6 +45,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The doctor also checks that the sandbox provider has the template of the default image. When it is missing, the
+  sandbox item is blocked with `sandbox_image_missing` and says to run `pnpm e2b:template`, instead of each task failing
+  while preparing its environment with nothing in the panel naming the cause (#2032)
 - The factory's LoopTrace contract is checked against the OpenAPI document of `develop-421be4b`, the LoopTrace the production Console runs since 2027-01-01 14:48 UTC, in place of `develop-f54ccb8`. (#1671)
 - The LoopTrace contract is checked against the document the production Console serves, `develop-f54ccb8`, in
   place of `develop-8f25e8c`, so the doctor's LoopTrace item matches the build that answers the factory (#1671).

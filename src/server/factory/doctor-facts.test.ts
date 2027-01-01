@@ -189,7 +189,20 @@ describe('readImage', () => {
       value: { name: 'go', provider: 'e2b', available: true },
     })
     expect(check).toHaveBeenCalledWith('go')
-    expect(await readImage(provider(check), 'default')).toBeUndefined()
+  })
+
+  it('reads whether the provider has the template of the default image (#2032)', async () => {
+    const check = vi.fn(async () => false)
+    expect(await readImage(provider(check), 'default')).toEqual({
+      read: true,
+      value: { name: 'default', provider: 'e2b', available: false },
+    })
+    expect(await readImage(provider(check), undefined)).toEqual({
+      read: true,
+      value: { name: 'default', provider: 'e2b', available: false },
+    })
+    expect(check).toHaveBeenCalledTimes(2)
+    expect(check).toHaveBeenCalledWith('default')
   })
 
   it('is not known when the read failed', async () => {
@@ -202,11 +215,9 @@ describe('readImage', () => {
     })
   })
 
-  it('reads nothing for the default image or a provider that cannot say', async () => {
-    const check = vi.fn(async () => true)
-    expect(await readImage(provider(check), undefined)).toBeUndefined()
-    expect(check).not.toHaveBeenCalled()
+  it('reads nothing from a provider that cannot say', async () => {
     expect(await readImage(provider(), 'browser')).toBeUndefined()
+    expect(await readImage(provider(), 'default')).toBeUndefined()
     expect(await readImage(undefined, 'browser')).toBeUndefined()
   })
 })

@@ -788,6 +788,21 @@ describe('sandbox', () => {
     )
   })
 
+  it('blocks when the default template is missing, and names its build without a flag, in both languages (#2032)', () => {
+    const image = readOf({ name: 'default', provider: 'e2b', available: false })
+    const item = sandboxItem(readOf({ image }))
+    expect(item.status).toBe('blocked')
+    expect(item.say?.code).toBe('sandbox_image_missing')
+    expect(item.repair).toContain('pnpm e2b:template.')
+    expect(item.repair).not.toContain('--')
+    expect(item.repair).not.toContain('choose the default image')
+    const pt = ptBR.doctor.say.sandbox_image_missing.repair(item.say!.values)
+    expect(pt).toContain('pnpm e2b:template.')
+    expect(pt).not.toContain('--')
+    const other = readOf({ name: 'default', provider: 'vercel', available: false })
+    expect(sandboxItem(readOf({ image: other })).repair).not.toContain('e2b:template')
+  })
+
   it('is fine when the template exists, and unknown when it could not be read', () => {
     const there = readOf({ name: 'browser', provider: 'e2b', available: true })
     expect(sandboxItem(readOf({ image: there })).status).toBe('ok')
