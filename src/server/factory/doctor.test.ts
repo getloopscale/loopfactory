@@ -788,6 +788,19 @@ describe('sandbox', () => {
     )
   })
 
+  it('blocks every run when the default template is missing, and names its build in both languages (#2033)', () => {
+    const image = readOf({ name: 'default', provider: 'e2b', available: false })
+    const item = sandboxItem(readOf({ image }))
+    expect(item.status).toBe('blocked')
+    expect(item.say?.code).toBe('sandbox_image_missing')
+    expect(item.repair).toBe('Build the template: pnpm e2b:template.')
+    expect(ptBR.doctor.say.sandbox_image_missing.repair(item.say!.values)).toBe(
+      'Construa o template: pnpm e2b:template.',
+    )
+    const there = readOf({ name: 'default', provider: 'e2b', available: true })
+    expect(sandboxItem(readOf({ image: there })).status).toBe('ok')
+  })
+
   it('is fine when the template exists, and unknown when it could not be read', () => {
     const there = readOf({ name: 'browser', provider: 'e2b', available: true })
     expect(sandboxItem(readOf({ image: there })).status).toBe('ok')
