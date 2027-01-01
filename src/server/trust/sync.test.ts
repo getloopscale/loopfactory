@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
 
 import { TrustRateLimited } from './client'
 import {
@@ -25,7 +26,8 @@ type Asked = { method: string; url: string; authorization?: string; body?: unkno
 
 let server: Server
 let asked: Asked[]
-let tenant: Map<string, { pattern?: string }>
+/** The tenant's validators by name. A platform one has no UUID: the list gives it by `id` alone. */
+let tenant: Map<string, { id?: string; pattern?: string; replacement?: string }>
 /** A name the stub refuses with INVALID_SPEC, at `POST validators:test`. */
 let invalid: string | undefined
 let rateLimited: boolean
@@ -44,7 +46,43 @@ const read = (req: IncomingMessage): Promise<unknown> =>
     req.on('end', () => ok(text ? JSON.parse(text) : undefined))
   })
 
-/** The trust layer behind the console edge, holding the tenant's validators and checking each key's scope. */
+/**
+ * The spec loopguardrails takes (`packages/api/src/server/schemas.ts`), strict as it is: a `regex-match` with no `g`
+ * or `y` flag, whose action is `block` or `modify`.
+ */
+const spec = z
+  .object({
+    kind: z.literal('regex-match'),
+    pattern: z.string().min(1),
+    flags: z
+      .string()
+      .regex(/^[^gy]*$/)
+      .optional(),
+    action: z.enum(['block', 'modify']),
+    replacement: z.string().optional(),
+  })
+  .strict()
+const testBody = z
+  .object({
+    spec,
+    content: z.string().optional(),
+    direction: z.enum(['input', 'output']).optional(),
+  })
+  .strict()
+const createBody = z
+  .object({ name: z.string().min(1), spec, category: z.string().optional() })
+  .strict()
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+/** The id the stub gives the nth validator it creates: a UUID, never the name. */
+const uuidOf = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+let created: number
+
+/**
+ * The trust layer behind the console edge, holding the tenant's validators and checking each key's scope. It
+ * refuses any body of another shape with 422 `INVALID_BODY`, lists a tenant validator with both its UUID `id` and its
+ * `name`, and deletes by UUID only, answering 404 to a name, as loopguardrails does (#2018).
+ */
 async function service(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const body = await read(req)
   const method = req.method ?? ''
@@ -59,34 +97,57 @@ async function service(req: IncomingMessage, res: ServerResponse): Promise<void>
   if (method === 'GET' && url === '/v1/trust/validators') {
     return json(res, 200, {
       catalogVersion: 3,
-      validators: [...tenant.keys()].map((id) => ({ id })),
+      validators: [...tenant].map(([name, { id }]) => (id ? { id, name } : { id: name })),
     })
   }
   if (method === 'POST' && url === '/v1/trust/validators:test') {
-    const { validator, sample } = body as {
-      validator: { name: string; pattern: string }
-      sample: string
-    }
-    if (validator.name === invalid) {
+    const parsed = testBody.safeParse(body)
+    if (!parsed.success) return json(res, 422, { code: 'INVALID_BODY', message: 'Required' })
+    const { spec: tested, content } = parsed.data
+    if (invalid !== undefined && tested.replacement === `[${invalid}]`) {
       return json(res, 400, { error: { code: 'INVALID_SPEC', message: 'lookaround' } })
     }
-    return json(res, 200, { matched: new RegExp(validator.pattern).test(sample) })
+    if (content === undefined) return json(res, 200, { valid: true })
+    const hit = new RegExp(tested.pattern, tested.flags).test(content)
+    if (!hit) return json(res, 200, { valid: true, result: { action: 'allow' } })
+    return json(res, 200, {
+      valid: true,
+      result:
+        tested.action === 'block'
+          ? { action: 'block', reason: 'matched' }
+          : {
+              action: 'modify',
+              modified: content.replace(
+                new RegExp(tested.pattern, tested.flags),
+                tested.replacement ?? '[BLOCKED]',
+              ),
+            },
+    })
   }
   if (method === 'POST' && url === '/v1/trust/validators') {
-    const spec = body as { name: string; pattern: string }
-    if (tenant.has(spec.name)) return json(res, 409, { code: 'ALREADY_EXISTS' })
-    tenant.set(spec.name, { pattern: spec.pattern })
-    return json(res, 201, { id: spec.name })
+    const parsed = createBody.safeParse(body)
+    if (!parsed.success) return json(res, 422, { code: 'INVALID_BODY', message: 'Required' })
+    const { name, spec: made } = parsed.data
+    if (tenant.has(name)) return json(res, 409, { code: 'CONFLICT' })
+    const id = uuidOf(++created)
+    tenant.set(name, { id, pattern: made.pattern, replacement: made.replacement })
+    return json(res, 201, { id, name })
   }
   const deleted = /^\/v1\/trust\/validators\/([^/]+)$/.exec(url)
   if (isDelete && deleted) {
-    const name = decodeURIComponent(deleted[1] ?? '')
-    if (!tenant.delete(name)) return json(res, 404, { code: 'NOT_FOUND' })
+    const id = decodeURIComponent(deleted[1] ?? '')
+    const entry = UUID.test(id) ? [...tenant].find(([, v]) => v.id === id) : undefined
+    if (!entry) return json(res, 404, { code: 'NOT_FOUND' })
+    tenant.delete(entry[0])
     res.writeHead(204)
     return void res.end()
   }
   return json(res, 404, { code: 'NOT_FOUND' })
 }
+
+/** The UUID the stub holds for a tenant validator, read before the sync deletes it. */
+const RETIRED_ID = uuidOf(900 + FACTORY_VALIDATORS.length - 2)
+const tenantIdOf = (name: string) => (name === RETIRED ? RETIRED_ID : tenant.get(name)?.id)
 
 const changes = () => asked.filter((a) => a.method !== 'GET')
 const sync = () => syncTrustValidators({ env, log: (line) => lines.push(line) })
@@ -96,13 +157,15 @@ beforeEach(async () => {
   lines = []
   invalid = undefined
   rateLimited = false
-  // The tenant has the platform's validators, all the factory's but the first two, one the file no longer
-  // declares, and one of its own.
-  tenant = new Map(
-    [...PLATFORM, ...FACTORY_VALIDATORS.slice(2).map((v) => v.name), RETIRED, FOREIGN].map(
-      (name) => [name, {}],
+  created = 0
+  // The tenant has the platform's validators (by id alone), all the factory's but the first two, one the file no
+  // longer declares, and one of its own, each of these with a UUID beside its name.
+  tenant = new Map([
+    ...PLATFORM.map((name) => [name, {}] as const),
+    ...[...FACTORY_VALIDATORS.slice(2).map((v) => v.name), RETIRED, FOREIGN].map(
+      (name, n) => [name, { id: uuidOf(900 + n) }] as const,
     ),
-  )
+  ])
   server = createServer((req, res) => void service(req, res))
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
   env = {
@@ -131,15 +194,23 @@ describe('syncTrustValidators', () => {
       'POST /v1/trust/validators',
       'POST /v1/trust/validators:test',
       'POST /v1/trust/validators',
-      `DELETE /v1/trust/validators/${RETIRED}`,
+      `DELETE /v1/trust/validators/${tenantIdOf(RETIRED)}`,
     ])
-    // Each create is the spec alone, sent with the main key; the delete went with the delete key.
-    expect(changes()[1]?.body).toEqual({
-      name: first?.name,
-      kind: first?.kind,
+    // The test runs the spec on the sample as output; the create is `{name, spec}` alone, sent with the main key,
+    // the replacement naming the validator; the delete went by the retired one's UUID, with the delete key.
+    const createdSpec = {
+      kind: 'regex-match',
       pattern: first?.pattern,
-      action: first?.action,
+      action: 'modify',
+      replacement: `[${first?.name}]`,
+    }
+    expect(changes()[0]?.body).toEqual({
+      spec: createdSpec,
+      content: first?.sample(),
+      direction: 'output',
     })
+    expect(changes()[1]?.body).toEqual({ name: first?.name, spec: createdSpec })
+    expect(createdSpec.replacement).toBe('[loopfactory-machine-key]')
     expect(changes()[4]?.authorization).toBe(`Bearer ${DELETE_TOKEN}`)
 
     expect([...tenant.keys()].sort()).toEqual(
@@ -156,7 +227,7 @@ describe('syncTrustValidators', () => {
     }
   })
 
-  it('changes nothing on a second run', async () => {
+  it('changes nothing on a second run: the list is read by name, not by the UUID beside it', async () => {
     await sync()
     asked = []
     lines = []

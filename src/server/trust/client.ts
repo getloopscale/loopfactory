@@ -194,20 +194,28 @@ export async function readTrustVersion(options: TrustCallOptions = {}): Promise<
   }
 }
 
-/** A validator as its name, or an object that names it by `id` or `name`. */
+/**
+ * A validator as its name, or an object that names it by `name` or, failing that, `id`. A tenant validator carries
+ * both, a UUID `id` and its `name` (#2018); a platform one only its `id`, which is its name.
+ */
 const validator = z.union([
-  z.string(),
-  z.object({ id: z.string() }).transform((v) => v.id),
-  z.object({ name: z.string() }).transform((v) => v.name),
+  z.string().transform((name) => ({ name, id: name })),
+  z
+    .object({ id: z.string().optional(), name: z.string().optional() })
+    .refine((v) => v.id !== undefined || v.name !== undefined)
+    .transform((v) => ({ name: v.name ?? v.id ?? '', id: v.id ?? v.name ?? '' })),
 ])
 const validatorsAnswer = z.object({
   catalogVersion: z.number(),
   validators: z.array(validator),
 })
 
-export type TrustValidators = { catalogVersion: number; validators: string[] }
+/** A validator the trust layer runs: its name, and the `id` a delete takes. */
+export type TrustValidatorEntry = { name: string; id: string }
 
-/** The validators the trust layer runs, by name, and the version of their catalog. */
+export type TrustValidators = { catalogVersion: number; validators: TrustValidatorEntry[] }
+
+/** The validators the trust layer runs, by name with their ids, and the version of their catalog. */
 export async function readTrustValidators(
   options: TrustCallOptions = {},
 ): Promise<TrustValidators> {
@@ -222,45 +230,66 @@ export async function readTrustValidators(
   }
 }
 
-/** A validator as the factory declares it, and as `POST validators` creates it (#1958). */
-export type TrustValidatorSpec = { name: string; kind: string; pattern: string; action: string }
+/**
+ * The spec the service runs (`regex-match`, on RE2: no lookaround, no backreference; `flags` without `g` or `y`).
+ * `modify` replaces a match with `replacement` (the service's default is `[BLOCKED]`); `block` refuses the content.
+ */
+export type TrustRegexSpec = {
+  kind: 'regex-match'
+  pattern: string
+  flags?: string
+  action: 'block' | 'modify'
+  replacement?: string
+}
 
-/** What `POST validators:test` answers: a boolean `matched`, or the list of what matched. */
+/** A validator as `POST validators` creates it (#1958, #2018): `{name, spec}`, nothing else (the service is strict). */
+export type TrustValidatorSpec = { name: string; spec: TrustRegexSpec }
+
+/** What `POST validators:test` answers: `{valid: true, result: {action, ...}}`, or `{valid: true}` with no content. */
 const testAnswer = z.object({
-  matched: z.boolean().optional(),
-  matches: z.array(z.unknown()).optional(),
+  valid: z.boolean(),
+  result: z.object({ action: z.string() }).passthrough().optional(),
 })
 
-/** Whether the service's run of a spec on a sample matches it. A refusal (`INVALID_SPEC`) throws `TrustUnreached`. */
+/**
+ * Whether the service's run of a spec on a sample, as output, matches it: its `result.action` is the spec's own
+ * action (`modify`, or `block` for a blocking spec). A refusal (`INVALID_SPEC`) throws `TrustUnreached`.
+ */
 export async function testTrustValidator(
-  spec: TrustValidatorSpec,
+  spec: TrustRegexSpec,
   sample: string,
   options: TrustCallOptions = {},
 ): Promise<boolean> {
   const route = TRUST_ROUTES.testValidator
   const parsed = testAnswer.safeParse(
-    await trustCall(route, { ...options, body: { validator: spec, sample } }),
+    await trustCall(route, { ...options, body: { spec, content: sample, direction: 'output' } }),
   )
   if (!parsed.success) {
     throw new TrustUnreached(`${route.method} ${route.path} answered in another shape`)
   }
-  return parsed.data.matched ?? (parsed.data.matches ?? []).length > 0
+  return parsed.data.valid && parsed.data.result?.action === spec.action
 }
 
 /** Creates one validator. */
 export async function createTrustValidator(
-  spec: TrustValidatorSpec,
+  validator: TrustValidatorSpec,
   options: TrustCallOptions = {},
 ): Promise<void> {
-  await trustCall(TRUST_ROUTES.createValidator, { ...options, body: spec })
+  await trustCall(TRUST_ROUTES.createValidator, {
+    ...options,
+    body: { name: validator.name, spec: validator.spec },
+  })
 }
 
-/** Deletes one validator by name; goes with the delete key, and throws `TrustDeleteKeyMissing` without it. */
+/**
+ * Deletes one validator by the `id` the list gave for it (a name answers 404); goes with the delete key, and throws
+ * `TrustDeleteKeyMissing` without it.
+ */
 export async function deleteTrustValidator(
-  name: string,
+  id: string,
   options: TrustCallOptions = {},
 ): Promise<void> {
-  await trustCall(TRUST_ROUTES.deleteValidator, { ...options, params: { name } })
+  await trustCall(TRUST_ROUTES.deleteValidator, { ...options, params: { id } })
 }
 
 /** Posts one enforcement event (#1960). The service answers with what it stored, which the factory does not read. */

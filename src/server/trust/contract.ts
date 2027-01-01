@@ -84,20 +84,23 @@ export const TRUST_ROUTES = {
     method: 'POST',
     path: '/validators:test',
     scope: 'trust:write',
-    sends: ['validator', 'sample'],
-    reads: ['matched', 'matches'],
+    sends: ['spec', 'content', 'direction'],
+    reads: ['valid', 'result'],
   },
   /** Creates one of the factory's own validators (#1958). */
   createValidator: {
     method: 'POST',
     path: '/validators',
     scope: 'trust:write',
-    sends: ['name', 'kind', 'pattern', 'action'],
+    sends: ['name', 'spec'],
   },
-  /** Deletes a validator the factory created and no longer declares (#1958); goes with the delete key. */
+  /**
+   * Deletes a validator the factory created and no longer declares (#1958); goes with the delete key. The service
+   * takes the validator's `id` (a UUID) that the list gave, and answers 404 to a name.
+   */
   deleteValidator: {
     method: 'DELETE',
-    path: '/validators/{name}',
+    path: '/validators/{id}',
     scope: 'trust:delete',
   },
   /**

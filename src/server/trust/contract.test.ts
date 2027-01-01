@@ -67,6 +67,8 @@ describe('trustBase', () => {
   })
 })
 
+const ID = '3f2b8c1e-5d4a-4e6f-9a7b-1c2d3e4f5a6b'
+
 describe('TRUST_ROUTES', () => {
   it('builds every URL under the base from TRUST_ROUTES', () => {
     const base = 'https://app.getloopscale.com/v1/trust'
@@ -81,10 +83,10 @@ describe('TRUST_ROUTES', () => {
     expect(TRUST_ROUTES.guard.method).toBe('POST')
     expect(trustUrl(base, TRUST_ROUTES.testValidator)).toBe(`${base}/validators:test`)
     expect(trustUrl(base, TRUST_ROUTES.createValidator)).toBe(`${base}/validators`)
-    expect(trustUrl(base, TRUST_ROUTES.deleteValidator, { name: 'loopfactory-x' })).toBe(
-      `${base}/validators/loopfactory-x`,
+    expect(trustUrl(base, TRUST_ROUTES.deleteValidator, { id: ID })).toBe(
+      `${base}/validators/${ID}`,
     )
-    expect(() => trustUrl(base, TRUST_ROUTES.deleteValidator)).toThrow(/needs name/)
+    expect(() => trustUrl(base, TRUST_ROUTES.deleteValidator)).toThrow(/needs id/)
     expect(trustUrl(base, TRUST_ROUTES.sendConversation)).toBe(`${base}/conversations`)
     expect(trustUrl(base, TRUST_ROUTES.policyViolations)).toBe(`${base}/policy-violations`)
     expect(trustUrl(base, TRUST_ROUTES.themes)).toBe(`${base}/themes`)

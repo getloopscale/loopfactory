@@ -13,7 +13,10 @@ import type { TrustValidatorSpec } from './client'
 /** The mark of a validator the factory created. */
 export const FACTORY_VALIDATOR_PREFIX = 'loopfactory-'
 
-export type FactoryValidator = TrustValidatorSpec & {
+export type FactoryValidator = {
+  name: string
+  /** The RE2 pattern of the secret, with no flags. */
+  pattern: string
   /** A fake secret of the validator's kind, for `POST validators:test` and the unit tests. */
   sample: () => string
 }
@@ -36,65 +39,52 @@ export const FACTORY_VALIDATORS: readonly FactoryValidator[] = [
   {
     // The panel's machine keys: `lfk_` and 32 random bytes in base64url (`panel/machine-keys.ts`).
     name: `${FACTORY_VALIDATOR_PREFIX}machine-key`,
-    kind: 'regex',
     pattern: '\\blfk_[A-Za-z0-9_-]{43}',
-    action: 'mask',
     sample: () => fakeSecret('lfk_', BASE64URL, 43),
   },
   {
     // The LoopScale Console's keys: the LoopTrace and trust main and delete keys.
     name: `${FACTORY_VALIDATOR_PREFIX}console-key`,
-    kind: 'regex',
     pattern: '\\bloopscale_live_[A-Za-z0-9_-]{16,}',
-    action: 'mask',
     sample: () => fakeSecret('loopscale_live_', BASE64URL, 32),
   },
   {
     // A GitHub App installation token.
     name: `${FACTORY_VALIDATOR_PREFIX}github-installation-token`,
-    kind: 'regex',
     pattern: '\\bghs_[A-Za-z0-9]{36}\\b',
-    action: 'mask',
     sample: () => fakeSecret('ghs_', ALNUM, 36),
   },
   {
     // The E2B key the sandboxes run under.
     name: `${FACTORY_VALIDATOR_PREFIX}e2b-key`,
-    kind: 'regex',
     pattern: '\\be2b_[A-Za-z0-9]{20,}',
-    action: 'mask',
     sample: () => fakeSecret('e2b_', HEX, 40),
   },
   {
     // Anthropic: API keys, OAuth tokens of a Claude login (`factory/claude-token.ts`) and admin keys.
     name: `${FACTORY_VALIDATOR_PREFIX}anthropic-key`,
-    kind: 'regex',
     pattern: '\\bsk-ant-(?:api03|oat01|admin01)-[A-Za-z0-9_-]{60,}',
-    action: 'mask',
     sample: () => fakeSecret('sk-ant-api03-', BASE64URL, 95),
   },
   {
     // OpenRouter, which the LoopCode harness runs through.
     name: `${FACTORY_VALIDATOR_PREFIX}openrouter-key`,
-    kind: 'regex',
     pattern: '\\bsk-or-v1-[a-f0-9]{64}\\b',
-    action: 'mask',
     sample: () => fakeSecret('sk-or-v1-', HEX, 64),
   },
   {
     // OpenAI project and service-account keys, which the Codex harness runs under.
     name: `${FACTORY_VALIDATOR_PREFIX}openai-key`,
-    kind: 'regex',
     pattern: '\\bsk-(?:proj|svcacct)-[A-Za-z0-9_-]{20,}',
-    action: 'mask',
     sample: () => fakeSecret('sk-proj-', BASE64URL, 48),
   },
 ]
 
-/** The spec sent to the service: the declaration without its sample. */
-export const specOf = ({ name, kind, pattern, action }: FactoryValidator): TrustValidatorSpec => ({
+/**
+ * The validator sent to the service: the declaration without its sample, as a `regex-match` spec that replaces what
+ * it matches with the validator's name in brackets (`[loopfactory-machine-key]`), so a masked secret says what it was.
+ */
+export const specOf = ({ name, pattern }: FactoryValidator): TrustValidatorSpec => ({
   name,
-  kind,
-  pattern,
-  action,
+  spec: { kind: 'regex-match', pattern, action: 'modify', replacement: `[${name}]` },
 })
