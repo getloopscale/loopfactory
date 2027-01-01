@@ -20,7 +20,11 @@ import { loadPass } from '../trace/record'
 import type { PassEvent, PassTask } from '../trace/spans'
 import { claimSent } from '../trace/sent-store'
 
-import type { TrustConversation, TrustConversationMessage } from './client'
+import {
+  TRUST_CONVERSATION_SOURCE,
+  type TrustConversation,
+  type TrustConversationMessage,
+} from './client'
 import { trustDestination, type TrustEnv } from './contract'
 
 /** Where a conversation is kept in the factory. */
@@ -54,17 +58,45 @@ export function parseConversationId(
 
 const iso = (date: Date) => date.toISOString()
 
-function message(
-  role: TrustConversationMessage['role'],
-  content: string,
-  at?: Date,
-): TrustConversationMessage | undefined {
+/** One message before it is numbered: who said it, its redacted text, and what else is known of it. */
+type Said = {
+  role: TrustConversationMessage['role']
+  content: string
+  metadata?: Record<string, string | number>
+}
+
+function said(role: Said['role'], content: string, at?: Date, kind?: 'tool'): Said | undefined {
   const clean = redactSecrets(content).trim()
   if (!clean) return undefined
-  return { role, content: clean, ...(at ? { at: iso(at) } : {}) }
+  const metadata = { ...(kind ? { kind } : {}), ...(at ? { at: iso(at) } : {}) }
+  return { role, content: clean, ...(Object.keys(metadata).length ? { metadata } : {}) }
 }
 
 const present = <T>(value: T | undefined): value is T => value !== undefined
+
+/**
+ * The body `POST conversations` takes (#1961): `source` and `externalId` as the key a re-send updates, the start, and
+ * the messages numbered from 1. `context` (the channel, the end and the task) goes in the first message's metadata.
+ * Undefined when no message holds text.
+ */
+function conversation(
+  externalId: string,
+  startedAt: Date,
+  context: Record<string, string | number>,
+  messages: (Said | undefined)[],
+): TrustConversation | undefined {
+  const kept = messages.filter(present)
+  if (kept.length === 0) return undefined
+  return {
+    source: TRUST_CONVERSATION_SOURCE,
+    externalId,
+    startedAt: iso(startedAt),
+    messages: kept.map((m, i) => {
+      const metadata = i === 0 ? { ...context, ...m.metadata } : m.metadata
+      return { role: m.role, content: m.content, seq: i + 1, ...(metadata ? { metadata } : {}) }
+    }),
+  }
+}
 
 const taskMetadata = (owner: PassTask) => ({
   taskId: owner.id,
@@ -85,19 +117,14 @@ export function chatConversation(
   row: { id: string; createdAt: Date; updatedAt: Date },
   messages: { role: 'user' | 'assistant' | 'system'; parts: Record<string, unknown>[] }[],
 ): TrustConversation | undefined {
-  const kept = messages
-    .filter((m) => m.role !== 'system')
-    .map((m) => message(m.role === 'user' ? 'user' : 'assistant', chatText(m.parts)))
-    .filter(present)
-  if (kept.length === 0) return undefined
-  return {
-    id: conversationId('chat', row.id),
-    channel: 'assistant',
-    startedAt: iso(row.createdAt),
-    endedAt: iso(row.updatedAt),
-    metadata: { source: 'chat' },
-    messages: kept,
-  }
+  return conversation(
+    conversationId('chat', row.id),
+    row.createdAt,
+    { channel: 'assistant', endedAt: iso(row.updatedAt) },
+    messages
+      .filter((m) => m.role !== 'system')
+      .map((m) => said(m.role === 'user' ? 'user' : 'agent', chatText(m.parts))),
+  )
 }
 
 /** One message of the owner to a stopped task's agent and its answer, redacted. */
@@ -112,44 +139,49 @@ export function messageConversation(
   },
   owner: PassTask,
 ): TrustConversation | undefined {
-  const kept = [
-    message('user', row.text, row.createdAt),
-    message('assistant', row.answer ?? '', row.answeredAt ?? undefined),
-  ].filter(present)
-  if (kept.length === 0) return undefined
-  return {
-    id: conversationId('message', String(row.id)),
-    channel: 'agent-message',
-    startedAt: iso(row.createdAt),
-    endedAt: iso(row.answeredAt ?? row.createdAt),
-    metadata: { source: 'message', mode: row.mode, ...taskMetadata(owner) },
-    messages: kept,
-  }
+  return conversation(
+    conversationId('message', String(row.id)),
+    row.createdAt,
+    {
+      channel: 'agent-message',
+      endedAt: iso(row.answeredAt ?? row.createdAt),
+      mode: row.mode,
+      ...taskMetadata(owner),
+    },
+    [
+      said('user', row.text, row.createdAt),
+      said('agent', row.answer ?? '', row.answeredAt ?? undefined),
+    ],
+  )
 }
 
-/** What an agent pass said and did, step by step, as stored (already redacted, and redacted again here). */
+/**
+ * What an agent pass said and did, step by step, as stored (already redacted, and redacted again here). A tool call
+ * and its result are the agent's messages, marked `kind: 'tool'`.
+ */
 export function passConversation(
   run: { id: number; role: string; at: Date },
   owner: PassTask,
   events: PassEvent[],
 ): TrustConversation | undefined {
-  const kept = events
-    .map((e) => {
-      if (e.kind === 'message') return message('assistant', e.content, e.at)
-      if (e.kind === 'tool_use') return message('tool', `${e.tool ?? 'tool'}: ${e.content}`, e.at)
-      if (e.kind === 'tool_result') return message('tool', e.content, e.at)
+  return conversation(
+    conversationId('pass', String(run.id)),
+    events[0]?.at ?? run.at,
+    {
+      channel: 'agent-pass',
+      endedAt: iso(run.at),
+      role: run.role,
+      runId: run.id,
+      ...taskMetadata(owner),
+    },
+    events.map((e) => {
+      if (e.kind === 'message') return said('agent', e.content, e.at)
+      if (e.kind === 'tool_use')
+        return said('agent', `${e.tool ?? 'tool'}: ${e.content}`, e.at, 'tool')
+      if (e.kind === 'tool_result') return said('agent', e.content, e.at, 'tool')
       return undefined
-    })
-    .filter(present)
-  if (kept.length === 0) return undefined
-  return {
-    id: conversationId('pass', String(run.id)),
-    channel: 'agent-pass',
-    startedAt: iso(events[0]?.at ?? run.at),
-    endedAt: iso(run.at),
-    metadata: { source: 'pass', role: run.role, runId: run.id, ...taskMetadata(owner) },
-    messages: kept,
-  }
+    }),
+  )
 }
 
 /** What the sweep and the job read and write, so they are tested without a database. */

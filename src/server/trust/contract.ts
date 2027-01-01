@@ -79,11 +79,11 @@ export const TRUST_ROUTES = {
     sends: ['direction', 'content'],
     reads: ['action', 'content', 'code', 'policy', 'reason'],
   },
-  /** Runs a validator's spec on a sample before it is created (#1958). */
+  /** Runs a validator's spec on a sample before it is created (#1958); it changes nothing, so it needs `trust:read`. */
   testValidator: {
     method: 'POST',
     path: '/validators:test',
-    scope: 'trust:write',
+    scope: 'trust:read',
     sends: ['spec', 'content', 'direction'],
     reads: ['valid', 'result'],
   },
@@ -111,7 +111,7 @@ export const TRUST_ROUTES = {
     method: 'POST',
     path: '/conversations',
     scope: 'trust:write',
-    sends: ['id', 'channel', 'startedAt', 'endedAt', 'metadata', 'messages'],
+    sends: ['source', 'externalId', 'startedAt', 'messages'],
   },
   /** The policy violations the trust layer recorded in the workspace's conversations (#1959), never their text. */
   policyViolations: {

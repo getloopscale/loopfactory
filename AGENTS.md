@@ -860,7 +860,9 @@ validators:test` matched each one's sample, and deletes the `loopfactory-` ones 
   each recorded pass. The `trust-conversations` cron (`trust/conversations.ts`) queues one `send-conversation` job
   for each, never the run, and records it in `trace_sent` under `trustDestination`, the console's host and a
   fingerprint of the key, so a second sweep queues nothing and another tenant gets the last 30 days again. Every text is
-  redacted before it leaves; a wait or an outage gives the record back for the next sweep. The panel's Trust page
+  redacted before it leaves. The body is the document's strict one (#1961): `source` `loopfactory` and `externalId`
+  (the conversation id) as the key a re-send updates, `startedAt`, and `messages` of `user` or `agent` numbered by
+  `seq` from 1; the channel, the end and the task go in the first message's `metadata`. A wait or an outage gives the record back for the next sweep. The panel's Trust page
   (`panel/trust-board.ts`) reads `policy-violations`, `themes` and `trends`, links a violation to its task by the
   conversation id it names (`loopfactory:<source>:<id>`) and says `unknown` with why when the layer does not answer.
   No route needs `trust:content`: the factory never reads conversation text back.

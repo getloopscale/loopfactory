@@ -23,12 +23,10 @@ import job from '../jobs/send-conversation'
 
 const input = { source: 'pass', id: '11', key: 'trust-pass-11' } as const
 const CONVERSATION = {
-  id: 'loopfactory:pass:11',
-  channel: 'agent-pass',
+  source: 'loopfactory',
+  externalId: 'loopfactory:pass:11',
   startedAt: '2026-12-30T10:00:00.000Z',
-  endedAt: '2026-12-30T10:09:00.000Z',
-  metadata: { source: 'pass' },
-  messages: [{ role: 'assistant', content: 'done' }],
+  messages: [{ role: 'agent', content: 'done', seq: 1 }],
 }
 const run = () => job.handler({ input } as never)
 

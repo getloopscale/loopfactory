@@ -23,6 +23,97 @@ const FAKE_GITHUB = `ghp_${'A1b2C3d4E5'.repeat(4)}`
 const OWNER = { id: 9, repository: 'o/r', issueNumber: 42 }
 const at = (minute: number) => new Date(Date.UTC(2026, 11, 30, 10, minute))
 
+/**
+ * The body of `POST conversations` as the trust layer's published document declares it, by the issue's reading of it
+ * (#1961): strict, requiring `source`, `externalId`, `startedAt` and `messages`, each message strict too and
+ * `{ role: 'user' | 'agent', content, seq, metadata? }`. What is wrong with a body, empty when nothing.
+ */
+function conversationBodyProblems(body: unknown): string[] {
+  const problems: string[] = []
+  const strict = (value: unknown, where: string, required: string[], optional: string[] = []) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      problems.push(`${where} is not an object`)
+      return {} as Record<string, unknown>
+    }
+    const object = value as Record<string, unknown>
+    for (const key of required) if (!(key in object)) problems.push(`${where} lacks ${key}`)
+    for (const key of Object.keys(object)) {
+      if (![...required, ...optional].includes(key)) problems.push(`${where} has ${key}`)
+    }
+    return object
+  }
+  const top = strict(body, 'the body', ['source', 'externalId', 'startedAt', 'messages'])
+  for (const key of ['source', 'externalId', 'startedAt'] as const) {
+    if (key in top && (typeof top[key] !== 'string' || !top[key]))
+      problems.push(`${key} is not a string`)
+  }
+  if (!Array.isArray(top.messages) || top.messages.length === 0) problems.push('messages is empty')
+  else {
+    top.messages.forEach((m: unknown, i) => {
+      const where = `message ${i}`
+      const message = strict(m, where, ['role', 'content', 'seq'], ['metadata'])
+      if (message.role !== 'user' && message.role !== 'agent')
+        problems.push(`${where} role ${String(message.role)}`)
+      if (typeof message.content !== 'string') problems.push(`${where} content is not a string`)
+      if (!Number.isInteger(message.seq)) problems.push(`${where} seq is not an integer`)
+      if ('metadata' in message && (typeof message.metadata !== 'object' || !message.metadata)) {
+        problems.push(`${where} metadata is not an object`)
+      }
+    })
+  }
+  return problems
+}
+
+describe('the body of POST conversations (#1961)', () => {
+  const chat = () =>
+    chatConversation({ id: 'c1', createdAt: at(0), updatedAt: at(5) }, [
+      { role: 'user', parts: [{ type: 'text', text: 'hi' }] },
+      { role: 'assistant', parts: [{ type: 'text', text: 'hello' }] },
+    ])
+  const message = () =>
+    messageConversation(
+      { id: 3, text: 'why?', answer: 'tests', mode: 'ask', createdAt: at(0), answeredAt: at(2) },
+      OWNER,
+    )
+  const pass = () =>
+    passConversation({ id: 11, role: 'builder', at: at(9) }, OWNER, [
+      { seq: 1, kind: 'message', tool: null, content: 'reading', at: at(1) },
+      { seq: 2, kind: 'tool_use', tool: 'Bash', content: 'ls', at: at(2) },
+      { seq: 3, kind: 'tool_result', tool: 'Bash', content: 'src', at: at(3) },
+    ])
+
+  it.each([
+    ['a chat', chat],
+    ['an exchange with a stopped agent', message],
+    ["a pass's transcript", pass],
+  ])('%s is a body the document accepts', (_, build) => {
+    expect(conversationBodyProblems(JSON.parse(JSON.stringify(build())))).toEqual([])
+  })
+
+  it('the check refuses the body the factory sent before, which production answered 422', () => {
+    expect(
+      conversationBodyProblems({
+        id: 'loopfactory:chat:c1',
+        channel: 'assistant',
+        startedAt: at(0).toISOString(),
+        endedAt: at(5).toISOString(),
+        metadata: { source: 'chat' },
+        messages: [{ role: 'assistant', content: 'hello' }],
+      }),
+    ).toEqual([
+      'the body lacks source',
+      'the body lacks externalId',
+      'the body has id',
+      'the body has channel',
+      'the body has endedAt',
+      'the body has metadata',
+      'message 0 lacks seq',
+      'message 0 role assistant',
+      'message 0 seq is not an integer',
+    ])
+  })
+})
+
 describe('the conversation payloads (#1959)', () => {
   it('builds a chat with its user and assistant texts, without system messages or tool parts', () => {
     const conversation = chatConversation({ id: 'c1', createdAt: at(0), updatedAt: at(5) }, [
@@ -37,14 +128,17 @@ describe('the conversation payloads (#1959)', () => {
       },
     ])
     expect(conversation).toEqual({
-      id: 'loopfactory:chat:c1',
-      channel: 'assistant',
+      source: 'loopfactory',
+      externalId: 'loopfactory:chat:c1',
       startedAt: at(0).toISOString(),
-      endedAt: at(5).toISOString(),
-      metadata: { source: 'chat' },
       messages: [
-        { role: 'user', content: 'how many tasks failed?' },
-        { role: 'assistant', content: 'Two.' },
+        {
+          role: 'user',
+          content: 'how many tasks failed?',
+          seq: 1,
+          metadata: { channel: 'assistant', endedAt: at(5).toISOString() },
+        },
+        { role: 'agent', content: 'Two.', seq: 2 },
       ],
     })
     expect(chatConversation({ id: 'c2', createdAt: at(0), updatedAt: at(1) }, [])).toBeUndefined()
@@ -64,14 +158,30 @@ describe('the conversation payloads (#1959)', () => {
         OWNER,
       ),
     ).toEqual({
-      id: 'loopfactory:message:3',
-      channel: 'agent-message',
+      source: 'loopfactory',
+      externalId: 'loopfactory:message:3',
       startedAt: at(0).toISOString(),
-      endedAt: at(2).toISOString(),
-      metadata: { source: 'message', mode: 'ask', taskId: 9, repository: 'o/r', issue: 42 },
       messages: [
-        { role: 'user', content: 'why did it stop?', at: at(0).toISOString() },
-        { role: 'assistant', content: 'the tests failed', at: at(2).toISOString() },
+        {
+          role: 'user',
+          content: 'why did it stop?',
+          seq: 1,
+          metadata: {
+            channel: 'agent-message',
+            endedAt: at(2).toISOString(),
+            mode: 'ask',
+            taskId: 9,
+            repository: 'o/r',
+            issue: 42,
+            at: at(0).toISOString(),
+          },
+        },
+        {
+          role: 'agent',
+          content: 'the tests failed',
+          seq: 2,
+          metadata: { at: at(2).toISOString() },
+        },
       ],
     })
   })
@@ -84,17 +194,35 @@ describe('the conversation payloads (#1959)', () => {
       { seq: 4, kind: 'cost', tool: null, content: '0.1', at: at(4) },
     ])
     expect(conversation).toMatchObject({
-      id: 'loopfactory:pass:11',
-      channel: 'agent-pass',
+      source: 'loopfactory',
+      externalId: 'loopfactory:pass:11',
       startedAt: at(1).toISOString(),
-      endedAt: at(9).toISOString(),
-      metadata: { source: 'pass', role: 'builder', runId: 11, taskId: 9, issue: 42 },
     })
-    expect(conversation?.messages.map((m) => [m.role, m.content])).toEqual([
-      ['assistant', 'reading the code'],
-      ['tool', 'Bash: ls'],
-      ['tool', 'src'],
-    ])
+    expect(conversation?.messages[0]?.metadata).toMatchObject({
+      channel: 'agent-pass',
+      endedAt: at(9).toISOString(),
+      role: 'builder',
+      runId: 11,
+      taskId: 9,
+      issue: 42,
+    })
+    expect(conversation?.messages.map((m) => [m.seq, m.role, m.content, m.metadata?.kind])).toEqual(
+      [
+        [1, 'agent', 'reading the code', undefined],
+        [2, 'agent', 'Bash: ls', 'tool'],
+        [3, 'agent', 'src', 'tool'],
+      ],
+    )
+  })
+
+  it('keeps source and externalId, the key a re-send updates, the same for the same conversation', () => {
+    const row = { id: 'c1', createdAt: at(0), updatedAt: at(5) }
+    const first = chatConversation(row, [{ role: 'user', parts: [{ type: 'text', text: 'hi' }] }])!
+    const later = chatConversation({ ...row, updatedAt: at(40) }, [
+      { role: 'user', parts: [{ type: 'text', text: 'hi' }] },
+      { role: 'assistant', parts: [{ type: 'text', text: 'hello' }] },
+    ])!
+    expect([later.source, later.externalId]).toEqual([first.source, first.externalId])
   })
 
   it('reads back the source and id of a conversation the factory sent, and nothing else', () => {
@@ -155,19 +283,12 @@ describe('a conversation holding a token (#1959)', () => {
       expect(body).not.toContain(FAKE_GITHUB)
       expect(body).not.toContain(TOKEN)
       expect(body).toContain('[redacted]')
-      expect(Object.keys(JSON.parse(body) as object).sort()).toEqual([
-        'channel',
-        'endedAt',
-        'id',
-        'messages',
-        'metadata',
-        'startedAt',
-      ])
+      expect(conversationBodyProblems(JSON.parse(body))).toEqual([])
     }
     expect(JSON.parse(bodies[0]!)).toMatchObject({
       messages: [
-        { role: 'user', content: 'my token is [redacted], keep it' },
-        { role: 'assistant' },
+        { role: 'user', content: 'my token is [redacted], keep it', seq: 1 },
+        { role: 'agent', seq: 2 },
       ],
     })
   })
