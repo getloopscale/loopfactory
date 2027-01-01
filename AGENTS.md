@@ -461,10 +461,10 @@ reads that file, not a convention.
   adds `from` and `sha` to a builder's `push` event (`notePushed`, marked `builder`); `passCommitsOf` in
   `scoring/pass-change.ts` takes the one such push between the pass and the next builder or merger pass, and
   `comparedChange` on GitHub reads it. A push from before #2041, none, or more than one is said to be unavailable,
-  never read from the task's head, its pull request or what came after. A judge on a text model is a one-round assistant with no tools and no knowledge
-  (`SCORER_SPECS` in `scoring/judge.ts`, on `FACTORY_SCORER_MODEL` or the coordinator's model), and `parseVerdict`
-  reads `{"label","reason","cause"}` with a label of the scorer's own; anything else, a failing label with no cause
-  included, is an `error` verdict. A judge
+  never read from the task's head, its pull request or what came after. A judge on a text model is a one-round
+  assistant with no tools and no knowledge (`SCORER_SPECS` in `scoring/judge.ts`, on `FACTORY_SCORER_MODEL` or the
+  coordinator's model), and `parseVerdict` reads `{"label","reason","cause"}` with a label of the scorer's own;
+  anything else, a failing label with no cause included, is an `error` verdict. A judge
   on `openai/gpt-6-luna` (`DECISIONS_JUDGE_MODEL`, the default for `efficiency` and `task_compliance`, over
   `FACTORY_SCORER_MODEL`; `defaultJudgeModel` in `judge-model.ts`) is OpenAI's Decisions API (`scoring/decisions.ts`,
   #1706) with `OPENAI_DECISIONS_API_KEY`: one `choice` question built from `scorerInstructions` (its label list turned
