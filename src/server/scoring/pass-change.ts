@@ -63,11 +63,11 @@ export function passCommitsOf(history: TaskHistory, run: Pick<PassRun, 'at'>): P
   if (builders.length > 0) {
     return { kind: 'none', reason: 'the push of this pass did not record a pushed commit' }
   }
-  if (
-    pushes.some(
-      (event) => record(event.detail).builder === undefined && !('sha' in record(event.detail)),
-    )
-  ) {
+  // A task none of whose pushes recorded its commits ran before the factory recorded them.
+  const recorded = history.stages.some(
+    (event) => event.stage === 'push' && 'sha' in record(event.detail),
+  )
+  if (pushes.length > 0 && !recorded) {
     return {
       kind: 'none',
       reason: 'this pass was pushed before the factory recorded the commits of a push',

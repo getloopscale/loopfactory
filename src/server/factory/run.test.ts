@@ -2027,3 +2027,123 @@ describe('a push to an open pull request of a repository that keeps its merge', 
     expect(held()).toBe(0)
   })
 })
+
+describe('which pushes are a builder pass its own (#2041)', () => {
+  /** A run whose every step is stubbed, recording the detail of each push it asks for. */
+  function stubbed(over: Record<string, unknown> = {}) {
+    const pushes: Record<string, unknown>[] = []
+    const run = Object.create(Run.prototype) as Record<string, unknown>
+    const chain = { set: () => ({ where: async () => {} }) }
+    Object.assign(run, {
+      c: {
+        taskId: 1,
+        deps: { db: { update: () => chain } },
+        row: { repository: 'o/r', issueNumber: 7 },
+        issue: { title: 'T', body: '' },
+        branch: 'factory/7',
+        state: { current: 'build' },
+      },
+      builder: { name: 'fake-builder', resume: async () => ({}) },
+      commitAndPush: async (_message: string, detail: Record<string, unknown>) => {
+        pushes.push(detail)
+        return 'pushed1'
+      },
+      mergeWithoutAgent: async () => undefined,
+      installProject: async () => {},
+      planChange: async () => {},
+      firstPass: async () => ({ ok: true, summary: 'done', costUsd: 1 }),
+      settle: async () => ({ ok: true, summary: 'done', costUsd: 1 }),
+      agentTimeout: async () => 1000,
+      keepLearned: async () => {},
+      keepGaps: async () => {},
+      askIfAsked: async () => {},
+      unreviewedHeadLeftAsItIs: async () => false,
+      closedPullRequestContinued: async () => undefined,
+      answeredWithNoChange: async () => undefined,
+      resolvedAlready: async () => undefined,
+      startedFromBranch: async () => false,
+      hasNothingToCommit: async () => false,
+      firstMessage: () => 'T',
+      ...over,
+    })
+    return { run: run as Record<string, (...args: unknown[]) => Promise<unknown>>, pushes }
+  }
+
+  it('marks the push of a first build', async () => {
+    const { run, pushes } = stubbed()
+    expect(await run.start!()).toEqual({ sha: 'pushed1' })
+    expect(pushes).toEqual([expect.objectContaining({ builder: true })])
+  })
+
+  it('marks the push of a rework', async () => {
+    const { run, pushes } = stubbed()
+    expect(await run.rework!(2, [], [])).toBe('pushed1')
+    expect(pushes).toEqual([expect.objectContaining({ builder: true, rework: true, attempt: 2 })])
+  })
+
+  it('marks the push that keeps the work of a builder cut at its time limit', async () => {
+    const { run, pushes } = stubbed()
+    await expect(
+      run.failUnfinished!(
+        { ok: false, timedOut: true, summary: 'cut' },
+        'the agent did not finish',
+      ),
+    ).rejects.toThrow(/kept in commit pushed1/)
+    expect(pushes).toEqual([{ timedOut: true, builder: true }])
+  })
+
+  it('never marks the push of the automatic fixes, though they follow a builder pass', async () => {
+    const backend = new FakeBackend((command) =>
+      command.includes('write-tree')
+        ? { stdout: 'tree1\n' }
+        : command.includes('status --porcelain')
+          ? { stdout: ' M src/a.ts\n' }
+          : {},
+    )
+    const { run, pushes } = stubbed({
+      c: {
+        taskId: 1,
+        deps: { db: {}, sandbox: {} },
+        row: { repository: 'o/r', issueNumber: 7 },
+        issue: { title: 'T', body: '' },
+        repo: { fixes: ['pnpm format'] },
+        branch: 'factory/7',
+        state: { current: 'build' },
+      },
+      sandbox: { backend },
+      repoDir: '/work/repo',
+    })
+    expect(await run.applyFixes!('built1', { attempt: 1 })).toMatchObject({
+      sha: 'pushed1',
+      fixedFrom: 'built1',
+    })
+    expect(pushes).toHaveLength(1)
+    expect(pushes[0]).toMatchObject({ attempt: 1, fixes: expect.any(Array) })
+    expect(pushes[0]).not.toHaveProperty('builder')
+  })
+
+  it('never marks the push of the factory merging the base, which no builder made', async () => {
+    const { run, pushes } = stubbed({
+      c: {
+        taskId: 1,
+        deps: { db: {} },
+        row: { repository: 'o/r', issueNumber: 7 },
+        issue: { title: 'T', body: '' },
+        repo: {},
+        branch: 'factory/7',
+        state: { current: 'build' },
+      },
+      baseSha: 'base000',
+      integrateHead: async (_head: string, _attempt: number, detail: Record<string, unknown>) => ({
+        sha: await (run.commitAndPush as (m: string, d: object) => Promise<string>)(
+          'Merge',
+          detail,
+        ),
+        resolved: false,
+      }),
+    })
+    expect(await run.mergeBase!()).toBe('pushed1')
+    expect(pushes).toEqual([{ mergeBase: 'base000' }])
+    expect(pushes[0]).not.toHaveProperty('builder')
+  })
+})

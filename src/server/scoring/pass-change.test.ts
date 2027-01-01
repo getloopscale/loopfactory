@@ -104,6 +104,18 @@ describe('passCommitsOf (#2041)', () => {
     })
   })
 
+  it('never calls a failed push of a task that records commits a push from before they were recorded', () => {
+    const failedFix: TaskHistory = {
+      ...history,
+      stages: [push(0, { builder: true, from: A, sha: B }), push(6, { fixes: ['format'] })],
+      passes: [pass(-1), pass(5)],
+    }
+    expect(passCommitsOf(failedFix, { at: minute(5) })).toMatchObject({
+      kind: 'none',
+      reason: expect.stringMatching(/no push of this pass is recorded/),
+    })
+  })
+
   it('says a builder push that never recorded its commit is unavailable', () => {
     const failed: TaskHistory = { ...history, stages: [push(2, { builder: true })] }
     expect(passCommitsOf(failed, { at: minute(1) })).toMatchObject({
