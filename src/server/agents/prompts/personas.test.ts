@@ -39,6 +39,18 @@ describe('personas', () => {
     expect(givenPlanPrompt(issue, plan, 'codex')).toContain(clause!)
   })
 
+  it('tells the builder not to repeat work that cannot change the result', () => {
+    const clause = PERSONAS.builder.never.find((n) =>
+      n.startsWith('repeat work that cannot change'),
+    )
+    expect(clause).toBeDefined()
+    expect(clause).toContain('with nothing changed since')
+    expect(clause).toContain('go on after the work is done')
+    const plan = { files: [], order: [], risks: [], proof: [], outOfScope: [] }
+    expect(buildPrompt(issue)).toContain(clause!)
+    expect(givenPlanPrompt(issue, plan, 'codex')).toContain(clause!)
+  })
+
   it('opens every prompt of a role with the preamble of the role', () => {
     const plan = { files: [], order: [], risks: [], proof: [], outOfScope: [] }
     const starts: [string, string][] = [
