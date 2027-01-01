@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { sendTrustConversation } from './client'
-import { trustDestination } from './contract'
+import { TRUST_ROUTES, trustDestination } from './contract'
 import {
   CHAT_IDLE_MS,
   chatConversation,
@@ -20,7 +20,6 @@ import {
 
 const TOKEN = 'loopscale_live_s3cr3tvalue0123456789'
 const FAKE_GITHUB = `ghp_${'A1b2C3d4E5'.repeat(4)}`
-const OWNER = { id: 9, repository: 'o/r', issueNumber: 42 }
 const at = (minute: number) => new Date(Date.UTC(2026, 11, 30, 10, minute))
 
 describe('the conversation payloads (#1959)', () => {
@@ -37,64 +36,136 @@ describe('the conversation payloads (#1959)', () => {
       },
     ])
     expect(conversation).toEqual({
-      id: 'loopfactory:chat:c1',
-      channel: 'assistant',
+      source: 'loopfactory',
+      externalId: 'loopfactory:chat:c1',
       startedAt: at(0).toISOString(),
-      endedAt: at(5).toISOString(),
-      metadata: { source: 'chat' },
       messages: [
-        { role: 'user', content: 'how many tasks failed?' },
-        { role: 'assistant', content: 'Two.' },
+        { role: 'user', content: 'how many tasks failed?', seq: 1 },
+        { role: 'agent', content: 'Two.', seq: 2 },
       ],
     })
     expect(chatConversation({ id: 'c2', createdAt: at(0), updatedAt: at(1) }, [])).toBeUndefined()
   })
 
-  it('builds an exchange with a stopped agent, naming its task', () => {
+  it('builds an exchange with a stopped agent, each message with when it was said', () => {
     expect(
-      messageConversation(
-        {
-          id: 3,
-          text: 'why did it stop?',
-          answer: 'the tests failed',
-          mode: 'ask',
-          createdAt: at(0),
-          answeredAt: at(2),
-        },
-        OWNER,
-      ),
+      messageConversation({
+        id: 3,
+        text: 'why did it stop?',
+        answer: 'the tests failed',
+        createdAt: at(0),
+        answeredAt: at(2),
+      }),
     ).toEqual({
-      id: 'loopfactory:message:3',
-      channel: 'agent-message',
+      source: 'loopfactory',
+      externalId: 'loopfactory:message:3',
       startedAt: at(0).toISOString(),
-      endedAt: at(2).toISOString(),
-      metadata: { source: 'message', mode: 'ask', taskId: 9, repository: 'o/r', issue: 42 },
       messages: [
-        { role: 'user', content: 'why did it stop?', at: at(0).toISOString() },
-        { role: 'assistant', content: 'the tests failed', at: at(2).toISOString() },
+        {
+          role: 'user',
+          content: 'why did it stop?',
+          seq: 1,
+          metadata: { at: at(0).toISOString() },
+        },
+        {
+          role: 'agent',
+          content: 'the tests failed',
+          seq: 2,
+          metadata: { at: at(2).toISOString() },
+        },
       ],
     })
   })
 
   it("builds a pass's transcript from its steps, leaving out cost and error steps", () => {
-    const conversation = passConversation({ id: 11, role: 'builder', at: at(9) }, OWNER, [
+    const conversation = passConversation({ id: 11, at: at(9) }, [
       { seq: 1, kind: 'message', tool: null, content: 'reading the code', at: at(1) },
       { seq: 2, kind: 'tool_use', tool: 'Bash', content: 'ls', at: at(2) },
       { seq: 3, kind: 'tool_result', tool: 'Bash', content: 'src', at: at(3) },
       { seq: 4, kind: 'cost', tool: null, content: '0.1', at: at(4) },
     ])
-    expect(conversation).toMatchObject({
-      id: 'loopfactory:pass:11',
-      channel: 'agent-pass',
+    expect(conversation).toEqual({
+      source: 'loopfactory',
+      externalId: 'loopfactory:pass:11',
       startedAt: at(1).toISOString(),
-      endedAt: at(9).toISOString(),
-      metadata: { source: 'pass', role: 'builder', runId: 11, taskId: 9, issue: 42 },
+      messages: [
+        {
+          role: 'agent',
+          content: 'reading the code',
+          seq: 1,
+          metadata: { at: at(1).toISOString() },
+        },
+        {
+          role: 'agent',
+          content: 'Bash: ls',
+          seq: 2,
+          metadata: { at: at(2).toISOString(), kind: 'tool' },
+        },
+        {
+          role: 'agent',
+          content: 'src',
+          seq: 3,
+          metadata: { at: at(3).toISOString(), kind: 'tool' },
+        },
+      ],
     })
-    expect(conversation?.messages.map((m) => [m.role, m.content])).toEqual([
-      ['assistant', 'reading the code'],
-      ['tool', 'Bash: ls'],
-      ['tool', 'src'],
-    ])
+  })
+
+  it('numbers only the messages that hold text once redacted', () => {
+    const conversation = messageConversation({
+      id: 4,
+      text: '   ',
+      answer: 'still here',
+      createdAt: at(0),
+      answeredAt: at(1),
+    })
+    expect(conversation?.messages.map((m) => [m.seq, m.content])).toEqual([[1, 'still here']])
+  })
+
+  it('keeps source and externalId the same when a conversation is built again, so a re-ingest updates it', () => {
+    const first = chatConversation({ id: 'c1', createdAt: at(0), updatedAt: at(5) }, [
+      { role: 'user', parts: [{ type: 'text', text: 'one' }] },
+    ])!
+    const later = chatConversation({ id: 'c1', createdAt: at(0), updatedAt: at(50) }, [
+      { role: 'user', parts: [{ type: 'text', text: 'one' }] },
+      { role: 'assistant', parts: [{ type: 'text', text: 'two' }] },
+    ])!
+    expect([later.source, later.externalId]).toEqual([first.source, first.externalId])
+  })
+
+  // The body POST conversations takes (#1961): strict, `source`, `externalId`, `startedAt` and `messages` required,
+  // each message `{ role: 'user' | 'agent', content, seq, metadata? }`. The recorded document is #2039.
+  it('builds every body in the shape POST conversations takes, and only the fields TRUST_ROUTES says it sends', () => {
+    const bodies = [
+      chatConversation({ id: 'c1', createdAt: at(0), updatedAt: at(5) }, [
+        { role: 'user', parts: [{ type: 'text', text: 'hi' }] },
+        { role: 'assistant', parts: [{ type: 'text', text: 'hello' }] },
+      ]),
+      messageConversation({
+        id: 3,
+        text: 'why?',
+        answer: 'because',
+        createdAt: at(0),
+        answeredAt: at(1),
+      }),
+      passConversation({ id: 11, at: at(9) }, [
+        { seq: 1, kind: 'tool_use', tool: 'Bash', content: 'ls', at: at(2) },
+      ]),
+    ]
+    for (const body of bodies) {
+      expect(Object.keys(body!).sort()).toEqual([...TRUST_ROUTES.sendConversation.sends].sort())
+      expect(body!.source).toBe('loopfactory')
+      expect(typeof body!.externalId).toBe('string')
+      expect(new Date(body!.startedAt).toISOString()).toBe(body!.startedAt)
+      body!.messages.forEach((m, i) => {
+        expect(['content', 'metadata', 'role', 'seq']).toEqual(
+          expect.arrayContaining(Object.keys(m)),
+        )
+        expect(['user', 'agent']).toContain(m.role)
+        expect(m.content).not.toBe('')
+        expect(m.seq).toBe(i + 1)
+      })
+    }
   })
 
   it('reads back the source and id of a conversation the factory sent, and nothing else', () => {
@@ -137,17 +208,13 @@ describe('a conversation holding a token (#1959)', () => {
       { role: 'user', parts: [{ type: 'text', text: `my token is ${FAKE_GITHUB}, keep it` }] },
       { role: 'assistant', parts: [{ type: 'text', text: `Authorization: Bearer ${TOKEN}` }] },
     ])!
-    const message = messageConversation(
-      {
-        id: 1,
-        text: `use ${FAKE_GITHUB}`,
-        answer: null,
-        mode: 'guide',
-        createdAt: at(0),
-        answeredAt: at(1),
-      },
-      OWNER,
-    )!
+    const message = messageConversation({
+      id: 1,
+      text: `use ${FAKE_GITHUB}`,
+      answer: null,
+      createdAt: at(0),
+      answeredAt: at(1),
+    })!
     await sendTrustConversation(chat, { env })
     await sendTrustConversation(message, { env })
     expect(bodies).toHaveLength(2)
@@ -156,18 +223,16 @@ describe('a conversation holding a token (#1959)', () => {
       expect(body).not.toContain(TOKEN)
       expect(body).toContain('[redacted]')
       expect(Object.keys(JSON.parse(body) as object).sort()).toEqual([
-        'channel',
-        'endedAt',
-        'id',
+        'externalId',
         'messages',
-        'metadata',
+        'source',
         'startedAt',
       ])
     }
     expect(JSON.parse(bodies[0]!)).toMatchObject({
       messages: [
-        { role: 'user', content: 'my token is [redacted], keep it' },
-        { role: 'assistant' },
+        { role: 'user', content: 'my token is [redacted], keep it', seq: 1 },
+        { role: 'agent', seq: 2 },
       ],
     })
   })
