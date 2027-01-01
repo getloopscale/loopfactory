@@ -3,6 +3,7 @@ import { codexCost, type CodexUsage } from './codex-cost'
 import {
   isSafeName,
   assertSafeName,
+  CODEX_DEFAULT_MODEL,
   codexAuthPreference,
   type HarnessOptions,
 } from './engine-models'
@@ -119,7 +120,9 @@ export function codexHarness(
 ): CodingHarness {
   let login: CodexLogin | undefined
   // Both are checked here because they end up in a command line, whatever put them there.
-  const model = options.model ? ` -m ${assertSafeName(options.model, 'model')}` : ''
+  // Codex's stream does not name the model it ran on, so a pass nobody chose one for is told the default (#2042).
+  const chosen = assertSafeName(options.model || CODEX_DEFAULT_MODEL, 'model')
+  const model = ` -m ${chosen}`
   const effort = options.effort
     ? ` -c model_reasoning_effort=${assertSafeName(options.effort, 'effort')}`
     : ''
@@ -186,7 +189,7 @@ export function codexHarness(
   async function invoke(backend: SandboxBackend, input: HarnessInput, resume: string) {
     if (!input.live || !watched(backend, input)) {
       const result = await once(backend, input, input.prompt, resume)
-      return parseCodexResult(result.exitCode, result.stdout, result.stderr, options.model)
+      return parseCodexResult(result.exitCode, result.stdout, result.stderr, chosen)
     }
     return invokeLive(backend, input, input.live, resume)
   }
@@ -240,7 +243,7 @@ export function codexHarness(
           const id = threadOf(line)
           if (id) session = id
         })
-        const parsed = parseCodexResult(run.exitCode, run.stdout, run.stderr, options.model, usage)
+        const parsed = parseCodexResult(run.exitCode, run.stdout, run.stderr, chosen, usage)
         session = parsed.sessionId ?? session
         if (cancelled) {
           over = true
@@ -263,7 +266,7 @@ export function codexHarness(
   return {
     name: 'codex',
     sessionFolder: CODEX_SESSION_FOLDER,
-    ...(options.model ? { model: options.model } : {}),
+    model: chosen,
     ...(options.effort ? { effort: options.effort } : {}),
 
     async egress(): Promise<EgressRule[]> {
