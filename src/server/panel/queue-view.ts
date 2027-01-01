@@ -1,8 +1,8 @@
-import { and, desc, eq, inArray, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 
 import type { QueueView } from '../../shared/panel'
 import type { Database } from '../db'
-import { schedulerDecision } from '../db/schema'
+import { finding, schedulerDecision, task } from '../db/schema'
 import { readRecordedOrders } from '../scheduler/facts'
 
 /** A queued task the scheduler has not looked at, and whose run is not in the line. */
@@ -49,17 +49,63 @@ async function verdicts(db: Database, taskIds: number[]): Promise<Map<number, Re
   )
 }
 
+type FoundStall = { taskId: number; detail: string }
+
+/**
+ * Why each task's run does not start: the open finding of its own queued run first, since it names that run, then
+ * the open finding of its repository's queue. A task with neither has no entry.
+ */
+export function stallOf(own: FoundStall[], repository: FoundStall[]): Map<number, string> {
+  const stalls = new Map<number, string>()
+  for (const f of [...own, ...repository]) if (!stalls.has(f.taskId)) stalls.set(f.taskId, f.detail)
+  return stalls
+}
+
+/** The open supervisor findings that say why the runs of these tasks do not start (#2026). */
+async function stalls(db: Database, taskIds: number[]): Promise<Map<number, string>> {
+  const [own, repository] = await Promise.all([
+    db
+      .select({ taskId: finding.taskId, detail: finding.detail })
+      .from(finding)
+      .where(
+        and(
+          eq(finding.subject, 'queued_run'),
+          isNull(finding.resolvedAt),
+          inArray(finding.taskId, taskIds),
+        ),
+      ),
+    db
+      .select({ taskId: task.id, detail: finding.detail })
+      .from(task)
+      .innerJoin(
+        finding,
+        and(
+          eq(finding.ref, task.repository),
+          eq(finding.subject, 'queue'),
+          isNull(finding.resolvedAt),
+        ),
+      )
+      .where(inArray(task.id, taskIds)),
+  ])
+  return stallOf(
+    own.flatMap((f) => (f.taskId === null ? [] : [{ taskId: f.taskId, detail: f.detail }])),
+    repository,
+  )
+}
+
 /** What a queued card shows of its place in the line: where it is, why, and whether its issue is ready. */
 export async function queueViews(db: Database, taskIds: number[]): Promise<Map<number, QueueView>> {
   if (taskIds.length === 0) return new Map()
-  const [places, orders, ready] = await Promise.all([
+  const [places, orders, ready, stalled] = await Promise.all([
     positions(db, taskIds),
     readRecordedOrders(db, taskIds),
     verdicts(db, taskIds),
+    stalls(db, taskIds),
   ])
   return new Map(
     taskIds.map((id) => {
       const order = orders.get(id)
+      const stall = stalled.get(id)
       return [
         id,
         {
@@ -68,6 +114,7 @@ export async function queueViews(db: Database, taskIds: number[]): Promise<Map<n
             ? { priority: order.priority, bug: order.bug, unblocks: order.unblocks }
             : null,
           readiness: ready.get(id) ?? null,
+          ...(stall ? { stalled: stall } : {}),
         },
       ]
     }),

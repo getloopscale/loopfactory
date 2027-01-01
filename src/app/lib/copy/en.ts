@@ -543,6 +543,7 @@ export const en = {
     },
     queuePlace: (n: number) => `#${n} in the queue`,
     queueHeld: 'held in the queue',
+    queueStalled: (why: string) => `Not starting: ${why}`,
     topRank: (n: number) => `position ${n} in the top 10`,
     search: 'Search tasks',
     windowGroup: 'Ended in the last',

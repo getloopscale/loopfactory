@@ -71,13 +71,16 @@ function causeOf(q: QueueFacts, around: QueueSurroundings, now: Date, quietMs: n
   return 'the runners are busy with the runs of other repositories'
 }
 
-/** Whether due runs, held by nothing the factory knows of, have waited `idleMs` with no run started anywhere. */
+/**
+ * Whether due runs, not held by the coordinator or a stopped line, have waited `idleMs` with no run started
+ * anywhere. A paused sandbox provider counts too: the runs wait all the same, and the panel should say why well
+ * before `stallMs` instead of reading as healthy (#2026). `causeOf` names the pause.
+ */
 function idleWorkers(q: QueueFacts, around: QueueSurroundings, now: Date, idleMs: number) {
   const since = now.getTime() - idleMs
   return (
     q.waiting > 0 &&
     q.held === 0 &&
-    !paused(around, now) &&
     q.waitingSince.getTime() <= since &&
     (!around.lastStartedAnywhere || around.lastStartedAnywhere.getTime() <= since)
   )
