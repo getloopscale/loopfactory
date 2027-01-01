@@ -371,7 +371,8 @@ export function reviewRecord(input: {
   ].join('\n')
 }
 
-export function pullRequestBody(input: {
+/** What the pull request's body is made from. */
+export type PullRequestBodyInput = {
   issueNumber: number
   /** How the body names the item when it is not a GitHub issue: a link to the tracker. */
   item?: string
@@ -393,7 +394,9 @@ export function pullRequestBody(input: {
   risk?: RiskAssessment
   /** What a read-only lens still found after its one send-back (`Run.lensed`): notes, never a block. */
   lensNotes?: Finding[]
-}): string {
+}
+
+export function pullRequestBody(input: PullRequestBodyInput): string {
   const { review } = input
   const remaining = review.outcome.findings
   const plan = input.plan
@@ -437,6 +440,32 @@ export function pullRequestBody(input: {
     input.agentSummary.slice(0, 3_000),
     '',
     '</details>',
+    '',
+    FACTORY_SIGNATURE,
+    '',
+  ].join('\n')
+}
+
+/**
+ * The body a pull request is opened with when the trust guard refuses the full one (#2029): no free text an agent
+ * wrote (plan, the agent's words, the review's summary, tests and findings, lens notes), only what the factory
+ * itself states, so a policy tripped by a sentence of the plan does not fail approved work. It still goes
+ * through the guard.
+ */
+export function minimalPullRequestBody(input: PullRequestBodyInput): string {
+  const { review } = input
+  return [
+    `For ${input.item ?? `#${input.issueNumber}`}. The factory closes the issue when a release ships this change.`,
+    '',
+    `Checks the factory ran on \`${input.sha.slice(0, 7)}\`:`,
+    '',
+    checkSummary(input.rows),
+    '',
+    ...(input.change ? [`Size of the change: ${describeSize(input.change)}.`, ''] : []),
+    ...(input.risk ? [renderRisk(input.risk), ''] : []),
+    `${reviewLabel(review.reviewer, review.builder)}, attempt ${review.attempt}: ${review.outcome.verdict}.`,
+    '',
+    `The plan, what the agent said and the review's notes are left out here; they are in the page of task #${input.taskId ?? '?'} on the panel (owner-only).`,
     '',
     FACTORY_SIGNATURE,
     '',
