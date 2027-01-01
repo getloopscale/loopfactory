@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
@@ -100,25 +100,25 @@ function routeProblems(document: OpenApiDocument, route: TrustRoute): string[] {
 
 const routes = Object.entries(TRUST_ROUTES) as [string, TrustRoute][]
 
+const recordedDir = join(__dirname, '../../test/recorded')
+
 const recordedFile = RECORDED_TRUST
-  ? join(__dirname, '../../test/recorded', recordedTrustOpenapiFile(RECORDED_TRUST.gitSha))
+  ? join(recordedDir, recordedTrustOpenapiFile(RECORDED_TRUST.gitSha))
   : undefined
 
 describe("the routes the factory calls are in the trust layer's OpenAPI document", () => {
-  if (!recordedFile) {
-    it.todo(
-      'record the trust layer document production runs as src/test/recorded/trust-<gitSha>-openapi.json and set RECORDED_TRUST',
+  // A recorded document nothing checks against is as bad as none: each one there is the build RECORDED_TRUST names.
+  // Until a person records the build production runs (the sandbox cannot reach the Console), there is none.
+  it('records only the document of the build RECORDED_TRUST names', () => {
+    const recorded = readdirSync(recordedDir).filter((f) => /^trust-.+-openapi\.json$/.test(f))
+    expect(recorded).toEqual(
+      RECORDED_TRUST ? [recordedTrustOpenapiFile(RECORDED_TRUST.gitSha)] : [],
     )
-    return
-  }
-
-  it('names the recorded copy by the git sha RECORDED_TRUST gives', () => {
-    expect(existsSync(recordedFile), recordedFile).toBe(true)
   })
 
-  const document = existsSync(recordedFile)
-    ? (JSON.parse(readFileSync(recordedFile, 'utf8')) as OpenApiDocument)
-    : { paths: {} }
+  if (!recordedFile || !existsSync(recordedFile)) return
+
+  const document = JSON.parse(readFileSync(recordedFile, 'utf8')) as OpenApiDocument
 
   it.each(routes)('%s', (_, route) => {
     expect(routeProblems(document, route)).toEqual([])
