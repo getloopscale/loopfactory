@@ -54,10 +54,20 @@ describe('FACTORY_VALIDATORS', () => {
     }
   })
 
-  it('sends the spec without its sample', () => {
+  it('sends a regex-match spec that replaces a match with the name, without its sample (#2018)', () => {
     for (const validator of FACTORY_VALIDATORS) {
-      expect(Object.keys(specOf(validator)).sort()).toEqual(['action', 'kind', 'name', 'pattern'])
+      expect(specOf(validator)).toEqual({
+        name: validator.name,
+        spec: {
+          kind: 'regex-match',
+          pattern: validator.pattern,
+          action: 'modify',
+          replacement: `[${validator.name}]`,
+        },
+      })
     }
+    const machineKey = FACTORY_VALIDATORS.find((v) => v.name === 'loopfactory-machine-key')
+    expect(machineKey && specOf(machineKey).spec.replacement).toBe('[loopfactory-machine-key]')
   })
 
   for (const validator of FACTORY_VALIDATORS) {
