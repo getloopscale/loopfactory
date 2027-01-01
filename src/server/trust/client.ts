@@ -292,35 +292,61 @@ export async function deleteTrustValidator(
   await trustCall(TRUST_ROUTES.deleteValidator, { ...options, params: { id } })
 }
 
-/** Posts one enforcement event (#1960). The service answers with what it stored, which the factory does not read. */
+/** The leg of the agent loop a content belongs to, as the trust layer names it. */
+export type TrustDirection = 'input' | 'tool_input' | 'output' | 'tool_output'
+
+/**
+ * An enforcement event as `POST enforcement-events` takes it (`EnforcementEventRequest`, #2039): a block or a modify,
+ * its leg, a masked marker that is never the content, the validator (the factory's policy) and a category.
+ */
+export type EnforcementRequest = {
+  decision: 'block' | 'modify'
+  direction: TrustDirection
+  redacted: string
+  validatorName: string
+  category: string
+}
+
+/** Posts one enforcement event (#1960). The service answers `{ok: true}`, which the factory does not read. */
 export async function postEnforcementEvent(
-  event: unknown,
+  event: EnforcementRequest,
   options: TrustCallOptions = {},
 ): Promise<void> {
   await trustCall(TRUST_ROUTES.enforcementEvents, { ...options, body: event })
 }
 
-/** An event of the log, of which only its policy is read. */
-const loggedEvent = z.object({ policy: z.string().min(1) }).transform((e) => e.policy)
+/** The most events one read of the log answers, the document's maximum `limit`. */
+export const ENFORCEMENT_LOG_LIMIT = 200
+
+/** An event of the log: its validator (the policy, `unclassified` when it named none) and when it was recorded. */
+const loggedEvent = z
+  .object({ validatorName: z.string().min(1).nullable(), createdAt: z.string() })
+  .transform((e) => ({ policy: e.validatorName ?? 'unclassified', at: Date.parse(e.createdAt) }))
 const eventLogAnswer = z.union([
   z.array(loggedEvent),
   z.object({ events: z.array(loggedEvent) }).transform((a) => a.events),
 ])
 
-/** How many enforcement events the log holds per policy since `since`, read from `GET enforcement-events`. */
+/**
+ * How many enforcement events the log holds per policy since `since`, read from `GET enforcement-events`. The service
+ * takes no time filter and answers the newest `ENFORCEMENT_LOG_LIMIT` events: those recorded before `since` are left out.
+ */
 export async function readEnforcementCounts(
   since: Date,
   options: TrustCallOptions = {},
 ): Promise<Record<string, number>> {
   const route = TRUST_ROUTES.enforcementEventLog
   const parsed = eventLogAnswer.safeParse(
-    await trustCall(route, { ...options, query: { since: since.toISOString() } }),
+    await trustCall(route, { ...options, query: { limit: String(ENFORCEMENT_LOG_LIMIT) } }),
   )
   if (!parsed.success) {
     throw new TrustUnreached(`${route.method} ${route.path} answered in another shape`)
   }
   const counts: Record<string, number> = {}
-  for (const policy of parsed.data) counts[policy] = (counts[policy] ?? 0) + 1
+  for (const { policy, at } of parsed.data) {
+    if (!(at >= since.getTime())) continue
+    counts[policy] = (counts[policy] ?? 0) + 1
+  }
   return counts
 }
 
@@ -411,25 +437,31 @@ const themeAnswer = z
 
 export type TrustTheme = z.output<typeof themeAnswer>
 
-const trendAnswer = z
-  .object({
-    period: z.string().optional(),
-    periodStart: z.string().optional(),
-    date: z.string().optional(),
-    conversations: z.number().optional(),
-    violations: z.number().optional(),
-    sentiment: z.number().nullable().optional(),
-    intents: z.record(z.string(), z.number()).optional(),
-  })
-  .transform((t) => ({
-    period: t.period ?? t.periodStart ?? t.date ?? '',
-    conversations: t.conversations ?? null,
-    violations: t.violations ?? null,
-    sentiment: t.sentiment ?? null,
-    intents: t.intents ?? {},
-  }))
+/** What `GET trends` answers for one signal (`TrendSeries`): zero-filled UTC buckets, each a total and its labels. */
+const trendSeries = z.object({
+  buckets: z.array(
+    z.object({
+      bucket: z.string(),
+      total: z.number(),
+      byLabel: z.record(z.string(), z.number()),
+    }),
+  ),
+})
 
-export type TrustTrend = z.output<typeof trendAnswer>
+/**
+ * One day of the trends the panel shows: the policy violations recorded that day and the intents found in it. The
+ * service answers no sentiment score and no conversation count, so those are null.
+ */
+export type TrustTrend = {
+  period: string
+  conversations: number | null
+  violations: number | null
+  sentiment: number | null
+  intents: Record<string, number>
+}
+
+/** How many days of trends the panel reads. */
+export const TRUST_TRENDS_DAYS = 30
 
 async function readList<T>(
   route: TrustRoute,
@@ -453,6 +485,48 @@ export const readTrustViolations = (options: TrustCallOptions = {}): Promise<Tru
 export const readTrustThemes = (options: TrustCallOptions = {}): Promise<TrustTheme[]> =>
   readList(TRUST_ROUTES.themes, 'themes', themeAnswer, options)
 
-/** Sentiment and intent over time in the workspace's conversations (#1959). */
-export const readTrustTrends = (options: TrustCallOptions = {}): Promise<TrustTrend[]> =>
-  readList(TRUST_ROUTES.trends, 'trends', trendAnswer, options)
+async function readTrendSeries(
+  signal: 'policy-violations' | 'intent',
+  from: Date,
+  to: Date,
+  options: TrustCallOptions,
+) {
+  const route = TRUST_ROUTES.trends
+  const query = { signal, granularity: 'day', from: from.toISOString(), to: to.toISOString() }
+  const parsed = trendSeries.safeParse(await trustCall(route, { ...options, query }))
+  if (!parsed.success) {
+    throw new TrustUnreached(`${route.method} ${route.path} answered in another shape`)
+  }
+  return parsed.data.buckets
+}
+
+/**
+ * Policy violations and intents per day over the last `TRUST_TRENDS_DAYS` days in the workspace's conversations
+ * (#1959): two reads of `GET trends`, one per signal, joined by day.
+ */
+export async function readTrustTrends(options: TrustCallOptions = {}): Promise<TrustTrend[]> {
+  const to = options.now ?? new Date()
+  const from = new Date(to.getTime() - TRUST_TRENDS_DAYS * 24 * 60 * 60 * 1000)
+  const [violations, intents] = await Promise.all([
+    readTrendSeries('policy-violations', from, to, options),
+    readTrendSeries('intent', from, to, options),
+  ])
+  const days = new Map<string, TrustTrend>()
+  const day = (bucket: string) => {
+    const period = bucket.slice(0, 10)
+    const known = days.get(period)
+    if (known) return known
+    const fresh: TrustTrend = {
+      period,
+      conversations: null,
+      violations: null,
+      sentiment: null,
+      intents: {},
+    }
+    days.set(period, fresh)
+    return fresh
+  }
+  for (const b of violations) day(b.bucket).violations = b.total
+  for (const b of intents) day(b.bucket).intents = b.byLabel
+  return [...days.values()].sort((a, b) => a.period.localeCompare(b.period))
+}

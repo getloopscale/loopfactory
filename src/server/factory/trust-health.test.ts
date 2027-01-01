@@ -13,8 +13,26 @@ let log: unknown
 let urls: string[]
 
 beforeEach(async () => {
-  version = { name: 'loop-guardrails', version: 'develop-dce7c7e', gitSha: 'dce7c7e' }
-  log = { events: [{ policy: 'only_tools' }, { policy: 'only_tools' }, { policy: 'public_text' }] }
+  version = { name: 'loop-guardrails', version: 'develop-dce7c7e', git_sha: 'dce7c7e' }
+  const logged = (validatorName: string, createdAt: string) => ({
+    tenantId: 't',
+    direction: 'output',
+    decision: 'block',
+    validatorName,
+    category: 'loopfactory',
+    redacted: '[block] x',
+    createdAt,
+  })
+  log = {
+    events: [
+      logged('only_tools', '2026-12-31T11:00:00.000Z'),
+      logged('only_tools', '2026-12-31T10:00:00.000Z'),
+      logged('public_text', '2026-12-30T13:00:00.000Z'),
+      // Older than the doctor's day: the service takes no time filter, so the doctor leaves it out.
+      logged('redact_secrets', '2026-12-30T11:00:00.000Z'),
+    ],
+    has_more: false,
+  }
   urls = []
   server = createServer((req, res) => {
     urls.push(req.url ?? '')
@@ -89,7 +107,7 @@ describe('readTrustEvents (#1960)', () => {
   it('counts the events of the last day per policy', async () => {
     const facts = await readTrustEvents(env, fetch, NOW)
     expect(facts).toEqual(readOf({ counts: { only_tools: 2, public_text: 1 } }))
-    expect(urls).toEqual(['/v1/trust/enforcement-events?since=2026-12-30T12%3A00%3A00.000Z'])
+    expect(urls).toEqual(['/v1/trust/enforcement-events?limit=200'])
     const item = trustEventsItem(facts)
     expect(item.status).toBe('ok')
     expect(item.cause).toContain('only_tools 2, public_text 1')
@@ -99,7 +117,7 @@ describe('readTrustEvents (#1960)', () => {
     log = { total: 3 }
     const item = trustEventsItem(await readTrustEvents(env, fetch, NOW))
     expect(item.status).toBe('unknown')
-    expect(item.cause).toContain('/v1/trust/enforcement-events?since=')
+    expect(item.cause).toContain('/v1/trust/enforcement-events?limit=200')
     expect(item.cause).toContain('another shape')
   })
 

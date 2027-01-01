@@ -91,13 +91,20 @@ describe('TRUST_ROUTES', () => {
     expect(trustUrl(base, TRUST_ROUTES.policyViolations)).toBe(`${base}/policy-violations`)
     expect(trustUrl(base, TRUST_ROUTES.themes)).toBe(`${base}/themes`)
     expect(trustUrl(base, TRUST_ROUTES.trends)).toBe(`${base}/trends`)
-    for (const route of Object.values(TRUST_ROUTES)) {
+    for (const [name, route] of Object.entries(TRUST_ROUTES)) {
       expect(route.path.startsWith('/')).toBe(true)
       expect(route.path.startsWith('/v1')).toBe(false)
-      expect(route.scope).toMatch(/^trust:(read|write|delete)$/)
+      // Only the operational version route is documented with no security; every other names its scope (#2039).
+      if (name === 'version') expect(route.scope).toBeNull()
+      else expect(route.scope).toMatch(/^trust:(read|write|delete)$/)
       // Only a DELETE needs trust:delete, which only the delete key holds (#1958).
       expect(route.scope === 'trust:delete').toBe(route.method === 'DELETE')
     }
+  })
+
+  it('tests a validator with trust:read, as the recorded document declares (#2039)', () => {
+    expect(TRUST_ROUTES.testValidator).toMatchObject({ method: 'POST', scope: 'trust:read' })
+    expect(TRUST_ROUTES.createValidator.scope).toBe('trust:write')
   })
 
   it('no route needs trust:content, so the factory never reads raw text back (#1959)', () => {
