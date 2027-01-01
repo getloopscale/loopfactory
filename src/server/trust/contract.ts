@@ -141,8 +141,8 @@ export const TRUST_ROUTES = {
  * (#1961), the build production runs. `trust-openapi.test.ts` checks every entry of `TRUST_ROUTES` against it. A newer
  * trust layer is a newly recorded document and a new value here, never an edited document.
  *
- * `null` until a person records the document: the sandbox cannot reach the Console. Once set, the file must exist and
- * every route must pass against it.
+ * `null` until a person records the document: the sandbox cannot reach the Console. While it is `null`, or its file is
+ * missing, every route case of `trust-openapi.test.ts` fails.
  */
 export const RECORDED_TRUST: { version: string; gitSha: string } | null = null
 
