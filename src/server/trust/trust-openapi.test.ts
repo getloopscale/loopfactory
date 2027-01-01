@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
@@ -102,26 +103,71 @@ const routes = Object.entries(TRUST_ROUTES) as [string, TrustRoute][]
 
 const recordedDir = join(__dirname, '../../test/recorded')
 
-const recordedFile = RECORDED_TRUST
-  ? join(recordedDir, recordedTrustOpenapiFile(RECORDED_TRUST.gitSha))
-  : undefined
+/** The recorded trust layer documents in a folder, by file name. */
+const trustRecordings = (dir: string) =>
+  readdirSync(dir).filter((f) => /^trust-.+-openapi\.json$/.test(f))
+
+/**
+ * The recorded document of the build `recorded` names, or undefined while no build is named. A named build whose file
+ * is not in `dir` throws, so the suite fails instead of checking nothing. Older recordings may stay beside it: a newer
+ * trust layer is a new file and a new `RECORDED_TRUST`, never an edit.
+ */
+function recordedTrustDocument(
+  recorded: { gitSha: string } | null,
+  dir: string,
+): OpenApiDocument | undefined {
+  if (!recorded) return undefined
+  const file = recordedTrustOpenapiFile(recorded.gitSha)
+  if (!trustRecordings(dir).includes(file)) {
+    throw new Error(`RECORDED_TRUST names ${file}, which is not in ${dir}`)
+  }
+  return JSON.parse(readFileSync(join(dir, file), 'utf8')) as OpenApiDocument
+}
 
 describe("the routes the factory calls are in the trust layer's OpenAPI document", () => {
-  // A recorded document nothing checks against is as bad as none: each one there is the build RECORDED_TRUST names.
-  // Until a person records the build production runs (the sandbox cannot reach the Console), there is none.
-  it('records only the document of the build RECORDED_TRUST names', () => {
-    const recorded = readdirSync(recordedDir).filter((f) => /^trust-.+-openapi\.json$/.test(f))
-    expect(recorded).toEqual(
-      RECORDED_TRUST ? [recordedTrustOpenapiFile(RECORDED_TRUST.gitSha)] : [],
-    )
+  // Until a person records the build production runs (the sandbox cannot reach the Console), no build is named and no
+  // recording may sit there unchecked. Once one is named, its file missing fails here, at collection.
+  const document = recordedTrustDocument(RECORDED_TRUST, recordedDir)
+
+  it('records a document only for a build RECORDED_TRUST names', () => {
+    if (!RECORDED_TRUST) expect(trustRecordings(recordedDir)).toEqual([])
+    else
+      expect(trustRecordings(recordedDir)).toContain(
+        recordedTrustOpenapiFile(RECORDED_TRUST.gitSha),
+      )
   })
 
-  if (!recordedFile || !existsSync(recordedFile)) return
-
-  const document = JSON.parse(readFileSync(recordedFile, 'utf8')) as OpenApiDocument
+  if (!document) return
 
   it.each(routes)('%s', (_, route) => {
     expect(routeProblems(document, route)).toEqual([])
+  })
+})
+
+describe('the recorded document RECORDED_TRUST names', () => {
+  const folder = (files: Record<string, OpenApiDocument>) => {
+    const dir = mkdtempSync(join(tmpdir(), 'trust-recorded-'))
+    for (const [name, doc] of Object.entries(files))
+      writeFileSync(join(dir, name), JSON.stringify(doc))
+    return dir
+  }
+
+  it('is none while no build is named', () => {
+    expect(recordedTrustDocument(null, folder({}))).toBeUndefined()
+  })
+
+  it('fails when the named build is not recorded, rather than checking nothing', () => {
+    const dir = folder({ 'trust-old-openapi.json': sample() })
+    expect(() => recordedTrustDocument({ gitSha: 'new' }, dir)).toThrow(
+      /RECORDED_TRUST names trust-new-openapi\.json, which is not in/,
+    )
+  })
+
+  it('reads the named build, an older recording kept beside it', () => {
+    const newer = sample()
+    delete newer.paths['/v1/validators/{validatorId}']
+    const dir = folder({ 'trust-old-openapi.json': sample(), 'trust-new-openapi.json': newer })
+    expect(recordedTrustDocument({ gitSha: 'new' }, dir)).toEqual(newer)
   })
 })
 
