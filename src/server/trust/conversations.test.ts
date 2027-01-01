@@ -22,8 +22,8 @@ const TOKEN = 'loopscale_live_s3cr3tvalue0123456789'
 const FAKE_GITHUB = `ghp_${'A1b2C3d4E5'.repeat(4)}`
 const at = (minute: number) => new Date(Date.UTC(2026, 11, 30, 10, minute))
 
-describe('the conversation payloads (#1959)', () => {
-  it('builds a chat with its user and assistant texts, without system messages or tool parts', () => {
+describe('the body of POST conversations (#1959, #1961)', () => {
+  it('a chat becomes user and agent messages numbered from 1, without system messages or tool parts, and an empty chat no body', () => {
     const conversation = chatConversation({ id: 'c1', createdAt: at(0), updatedAt: at(5) }, [
       { role: 'system', parts: [{ type: 'text', text: 'be kind' }] },
       { role: 'user', parts: [{ type: 'text', text: 'how many tasks failed?' }] },
@@ -47,7 +47,7 @@ describe('the conversation payloads (#1959)', () => {
     expect(chatConversation({ id: 'c2', createdAt: at(0), updatedAt: at(1) }, [])).toBeUndefined()
   })
 
-  it('builds an exchange with a stopped agent, each message with when it was said', () => {
+  it('an exchange with a stopped agent becomes a user and an agent message, each with when it was said in metadata.at', () => {
     expect(
       messageConversation({
         id: 3,
@@ -77,7 +77,7 @@ describe('the conversation payloads (#1959)', () => {
     })
   })
 
-  it("builds a pass's transcript from its steps, leaving out cost and error steps", () => {
+  it("a pass's steps become agent messages, tool steps marked metadata.kind 'tool', cost steps left out", () => {
     const conversation = passConversation({ id: 11, at: at(9) }, [
       { seq: 1, kind: 'message', tool: null, content: 'reading the code', at: at(1) },
       { seq: 2, kind: 'tool_use', tool: 'Bash', content: 'ls', at: at(2) },
@@ -111,7 +111,7 @@ describe('the conversation payloads (#1959)', () => {
     })
   })
 
-  it('numbers only the messages that hold text once redacted', () => {
+  it('leaves out a message that is empty once redacted and numbers the rest from 1', () => {
     const conversation = messageConversation({
       id: 4,
       text: '   ',
@@ -135,7 +135,7 @@ describe('the conversation payloads (#1959)', () => {
 
   // The body POST conversations takes (#1961): strict, `source`, `externalId`, `startedAt` and `messages` required,
   // each message `{ role: 'user' | 'agent', content, seq, metadata? }`. The recorded document is #2039.
-  it('builds every body in the shape POST conversations takes, and only the fields TRUST_ROUTES says it sends', () => {
+  it('every body holds only source, externalId, startedAt and messages, each message only role user or agent, content, seq and metadata', () => {
     const bodies = [
       chatConversation({ id: 'c1', createdAt: at(0), updatedAt: at(5) }, [
         { role: 'user', parts: [{ type: 'text', text: 'hi' }] },
@@ -203,7 +203,7 @@ describe('a conversation holding a token (#1959)', () => {
     await new Promise<void>((ok) => server.close(() => ok()))
   })
 
-  it('reaches the stub redacted, in the shape POST conversations reads', async () => {
+  it('reaches the stub redacted, with only source, externalId, startedAt and messages', async () => {
     const chat = chatConversation({ id: 'c1', createdAt: at(0), updatedAt: at(5) }, [
       { role: 'user', parts: [{ type: 'text', text: `my token is ${FAKE_GITHUB}, keep it` }] },
       { role: 'assistant', parts: [{ type: 'text', text: `Authorization: Bearer ${TOKEN}` }] },

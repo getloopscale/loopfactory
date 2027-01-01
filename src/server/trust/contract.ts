@@ -136,25 +136,6 @@ export const TRUST_ROUTES = {
   },
 } as const satisfies Record<string, TrustRoute>
 
-/**
- * The trust layer build whose published `openapi.json` is recorded as `src/test/recorded/trust-<gitSha>-openapi.json`
- * (#1961), the build production runs. `trust-openapi.test.ts` checks every entry of `TRUST_ROUTES` against it. A newer
- * trust layer is a newly recorded document and a new value here, never an edited document.
- *
- * `null` until a person records the document: the sandbox cannot reach the Console. Once set, the file must exist and
- * every route must pass against it.
- */
-export const RECORDED_TRUST: { version: string; gitSha: string } | null = null
-
-/** The file name of a recorded trust layer document. */
-export const recordedTrustOpenapiFile = (gitSha: string) => `trust-${gitSha}-openapi.json`
-
-/**
- * A route's path as the service documents it: the console's edge drops the service's `/v1` under `/v1/trust`, so
- * `/version` is the service's `/v1/version`.
- */
-export const trustServicePath = (path: string) => `/v1${path}`
-
 function parse(value: string): URL {
   try {
     return new URL(value)

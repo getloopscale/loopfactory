@@ -832,9 +832,6 @@ reads that file, not a convention.
   (`trustCheck` in `trust/contract.ts`); with neither set nothing calls it. Every call is an entry of `TRUST_ROUTES`
   and goes through `trust/client.ts`: the key only as a bearer token, no key in any error, and a 429 or a 503 with
   `Retry-After` is `TrustRateLimited`, a wait. The doctor's `trust` item names the build `GET version` answered.
-  `trust/trust-openapi.test.ts` checks every entry against the trust layer's published `openapi.json`, recorded
-  unedited as `src/test/recorded/trust-<gitSha>-openapi.json` for the build `RECORDED_TRUST` names (#1961): a newer
-  trust layer is a newly recorded document, never an edited one.
 - **Every text the factory publishes passes the trust layer's inline guard (#1956).** The writers of
   `github/pulls.ts` (pull request title and body, revert, ready-for-review title, review, issue comment, release
   name and notes), `github/issues-api.ts` (new issue, issue body, comment edit) and `linear/source.ts` (comment)
