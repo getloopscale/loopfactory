@@ -31,21 +31,44 @@ export type TrustRoute = {
   method: 'GET' | 'POST' | 'DELETE'
   /** Under the base, with `{name}` for a parameter. */
   path: string
-  /** The scope the console key needs for this call. */
-  scope: TrustScope
+  /**
+   * The scope the console key needs for this call; `null` for an operational route the service documents with no
+   * security (`GET version`), which the console key still reaches as a bearer token.
+   */
+  scope: TrustScope | null
+  /** The query parameters the factory sends, by name. */
+  query?: readonly string[]
   /** What the factory sends as the JSON body, by field. */
   sends?: readonly string[]
-  /** What the factory reads of the answer, by field. */
+  /** What the factory reads of the answer, by field: of a 2xx, or of a status in `refusals`. */
   reads?: readonly string[]
+  /** Refusals whose JSON answer the factory reads, besides a 2xx (the guard's 422 `POLICY_BLOCKED`). */
+  refusals?: readonly number[]
 }
+
+/**
+ * The build of the trust layer whose `openapi.json` is recorded in `src/test/recorded/`, as production served it to
+ * the factory's console key at `GET /v1/trust/openapi.json` (#2039). `trust-openapi.test.ts` checks every route
+ * against it; a newer trust layer is a newly recorded document and a change of this constant only.
+ */
+export const RECORDED_TRUST = {
+  version: 'develop-7f4328a55507c7ba0b5285e121b0e104e10da316',
+  gitSha: '7f4328a',
+} as const
+
+/** The recorded document's file name, in `src/test/recorded/`. */
+export const RECORDED_TRUST_FILE = `trust-${RECORDED_TRUST.gitSha}-openapi.json`
+
+/** The service's own path of a route: the console's edge drops `/v1/trust` and the service serves under `/v1`. */
+export const serviceRoutePath = (path: string): string => `/v1${path}`
 
 export const TRUST_ROUTES = {
   /** Which build of the service answered, read by the repository doctor. */
   version: {
     method: 'GET',
     path: '/version',
-    scope: 'trust:read',
-    reads: ['name', 'version', 'gitSha', 'builtAt'],
+    scope: null,
+    reads: ['name', 'version', 'git_sha', 'built_at'],
   },
   /** The validators the service runs, and the version of their catalog. */
   validators: {
@@ -54,18 +77,26 @@ export const TRUST_ROUTES = {
     scope: 'trust:read',
     reads: ['catalogVersion', 'validators'],
   },
-  /** One block or rewrite the factory made on its own (#1960), posted by the `report-enforcement` job. */
+  /**
+   * One block or rewrite the factory made on its own (#1960), posted by the `report-enforcement` job as the
+   * document's `EnforcementEventRequest` (#2039): the event's kind as `decision`, its policy as `validatorName`, the
+   * leg of the loop as `direction`, a masked marker of ids as `redacted`, and `loopfactory` as `category`.
+   */
   enforcementEvents: {
     method: 'POST',
     path: '/enforcement-events',
     scope: 'trust:write',
-    sends: ['idempotencyKey', 'kind', 'policy', 'source', 'taskId', 'sessionId', 'occurredAt'],
+    sends: ['decision', 'direction', 'redacted', 'validatorName', 'category'],
   },
-  /** The enforcement log since a time, read by the repository doctor to count events per policy (#1960). */
+  /**
+   * The newest enforcement events, read by the repository doctor to count the last day's per policy (#1960). The
+   * service takes no time filter: the doctor keeps the events whose `createdAt` is in its window.
+   */
   enforcementEventLog: {
     method: 'GET',
     path: '/enforcement-events',
     scope: 'trust:read',
+    query: ['limit'],
     reads: ['events'],
   },
   /**
@@ -77,13 +108,14 @@ export const TRUST_ROUTES = {
     path: '/guard',
     scope: 'trust:write',
     sends: ['direction', 'content'],
-    reads: ['action', 'content', 'code', 'policy', 'reason'],
+    reads: ['action', 'modified', 'code', 'policy', 'reason'],
+    refusals: [422],
   },
-  /** Runs a validator's spec on a sample before it is created (#1958). */
+  /** Runs a validator's spec on a sample before it is created (#1958); nothing is saved, so it needs only read. */
   testValidator: {
     method: 'POST',
     path: '/validators:test',
-    scope: 'trust:write',
+    scope: 'trust:read',
     sends: ['spec', 'content', 'direction'],
     reads: ['valid', 'result'],
   },
@@ -127,12 +159,13 @@ export const TRUST_ROUTES = {
     scope: 'trust:read',
     reads: ['themes'],
   },
-  /** Sentiment and intent over time in the workspace's conversations (#1959). */
+  /** One signal over time in the workspace's conversations (#1959), in UTC buckets between `from` and `to`. */
   trends: {
     method: 'GET',
     path: '/trends',
     scope: 'trust:read',
-    reads: ['trends'],
+    query: ['signal', 'granularity', 'from', 'to'],
+    reads: ['buckets'],
   },
 } as const satisfies Record<string, TrustRoute>
 

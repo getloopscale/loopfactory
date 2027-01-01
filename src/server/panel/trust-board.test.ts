@@ -33,8 +33,20 @@ const service = (req: IncomingMessage, res: ServerResponse) => {
     })
   if (req.url === '/v1/trust/themes')
     return json(res, 200, { themes: [{ name: 'billing', count: 3 }] })
-  if (req.url === '/v1/trust/trends')
-    return json(res, 200, { trends: [{ period: '2026-12-30', sentiment: 0.4, violations: 2 }] })
+  if (req.url?.startsWith('/v1/trust/trends?')) {
+    const signal = new URL(req.url, 'http://x').searchParams.get('signal')
+    return json(res, 200, {
+      signal,
+      granularity: 'day',
+      from: '2026-12-01T00:00:00.000Z',
+      to: '2026-12-31T00:00:00.000Z',
+      buckets: [
+        signal === 'intent'
+          ? { bucket: '2026-12-30T00:00:00.000Z', total: 4, byLabel: { ask: 4 } }
+          : { bucket: '2026-12-30T00:00:00.000Z', total: 2, byLabel: { pii: 2 } },
+      ],
+    })
+  }
   return json(res, 404, {})
 }
 
@@ -73,12 +85,18 @@ describe('trustView (#1959)', () => {
       ['v2', null],
     ])
     expect(view.themes).toEqual([{ name: 'billing', count: 3 }])
-    expect(view.trends[0]).toMatchObject({ period: '2026-12-30', sentiment: 0.4, violations: 2 })
+    expect(view.trends[0]).toMatchObject({
+      period: '2026-12-30',
+      sentiment: null,
+      violations: 2,
+      intents: { ask: 4 },
+    })
     expect(tasksOf).toHaveBeenCalledWith(['loopfactory:pass:11', 'loopfactory:chat:c1'])
-    expect(asked.sort()).toEqual([
+    expect(asked.map((url) => url.split('&')[0]).sort()).toEqual([
       '/v1/trust/policy-violations',
       '/v1/trust/themes',
-      '/v1/trust/trends',
+      '/v1/trust/trends?signal=intent',
+      '/v1/trust/trends?signal=policy-violations',
     ])
   })
 
