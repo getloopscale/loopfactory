@@ -72,7 +72,11 @@ const SEVERITY_TONE: Record<ReleaseCheckFindingView['severity'], Tone> = {
   low: 'neutral',
 }
 
-type Placed = ReleaseCheckItem & { lane: ReleaseCheckLane }
+/** `refusal` says why a held finding was not filed: the policy and the reason of the trust layer's guard (#2019). */
+type Placed = ReleaseCheckItem & {
+  lane: ReleaseCheckLane
+  refusal?: { label: string; text: string }
+}
 
 /**
  * The numbered steps an agent wrote as one text, one per entry, without the numbers the list gives again. An agent
@@ -113,6 +117,9 @@ function itemsOf(
       expected: { label: c.expected, text: f.expected },
       seen: f.actual,
       evidence: f.evidence,
+      refusal: f.refusal
+        ? { label: c.refused(f.refusal.policy), text: f.refusal.reason }
+        : undefined,
       issue: f.issueNumber
         ? {
             label: c.issue(f.issueNumber),
@@ -156,6 +163,7 @@ function Card({ item, current, onOpen }: { item: Placed; current: boolean; onOpe
       </span>
       <Said label={item.expected.label} text={item.expected.text} />
       {item.seen ? <Said label={c.seen} text={item.seen} /> : null}
+      {item.refusal ? <Said label={item.refusal.label} text={item.refusal.text} /> : null}
       <span className="mt-auto flex items-center gap-1.5 pt-1 font-mono text-[11px] text-muted-foreground">
         <Camera aria-hidden className="size-3.5" />
         {c.evidenceCount(item.evidence.length, shots)}

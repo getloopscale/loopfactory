@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
-import { releaseCheckRound } from '../db/schema'
+import { releaseCheckFinding, releaseCheckRound } from '../db/schema'
 import { endJourney, reportFinding, startRound } from '../release-check/apply'
 import { JOURNEYS as KNOWN } from '../release-check/journeys'
 
@@ -102,9 +102,36 @@ describe('the release check board', () => {
         state: 'found',
         steps: '1. Ask.',
         evidence: [],
+        refusal: null,
       },
     ])
     expect(board.rounds[0].findings).toEqual([])
+  })
+
+  it('says why the trust layer refused to file a held finding (#2019)', async () => {
+    const id = await round('o/factory', 'v1.0.0')
+    await reportFinding(getDb(), id, {
+      source: 'release',
+      title: 'The tag is missing',
+      severity: 'high',
+      steps: '1. Ask.',
+      expected: 'A tag appears.',
+      actual: 'No tag appears.',
+    })
+    await getDb().update(releaseCheckFinding).set({
+      state: 'held',
+      refusedPolicy: 'pii_exposure',
+      refusedReason: 'Looks like a phone number.',
+    })
+
+    const board = await releaseCheckBoard(getDb(), 'o/factory', ENV)
+
+    expect(board.rounds[0].findings).toMatchObject([
+      {
+        state: 'held',
+        refusal: { policy: 'pii_exposure', reason: 'Looks like a phone number.' },
+      },
+    ])
   })
 
   it('shows at most the newest rounds it was asked for', async () => {

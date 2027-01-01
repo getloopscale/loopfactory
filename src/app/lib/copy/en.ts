@@ -2517,6 +2517,7 @@ export const en = {
     noStaging: 'No staging panel is set (FACTORY_RELEASE_CHECK_STAGING_URL), so no round starts.',
     mustSee: 'Must see',
     seen: 'Seen',
+    refused: (policy: string) => `Not filed, the trust layer refused it (${policy})`,
     expected: 'Expected',
     journey: 'Journey',
     steps: 'Steps',

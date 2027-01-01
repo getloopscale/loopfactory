@@ -16,6 +16,7 @@ import { appBotUserId, byFactory, recordFactoryEdit, textWritten } from '../fact
 import { redactSecrets } from '../factory/transcript'
 import type { CreatedIssue, NewIssue } from '../github/issues-api'
 import { RateLimited } from '../github/rate-limit'
+import { GuardBlocked } from '../trust/guard'
 import { FACTORY_LABEL_SPEC } from '../panel/work'
 
 import {
@@ -511,6 +512,8 @@ async function moveFinding(
     checkedRoundId?: number
     signature?: string
     evidence?: SQL
+    refusedPolicy?: string
+    refusedReason?: string
   } = {},
 ) {
   const next = nextFindingState(finding.state, event)
@@ -1175,6 +1178,29 @@ export function allowsReplay(round: ReplayRound, deps: SettleDeps) {
   )
 }
 
+/**
+ * The trust layer's guard refused the issue or the comment of a signature (#2019). Waiting does not change a policy,
+ * so its pending findings are `held` with the policy and the guard's reason, for the owner to read on the board, and
+ * the round settles with the rest filed. Nothing was posted. A later round that reproduces it files it again.
+ */
+async function holdRefused(
+  deps: SettleDeps,
+  roundId: number,
+  signature: string,
+  refusal: GuardBlocked,
+) {
+  await deps.db.transaction(async (tx) => {
+    const pending = (await filingMembers(tx, roundId, signature, deps)).filter(
+      (member) => member.state === 'reproduced',
+    )
+    for (const member of pending)
+      await moveFinding(tx, member, 'held', {
+        refusedPolicy: refusal.policy,
+        refusedReason: redactSecrets(refusal.reason),
+      })
+  })
+}
+
 export function pendingFiling(round: ReplayRound, finding: FindingRow, deps: SettleDeps) {
   return finding.state === 'reproduced' && (!fromReplay(finding) || allowsReplay(round, deps))
 }
@@ -1304,7 +1330,8 @@ export async function settleRound(
         filed.has(first.signature),
       )
     } catch (error) {
-      if (!(error instanceof ReplayExpired)) throw error
+      if (error instanceof GuardBlocked) await holdRefused(deps, round.id, first.signature, error)
+      else if (!(error instanceof ReplayExpired)) throw error
     }
   }
   for (const verdict of verdicts) {

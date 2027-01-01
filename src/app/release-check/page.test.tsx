@@ -57,6 +57,7 @@ const finding = (over: Partial<ReleaseCheckFindingView>): ReleaseCheckFindingVie
   actual: 'No tag appears.',
   issueNumber: null,
   evidence: [],
+  refusal: null,
   ...over,
 })
 
@@ -190,6 +191,31 @@ describe('the release check board', () => {
 
     expect(await screen.findByText(c.evidenceCount(2, 1))).toBeTruthy()
     expect(screen.getByText(c.evidenceCount(0, 0))).toBeTruthy()
+  })
+
+  it('says on the card of a held finding why the trust layer refused to file it', async () => {
+    serve({
+      rounds: [
+        round({
+          findings: [
+            finding({ id: 7, title: 'Over the limit', state: 'held' }),
+            finding({
+              id: 8,
+              title: 'Refused by the guard',
+              state: 'held',
+              refusal: { policy: 'pii_exposure', reason: 'The text looks like a phone number.' },
+            }),
+          ],
+        }),
+      ],
+    })
+    render(<Page />)
+
+    const label = await screen.findByText(`${c.refused('pii_exposure')}:`)
+    const card = label.closest('button')!
+    expect(within(card).getByText('Refused by the guard')).toBeTruthy()
+    expect(card.textContent).toContain('The text looks like a phone number.')
+    expect(screen.getAllByText(`${c.refused('pii_exposure')}:`)).toHaveLength(1)
   })
 
   it('opens the details of a finding with its steps, its evidence and each screenshot', async () => {

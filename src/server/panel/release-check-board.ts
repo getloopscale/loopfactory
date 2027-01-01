@@ -74,6 +74,10 @@ export async function releaseCheckBoard(
         actual: f.actual,
         issueNumber: f.issueNumber,
         evidence: evidenceView(f.evidence),
+        refusal:
+          f.refusedPolicy === null
+            ? null
+            : { policy: f.refusedPolicy, reason: f.refusedReason ?? '' },
       })),
   }))
   return { repository, ...env, rounds: views }
