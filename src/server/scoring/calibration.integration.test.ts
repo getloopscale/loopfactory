@@ -288,6 +288,36 @@ describe('the passes offered for a label (#1235)', () => {
     expect(await evidenceOf(getDb(), runId, 'verbosity')).toBeUndefined()
   })
 
+  it('shows the change the pass pushed to a task-compliance judge only, and says when it cannot be read (#2041)', async () => {
+    const taskId = await aTask(1)
+    const runId = await aPass(taskId)
+    const from = 'a'.repeat(40)
+    const sha = 'b'.repeat(40)
+    await getDb()
+      .insert(stageEvent)
+      .values({
+        taskId,
+        stage: 'push',
+        detail: { branch: 'factory/1', builder: true, from, sha },
+        at: new Date(NOW.getTime() - HOUR + 60_000),
+      })
+    const reads: string[][] = []
+    const read = async (repository: string, base: string, head: string) => {
+      reads.push([repository, base, head])
+      return { files: [{ path: 'src/a.ts', status: 'modified', patch: '+new' }], truncated: false }
+    }
+    const message = await evidenceOf(getDb(), runId, 'task_compliance', read)
+    expect(message).toContain(`Commit ${sha}, pushed by this pass, compared with commit ${from}`)
+    expect(message).toContain('--- src/a.ts\n+new\n</change>')
+    expect(reads).toEqual([['getloopscale/loopfactory', from, sha]])
+    expect(await evidenceOf(getDb(), runId, 'efficiency', read)).not.toContain('<change>')
+    expect(reads).toHaveLength(1)
+    // With no reader the owner is told the change was not read, never shown a pass that changed nothing.
+    expect(await evidenceOf(getDb(), runId, 'task_compliance')).toContain(
+      'The change of this pass is not available: the change could not be read here.',
+    )
+  })
+
   it("shows an efficiency judge its role's band, and no other judge (#1812)", async () => {
     const runId = await aPass(await aTask(1), { costUsd: 1.5 })
     expect(await evidenceOf(getDb(), runId, 'efficiency')).toContain(

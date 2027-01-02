@@ -72,6 +72,12 @@ export type ChangedFile = { path: string; status: string; previousPath?: string 
 /** One file of a pull request with what it changes. `patch` is missing for a binary file or one too large for GitHub to show. */
 export type PullRequestFile = ChangedFile & { additions: number; deletions: number; patch?: string }
 
+/** One file a comparison of two commits changes. `patch` is missing for a binary file or one too large for GitHub to show. */
+export type ComparedFile = ChangedFile & { patch?: string }
+
+/** The files two commits differ by, and whether GitHub listed fewer than there are (#2041). */
+export type ComparedChange = { files: ComparedFile[]; truncated: boolean }
+
 /** The files of a pull request, and whether it has more than the ones listed. */
 export type PullRequestFiles = { files: PullRequestFile[]; truncated: boolean }
 
@@ -313,6 +319,11 @@ export type GithubApi = {
    * GitHub to list whole is an error, never a partial list.
    */
   changedFiles(repo: string, token: string, base: string, head: string): Promise<ChangedFile[]>
+  /**
+   * What `head` changes since its merge base with `base`, each file with its patch when GitHub shows one (#2041).
+   * A comparison at GitHub's file limit comes back `truncated`, never as if it were whole.
+   */
+  comparedChange(repo: string, token: string, base: string, head: string): Promise<ComparedChange>
   /**
    * The files a pull request changes since its merge base, each with its patch, at most
    * `MAX_PULL_REQUEST_FILES`. A longer pull request comes back `truncated`, never as if it were whole.
@@ -843,6 +854,28 @@ export function createGithubApi(
         status: f.status,
         ...(f.previous_filename ? { previousPath: f.previous_filename } : {}),
       }))
+    },
+
+    async comparedChange(repo, token, base, head) {
+      const body = (await (
+        await ensure(
+          await call(repo, token, `/compare/${base}...${head}?per_page=100&page=1`),
+          `comparing ${base} with ${head} on ${repo}`,
+          [200],
+        )
+      ).json()) as {
+        files?: { filename: string; status: string; previous_filename?: string; patch?: string }[]
+      }
+      const listed = body.files ?? []
+      return {
+        files: listed.map((f) => ({
+          path: f.filename,
+          status: f.status,
+          ...(f.previous_filename ? { previousPath: f.previous_filename } : {}),
+          ...(typeof f.patch === 'string' ? { patch: f.patch } : {}),
+        })),
+        truncated: listed.length >= MAX_COMPARE_FILES,
+      }
     },
 
     async pullRequestFiles(repo, token, number) {

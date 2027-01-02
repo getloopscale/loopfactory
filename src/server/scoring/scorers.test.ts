@@ -138,20 +138,30 @@ describe('the scorers', () => {
     )
   })
 
-  it('make a task-compliance judge find a step for each item the pass owed (#1706)', () => {
+  it('make a task-compliance judge find each item the pass owed in its change or its steps (#1706, #2041)', () => {
     const system = scorerInstructions(scorerOf('task_compliance')!)
     expect(system).toContain('Go through what the pass owed one item at a time')
     expect(system).toContain(
-      'An item with no such step was left undone, whatever the end message says',
+      'find the file and the lines of <change> that deliver it, or the step of the transcript that does',
     )
     expect(system).toContain('the end message is a claim to check, never evidence by itself')
-    expect(system).toContain('look for the item in the last steps')
+    // What the evidence does not show is told apart from what it shows was left undone.
+    expect(system).toContain('is not shown either way')
     expect(system).toContain(
-      '- "fully_compliant": everything this pass owed was done, each item shown by a step of the transcript, and nothing else',
+      'When <change> says the change is not available, judge from the transcript alone and never take that for a pass that changed nothing',
+    )
+    expect(system).toContain("It is the change of this pass alone, never the task's final result.")
+    expect(system).not.toContain('An item with no such step was left undone')
+    expect(system).toContain(
+      '- "fully_compliant": everything this pass owed was done, each item shown by its change or a step of the transcript, and nothing else',
     )
     // Nothing from after the pass is asked for: the outcome stays out of what the judge reads.
     expect(system).not.toContain('merged')
     expect(system).not.toContain('reverted')
+  })
+
+  it('leave the efficiency judge without the change of the pass (#2041)', () => {
+    expect(scorerInstructions(scorerOf('efficiency')!)).not.toContain('<change>')
   })
 
   it('judge a task-compliance pass on what that pass owed (#1946)', () => {
