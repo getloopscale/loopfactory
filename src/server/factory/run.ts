@@ -229,7 +229,7 @@ import {
   type SandboxSpec,
 } from './sandbox'
 import { Preparation } from './sandbox-prepared'
-import { enterRunStage, refuseUnlessRunMayRecord, TaskCancelled } from './stages'
+import { enterRunStage, notePushed, refuseUnlessRunMayRecord, TaskCancelled } from './stages'
 import { recordPass } from '../trace/record'
 import { reportEnforcement, type EnforcementEvent } from '../trust/enforcement'
 import { Transcript } from './transcript-store'
@@ -1621,7 +1621,10 @@ export class Run {
       const reason = error instanceof Error ? error.message : String(error)
       throw new StageFailure(`${reason}\ncommit being pushed:\n${files.slice(0, 1500)}`)
     }
+    const from = this.remoteHead || this.baseSha
     this.remoteHead = (await must(backend, `${git} rev-parse HEAD`)).stdout.trim()
+    // The push event names what it changed, so a judge of the builder pass is shown that change (#2041).
+    await notePushed(deps.db, taskId, { from, sha: this.remoteHead })
     return this.remoteHead
   }
 
@@ -1646,7 +1649,7 @@ export class Run {
     try {
       sha = await this.commitAndPush(
         `${this.title}: work in progress, the agent reached its time limit`,
-        { timedOut: true },
+        { timedOut: true, builder: true },
       )
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
@@ -2520,6 +2523,7 @@ export class Run {
       return { sha: this.remoteHead }
     }
     const sha = await this.commitAndPush(this.firstMessage(), {
+      builder: true,
       costUsd: first.costUsd,
       agentSummary: first.summary.slice(0, 4_000),
       sessionId: this.sessionId,
@@ -3137,6 +3141,7 @@ export class Run {
     return this.commitAndPush(`${this.title}: address feedback (attempt ${attempt})`, {
       attempt,
       rework: true,
+      builder: true,
       costUsd: result.costUsd,
     })
   }

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { Database } from '../db'
 
-import { enterStageFrom } from './stages'
+import { enterStageFrom, notePushed } from './stages'
 
 /**
  * A database that answers the conditional update with the task in `stage`: the update matches only when that
@@ -66,5 +66,76 @@ describe('enterStageFrom', () => {
 
     expect(await enterStageFrom(db, 7, ['waiting'], 'failed')).toBe(true)
     expect(written.events).toEqual([{ taskId: 7, stage: 'failed', detail: null }])
+  })
+})
+
+/** A database whose newest `push` event of the task is `event`, or none; it records each update. */
+function databaseWithPush(event: { id: number; detail: unknown } | undefined) {
+  const updates: { set: unknown; where: string; params: unknown[] }[] = []
+  const reads: { where: string; params: unknown[] }[] = []
+  const db = {
+    select: () => ({
+      from: () => ({
+        where: (condition: SQL) => ({
+          orderBy: () => ({
+            limit: async () => {
+              const query = new PgDialect().sqlToQuery(condition)
+              reads.push({ where: query.sql, params: query.params })
+              return event ? [event] : []
+            },
+          }),
+        }),
+      }),
+    }),
+    update: () => ({
+      set: (values: unknown) => ({
+        where: async (condition: SQL) => {
+          const query = new PgDialect().sqlToQuery(condition)
+          updates.push({ set: values, where: query.sql, params: query.params })
+        },
+      }),
+    }),
+  }
+  return { db: db as unknown as Database, updates, reads }
+}
+
+describe('notePushed (#2041)', () => {
+  it("adds the commits to the task's newest push event, keeping every key it had", async () => {
+    const { db, updates, reads } = databaseWithPush({
+      id: 41,
+      detail: { branch: 'factory/7', builder: true, rework: true, attempt: 2 },
+    })
+
+    await notePushed(db, 7, { from: 'aaa', sha: 'bbb' })
+
+    expect(reads[0]!.params).toEqual([7, 'push'])
+    expect(updates).toEqual([
+      {
+        set: {
+          detail: {
+            branch: 'factory/7',
+            builder: true,
+            rework: true,
+            attempt: 2,
+            from: 'aaa',
+            sha: 'bbb',
+          },
+        },
+        where: expect.stringMatching(/"id" = \$1/),
+        params: [41],
+      },
+    ])
+  })
+
+  it('writes a push event that recorded no detail', async () => {
+    const { db, updates } = databaseWithPush({ id: 3, detail: null })
+    await notePushed(db, 7, { from: 'aaa', sha: 'bbb' })
+    expect(updates.map((u) => u.set)).toEqual([{ detail: { from: 'aaa', sha: 'bbb' } }])
+  })
+
+  it('writes nothing when the task has no push event', async () => {
+    const { db, updates } = databaseWithPush(undefined)
+    await notePushed(db, 7, { from: 'aaa', sha: 'bbb' })
+    expect(updates).toEqual([])
   })
 })

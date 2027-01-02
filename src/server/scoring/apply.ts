@@ -82,6 +82,7 @@ import {
 import { nativeEvaluatorOf } from './decisions'
 import { instructionsFingerprint, type JudgeReply, type ScorerJudge } from './judge'
 import { reworkLabel } from './outcome'
+import { passChangeOf, type ReadChange } from './pass-change'
 import { SELF_IMPROVEMENT_LABELS, proposalIssue } from './proposal'
 import {
   HISTORY_JUDGE,
@@ -116,6 +117,11 @@ export type ScoringDeps = {
   modelOf: (scorer: ScorerKey) => string
   /** The issue a task was created from. */
   readIssue: (repository: string, number: number) => Promise<PassIssue>
+  /**
+   * What a commit changes since another on a repository, read for a `task_compliance` judge (#2041). Without it the
+   * judge is told the change of the pass could not be read.
+   */
+  readChange?: ReadChange
   /** The factory's own repository, where a proposal is filed. */
   repository: string
   issueState: IssueState
@@ -196,8 +202,12 @@ async function askJudge(
   // A task-compliance judge is shown what the pass owed: the passes before it and what sent it back (#1946).
   const history =
     scorer.key === 'task_compliance' ? await taskHistory(deps.db, pass.task.id) : undefined
+  // And the change the pass pushed, against the commit it started from, nothing after it (#2041).
+  const change = history
+    ? await passChangeOf(history, pass.run, pass.task.repository, deps.readChange)
+    : undefined
   const reply = await deps.judge(scorer.key)(
-    judgeMessage({ scorer, ...pass, issue, band, history }),
+    judgeMessage({ scorer, ...pass, issue, band, history, change }),
   )
   return { taskId: pass.task.id, ...decidedOf(scorer, reply), cost: reply.cost }
 }

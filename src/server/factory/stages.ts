@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, desc, eq, inArray } from 'drizzle-orm'
 
 import type { Database } from '../db'
 import { stageEvent, task, type TaskStage } from '../db/schema'
@@ -37,6 +37,30 @@ export async function enterStage(
       .set({ stage, ...patch })
       .where(eq(task.id, taskId))
   })
+}
+
+/**
+ * Adds to the task's newest `push` event the commit the push started from and the commit it pushed (#2041), so a
+ * judge of the builder pass that pushed can be shown exactly that change. It writes no new event: the stage is
+ * still the push the run entered.
+ */
+export async function notePushed(
+  db: Pick<Database, 'select' | 'update'>,
+  taskId: number,
+  pushed: { from: string; sha: string },
+): Promise<void> {
+  const [event] = await db
+    .select({ id: stageEvent.id, detail: stageEvent.detail })
+    .from(stageEvent)
+    .where(and(eq(stageEvent.taskId, taskId), eq(stageEvent.stage, 'push')))
+    .orderBy(desc(stageEvent.id))
+    .limit(1)
+  if (!event) return
+  const detail = (event.detail ?? {}) as Record<string, unknown>
+  await db
+    .update(stageEvent)
+    .set({ detail: { ...detail, from: pushed.from, sha: pushed.sha } })
+    .where(eq(stageEvent.id, event.id))
 }
 
 /**

@@ -54,7 +54,7 @@ export default defineCron('self-improve', {
       let deps: ScoringDeps
       let mode: Awaited<ReturnType<typeof readSettings>>['mode']
       try {
-        const { db, github } = actionDeps()
+        const { db, github, api } = actionDeps()
         const settings = await readSettings(db)
         mode = settings.mode
         if (mode === 'off') return
@@ -73,6 +73,9 @@ export default defineCron('self-improve', {
           repository: ownRepository(),
           readIssue: async (repository, number) =>
             fetchIssue(repository, number, await token(repository)),
+          // The change a builder pass pushed, for its task-compliance judge (#2041).
+          readChange: async (repository, from, sha) =>
+            api.comparedChange(repository, await token(repository), from, sha),
           issueState: async (repository, number) => {
             const { state } = await fetchIssue(repository, number, await token(repository))
             if (!state) throw new Error(`${repository}#${number}: the issue's state was not read`)
