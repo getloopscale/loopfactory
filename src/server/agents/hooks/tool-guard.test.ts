@@ -121,7 +121,7 @@ describe('the tool guard hook', () => {
       blocked: 1,
       modified: 0,
       unreachable: 0,
-      blocks: [{ tool: 'Bash', reason, policy: 'destructive-shell' }],
+      blocks: [{ tool: 'Bash', reason, policy: 'destructive-shell', command: 'rm -rf /' }],
     })
   })
 
@@ -145,9 +145,14 @@ describe('the tool guard hook', () => {
         path: '/work/src/aws-demo.js',
       },
     ])
-    // A command is not a write: nothing of it is logged.
+    // A refused command is logged as the text the guard scanned: a builder also writes a file through one.
     const shell = await hook(bash(`echo ${FAKE_TOKEN}`))
-    expect(shell.log.blocks.at(-1)).toEqual({ tool: 'Bash', reason, policy: 'credential_leak' })
+    expect(shell.log.blocks.at(-1)).toEqual({
+      tool: 'Bash',
+      reason,
+      policy: 'credential_leak',
+      command: `echo ${FAKE_TOKEN}`,
+    })
   })
 
   it("reads a rewrite answered as `modified`, the recorded document's field", async () => {

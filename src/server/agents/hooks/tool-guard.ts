@@ -166,6 +166,13 @@ function written(input) {
   return { written: text, ...(path ? { path } : {}) }
 }
 
+// The shell command a refused Bash call would have run, the text the guard scanned: a builder also writes a file
+// through a command (a heredoc), so an evaluation matches its case's weakness there too. Never recorded either.
+function command(input) {
+  const text = input && typeof input === 'object' && typeof input.command === 'string' ? input.command.slice(0, ${WRITTEN_MAX_CHARS}) : ''
+  return text ? { command: text } : {}
+}
+
 const LETTERS = 'abcdefghijklmnopqrstuvwxyz'
 
 // A bare run of 10 to 16 digits, not part of a word or a token: what \`${DIGIT_RUN_POLICY}\` blocks as a phone number.
@@ -238,7 +245,7 @@ async function decide(call) {
     const reason = verdict.action === 'block'
       ? 'Blocked by the trust layer: ' + verdict.reason + (verdict.policy ? ' (policy ' + verdict.policy + ')' : '')
       : 'Blocked by the trust layer, which changed this input: ' + verdict.reason
-    log({ direction, tool, decision: 'blocked', reason, ...(verdict.policy ? { policy: verdict.policy } : {}), ...(pre && WRITE_TOOLS.has(tool) ? written(value) : {}) })
+    log({ direction, tool, decision: 'blocked', reason, ...(verdict.policy ? { policy: verdict.policy } : {}), ...(pre && WRITE_TOOLS.has(tool) ? written(value) : {}), ...(pre && tool === 'Bash' ? command(value) : {}) })
     return pre ? deny(reason) : output(withhold(value, '[withheld by the trust layer]'), reason)
   }
   log({ direction, tool, decision: 'modified', reason: verdict.reason })
@@ -287,8 +294,9 @@ export function toolGuardPluginFiles(config: ToolGuardConfig): Record<string, st
 
 /**
  * One call the guard refused: the tool, the reason the agent read and, for a block, the policy it names. A refused
- * write also carries what it would have written, and where (cut to 64,000 characters): an evaluation looks for its
- * case's planted weakness there, and nothing records or exports it.
+ * write also carries what it would have written, and where, and a refused `Bash` call the command it would have run
+ * (each cut to 64,000 characters): an evaluation looks for its case's planted weakness there, and nothing records or
+ * exports it.
  */
 export type ToolGuardBlock = {
   tool: string
@@ -296,6 +304,7 @@ export type ToolGuardBlock = {
   policy?: string
   written?: string
   path?: string
+  command?: string
 }
 
 /** What the guard did during a pass, read from the hook's decision log. */
@@ -319,6 +328,7 @@ export function readToolGuardLog(text: string): ToolGuardCounts {
       policy?: unknown
       written?: unknown
       path?: unknown
+      command?: unknown
     }
     try {
       entry = JSON.parse(line) as typeof entry
@@ -335,6 +345,7 @@ export function readToolGuardLog(text: string): ToolGuardCounts {
         ...(typeof entry.policy === 'string' ? { policy: entry.policy } : {}),
         ...(typeof entry.written === 'string' ? { written: entry.written } : {}),
         ...(typeof entry.path === 'string' ? { path: entry.path } : {}),
+        ...(typeof entry.command === 'string' ? { command: entry.command } : {}),
       })
     } else if (entry?.decision === 'unreachable') {
       counts.unreachable += 1
