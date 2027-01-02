@@ -927,15 +927,109 @@ describe('a quick case that passed in the baseline and failed now (#2051)', () =
     expect(checked.reasons[0]).toMatch(/failed now: b \(failed 1 of 2 runs, 1 of 3 not measured\)/)
   })
 
-  it('refuses a case whose repeats the budget cut short, though the one that ran passed', async () => {
+  it('refuses a case whose repeats the reserve cut short, though the one that ran passed', async () => {
     const { calls, runOne } = scripted({ b: [false, true, true] })
-    const ran = await runSuite(['a', 'b', 'c', 'd'], runOne, { ...options, concurrency: 1, budgetUsd: 0.45 })
+    const ran = await runSuite(['a', 'b', 'c', 'd'], runOne, {
+      ...options,
+      concurrency: 1,
+      repeat: { ids: options.repeat.ids, budgetUsd: 0.05 },
+    })
     const checked = await repeatCheck(ran)
 
     expect(calls.filter((c) => c === 'b')).toHaveLength(2)
     expect(ran.skipped).toEqual([])
     expect(checked.ok).toBe(false)
     expect(checked.reasons[0]).toMatch(/failed now: b \(failed 1 of 2 runs, 1 of 3 not measured\)/)
+  })
+
+  it('runs both repeats from the reserve after the first pass spends the suite budget (#2055)', async () => {
+    const { calls, runOne } = scripted({ b: [false, true, true] })
+    // The four first runs cost 0.4: the whole suite budget.
+    const ran = await runSuite(['a', 'b', 'c', 'd'], runOne, { ...options, concurrency: 1, budgetUsd: 0.4 })
+    const checked = await repeatCheck(ran)
+
+    expect(calls.filter((c) => c === 'b')).toHaveLength(3)
+    expect(ran.skipped).toEqual([])
+    expect(checked).toMatchObject({ ok: true, reasons: [] })
+    expect(ran.results.find((r) => r.id === 'b')?.repeated?.runs.map((r) => r.passed)).toEqual([false, true, true])
+    // The first pass and the repeats, each counted once.
+    expect(ran.spentUsd).toBeCloseTo(0.6)
+  })
+
+  it('refuses a failed quick case with two unmeasured runs when the repeat reserve is zero (#2055)', async () => {
+    const { calls, runOne } = scripted({ b: [false, true, true] })
+    const ran = await runSuite(['a', 'b', 'c', 'd'], runOne, {
+      ...options,
+      concurrency: 1,
+      budgetUsd: 0.4,
+      repeat: { ids: options.repeat.ids, budgetUsd: 0 },
+    })
+    const checked = await repeatCheck(ran)
+
+    expect(calls.filter((c) => c === 'b')).toHaveLength(1)
+    expect(checked.ok).toBe(false)
+    expect(checked.reasons[0]).toBe(
+      '1 quick case(s) passed in the baseline and failed now: b (failed 1 of 1 runs, 2 of 3 not measured)',
+    )
+    expect(ran.spentUsd).toBeCloseTo(0.4)
+  })
+
+  it('shares one reserve among the failed cases, and starts no repeat once it is spent (#2055)', async () => {
+    const { calls, runOne } = scripted({ a: [false, true, true], b: [false, true, true] })
+    const ran = await runSuite(['a', 'b', 'c', 'd'], runOne, {
+      ...options,
+      concurrency: 1,
+      repeat: { ids: options.repeat.ids, budgetUsd: 0.25 },
+    })
+    const checked = await repeatCheck(ran)
+
+    // Three repeats start before the reserve is spent: a twice, then b once.
+    expect(calls.filter((c) => c === 'a')).toHaveLength(3)
+    expect(calls.filter((c) => c === 'b')).toHaveLength(2)
+    expect(checked.ok).toBe(false)
+    expect(checked.reasons[0]).toBe(
+      '1 quick case(s) passed in the baseline and failed now: b (failed 1 of 2 runs, 1 of 3 not measured)',
+    )
+    expect(ran.spentUsd).toBeCloseTo(0.7)
+  })
+
+  it('counts the environment failure of a repeat against the reserve, not the suite budget (#2055)', async () => {
+    const { calls, runOne } = scripted({ b: [false, 'environment', true, true] })
+    const ran = await runSuite(['a', 'b', 'c', 'd'], runOne, {
+      ...options,
+      concurrency: 1,
+      budgetUsd: 0.4,
+      repeat: { ids: options.repeat.ids, budgetUsd: 0.15 },
+    })
+
+    // The retried repeat spends 0.2 of the reserve, so the second repeat never starts.
+    expect(calls.filter((c) => c === 'b')).toHaveLength(3)
+    expect(ran.results.find((r) => r.id === 'b')?.repeated?.runs.map((r) => r.passed)).toEqual([false, true])
+    expect(ran.spentUsd).toBeCloseTo(0.6)
+  })
+
+  it('leaves the reserve out of the budget the advisory work can spend (#2055)', async () => {
+    let limit: number | undefined
+    const ran = await runSuite(
+      ['a', 'b'],
+      async (id) => ({
+        ...result(id, 0.5, 0, id === 'a'),
+        ...(id === 'a'
+          ? {
+              advise: async (_signal: AbortSignal, ms: number) => {
+                limit = ms
+                return { status: 'unverified' as const, reason: 'advisory only' }
+              },
+            }
+          : {}),
+      }),
+      { budgetUsd: 1.5, concurrency: 1, sandboxUsdPerMs: 0.001, repeat: { ids: ['a', 'b'], budgetUsd: 2 } },
+    )
+
+    // b's two repeats spent 1 of the reserve; the 0.5 left of the suite budget is 500 ms of sandbox.
+    expect(ran.results.find((r) => r.id === 'b')?.repeated?.runs).toHaveLength(3)
+    expect(limit).toBe(500)
+    expect(ran.spentUsd).toBeCloseTo(2)
   })
 
   it('starts no repeat past the deadline, and the case stays failed', async () => {
