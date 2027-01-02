@@ -89,6 +89,18 @@ describe('a failure that passes by itself', () => {
   it('is told by the usage limit flag or by an error of the environment', () => {
     expect(retryableFailure({ quota: true })).toBe('quota')
     expect(retryableFailure({ error: 'git push: remote rejected' })).toBe('environment')
+    // A trust outage is the environment's, never the work's (#1957).
+    expect(
+      retryableFailure({
+        error:
+          "the trust layer's guard could not be reached, so 1 tool call of the builder was refused: The trust layer could not be reached, so this tool call is refused: it answered no action.",
+      }),
+    ).toBe('environment')
+    expect(
+      retryableFailure({
+        error: "the trust layer's decisions for the pass could not be read: Permission denied",
+      }),
+    ).toBe('environment')
     expect(retryableFailure({ error: 'GitHub answered 502' })).toBe('environment')
     expect(retryableFailure({ error: 'Status code 402' })).toBe('environment')
     // A post the trust layer's guard did not answer is retried; one it blocked under a policy goes to the owner.

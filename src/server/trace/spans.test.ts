@@ -43,6 +43,24 @@ const attr = (span: { attributes: { key: string; value: object }[] }, key: strin
   span.attributes.find((a) => a.key === key)?.value
 
 describe('passToOtlp', () => {
+  it('exports a refusal of the trust layer as an enforcement span, not a tool call or a failure', () => {
+    const refused: PassEvent[] = [
+      { seq: 20, kind: 'tool_use', tool: 'Bash', content: 'command: rm -rf /', at: at(1) },
+      {
+        seq: 21,
+        kind: 'enforcement',
+        tool: 'Bash',
+        content: 'Blocked by the trust layer: a destructive shell command',
+        at: at(2),
+      },
+    ]
+    const [, , enforcement] = spans(passToOtlp(run, task, refused))
+    expect(enforcement!.name).toBe('enforcement')
+    expect(enforcement!.status).toEqual({ code: 1 })
+    expect(attr(enforcement!, 'factory.event.kind')).toEqual({ stringValue: 'enforcement' })
+    expect(attr(enforcement!, 'gen_ai.operation.name')).toEqual({ stringValue: 'chat' })
+  })
+
   it('carries the root attributes, the session and one child per step', () => {
     const payload = passToOtlp(run, task, events)
     expect(payload.resourceSpans[0]!.resource.attributes).toEqual([

@@ -2,12 +2,13 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
 import { FakeSandbox } from '../factory/fake-sandbox'
-import { evaluationAccess, runCandidate } from './candidate-sandbox'
+import { evaluationAccess, runCandidate, TRUST_GUARD_FILE } from './candidate-sandbox'
 import type { EvalCase } from './cases'
 
 const c: EvalCase = JSON.parse(readFileSync('evals/cases.json', 'utf8'))[0]
 const sha = 'a'.repeat(40)
 const head = 'b'.repeat(40)
+const PRODUCTION_TRUST_KEY = 'loopscale_live_' + 'pr0duct10nk3y0123456789'
 const framed = (text: string) => ({ stdout: Buffer.from(text).toString('base64') + '.' })
 
 it('refuses production credentials alone', () => {
@@ -75,6 +76,61 @@ it('uses a pinned checkout and passes only the case, with evaluation credentials
   ])
   expect(sandbox.specs[0].cacheKey).toBeUndefined()
   expect(sandbox.stopped).toBe(1)
+})
+
+it('signs the trust host on the VM firewall and writes no key (#1957)', async () => {
+  const sandbox = new FakeSandbox((command) =>
+    command.includes('dd if=')
+      ? framed(command.includes('delivery.bundle') ? `# v2 git bundle\n${head} HEAD\n\nPACK` : 'ok')
+      : { stdout: '' },
+  )
+  sandbox.backend.downloads.set('/tmp/result.json', Buffer.from('{"passed":true}'))
+  const key = 'loopscale_live_' + 'evalk3y0123456789abcdef'
+  const access = evaluationAccess({
+    FACTORY_EVALUATION_E2B_API_KEY: 'sandbox-key',
+    FACTORY_EVALUATION_CLAUDE_TOKEN: 'agent-login',
+    FACTORY_EVALUATION_GITHUB_TOKEN: 'read-only',
+    FACTORY_TRUST_BASE_URL: 'https://app.getloopscale.com/v1/trust',
+    FACTORY_TRUST_TOKEN: PRODUCTION_TRUST_KEY,
+    FACTORY_EVALUATION_TRUST_TOKEN: key,
+  })
+  await runCandidate({ ...access, sandbox }, 'owner/factory', sha, c, new AbortController().signal)
+  expect(sandbox.ran[1].egress).toContainEqual({
+    domain: 'app.getloopscale.com',
+    headers: { authorization: `Bearer ${key}` },
+  })
+  expect(sandbox.backend.files.get(TRUST_GUARD_FILE)).toBe(
+    JSON.stringify({ url: 'https://app.getloopscale.com/v1/trust/guard' }),
+  )
+  const inside = JSON.stringify([sandbox.backend.commands, [...sandbox.backend.files]])
+  expect(inside).not.toContain('loopscale_live_')
+  // The VM runs the candidate's own code: the production key is on no rule of its firewall.
+  expect(JSON.stringify(sandbox.ran.map((r) => r.egress))).not.toContain(PRODUCTION_TRUST_KEY)
+})
+
+it("never puts the factory's own trust key on the evaluation VM's firewall (#1957)", () => {
+  const base = {
+    FACTORY_EVALUATION_E2B_API_KEY: 'sandbox-key',
+    FACTORY_EVALUATION_CLAUDE_TOKEN: 'agent-login',
+    FACTORY_EVALUATION_GITHUB_TOKEN: 'read-only',
+    FACTORY_TRUST_BASE_URL: 'https://app.getloopscale.com/v1/trust',
+    FACTORY_TRUST_TOKEN: PRODUCTION_TRUST_KEY,
+  }
+  // With the trust layer on, an evaluation needs a key of its own, as for every other evaluation credential.
+  expect(() => evaluationAccess(base)).toThrow(/FACTORY_EVALUATION_TRUST_TOKEN/)
+  expect(() => evaluationAccess(base)).not.toThrow(new RegExp(PRODUCTION_TRUST_KEY))
+  // The production key under the evaluation's name is refused too.
+  expect(() =>
+    evaluationAccess({ ...base, FACTORY_EVALUATION_TRUST_TOKEN: PRODUCTION_TRUST_KEY }),
+  ).toThrow(/FACTORY_EVALUATION_TRUST_TOKEN must not be FACTORY_TRUST_TOKEN/)
+  expect(() => evaluationAccess({ ...base, FACTORY_EVALUATION_TRUST_TOKEN: 'sk-other' })).toThrow(
+    /FACTORY_EVALUATION_TRUST_TOKEN must be a LoopScale Console key/,
+  )
+  // With the trust layer off, no trust rule and no key is needed.
+  expect(
+    evaluationAccess({ ...base, FACTORY_TRUST_BASE_URL: undefined, FACTORY_TRUST_TOKEN: undefined })
+      .trust,
+  ).toBeUndefined()
 })
 
 it('stops the sandbox when the delivery is malformed', async () => {

@@ -234,6 +234,7 @@ export const REVIEW_CONFIGURATION = [
   ...AGENT_CONFIGURATION,
   'src/server/agents/prompts/merger.ts',
   'src/server/agents/prompts/personas.ts',
+  'src/server/agents/hooks/tool-guard.ts',
 ]
 
 /** The paths among `changed` that hold the instructions or skills of a role that catches a planted defect. */

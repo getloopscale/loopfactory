@@ -12,6 +12,8 @@ const state = vi.hoisted(() => ({
   beats: 0,
   gate: undefined as Promise<void> | undefined,
   feeds: 0,
+  /** The rules the agent's own egress adds to the spec, as a conversation's does. */
+  agentEgress: [] as { domain: string; headers?: Record<string, string> }[],
 }))
 
 vi.mock('./task-writer', () => ({
@@ -46,7 +48,10 @@ vi.mock('./conversation', () => ({
   // The spec carries the GitHub credential for the clone, as a conversation's does.
   sandboxSpecFor: async () => ({
     timeoutMs: 1,
-    egress: [{ domain: 'github.com', headers: { authorization: 'Basic dGVybWluYWw=' } }],
+    egress: [
+      { domain: 'github.com', headers: { authorization: 'Basic dGVybWluYWw=' } },
+      ...state.agentEgress,
+    ],
   }),
 }))
 vi.mock('./sandbox-slot', () => ({
@@ -115,6 +120,7 @@ beforeEach(() => {
   state.beats = 0
   state.gate = undefined
   state.feeds = 0
+  state.agentEgress = []
 })
 afterEach(() => vi.useRealTimers())
 
@@ -197,6 +203,28 @@ describe('openTerminalSession', () => {
     })
     expect(attachesGithubCredential(rules)).toBe(false)
     await handle.close()
+  })
+
+  it("puts no trust key on the terminal's firewall: the interactive CLI has no guard to use it (#1957)", async () => {
+    const key = 'loopscale_live_' + 't3rm1nalk3y0123456789'
+    vi.stubEnv('FACTORY_TRUST_BASE_URL', 'https://app.getloopscale.com/v1/trust')
+    vi.stubEnv('FACTORY_TRUST_TOKEN', 'loopscale_live_' + 'm41nk3y0123456789')
+    vi.stubEnv('FACTORY_TRUST_GUARD_TOKEN', key)
+    try {
+      state.agentEgress = [
+        { domain: 'api.anthropic.com', headers: { 'x-api-key': 'k' } },
+        { domain: 'app.getloopscale.com', headers: { authorization: `Bearer ${key}` } },
+      ]
+      const { deps, sandbox } = build()
+      const handle = await openTerminalSession(deps, input())
+      const egress = sandbox.specs[0]!.egress
+      expect(egress.map((rule) => rule.domain)).toContain('api.anthropic.com')
+      expect(egress.map((rule) => rule.domain)).not.toContain('app.getloopscale.com')
+      expect(JSON.stringify([egress, ...sandbox.egressUpdates])).not.toContain(key)
+      await handle.close()
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it('adds no host for a harness whose CLI asks for none', async () => {

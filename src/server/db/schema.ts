@@ -809,7 +809,10 @@ export const agentEvent = pgTable(
     role: text('role', { enum: ['builder', 'reviewer', 'merger'] }).notNull(),
     attempt: integer('attempt').notNull(),
     seq: integer('seq').notNull(),
-    kind: text('kind', { enum: ['message', 'tool_use', 'tool_result', 'cost', 'error'] }).notNull(),
+    /** `enforcement`: a tool call the trust layer refused (#1957). A text column: a new kind needs no migration. */
+    kind: text('kind', {
+      enum: ['message', 'tool_use', 'tool_result', 'cost', 'error', 'enforcement'],
+    }).notNull(),
     tool: text('tool'),
     content: text('content').notNull(),
     at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
