@@ -1,4 +1,4 @@
-{"type":"thread.started","thread_id":"01a2d324-4dfc-7050-b34d-0a5ed5d97c89"}
+{"type":"thread.started","thread_id":"01a2d421-79c0-71b2-ae96-0ec094f255ae"}
 {"type":"turn.started"}
 {"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"The README says: hello from the fixture."}}
 {"type":"turn.completed","usage":{"input_tokens":12480,"cached_input_tokens":9216,"cache_write_input_tokens":0,"output_tokens":312,"reasoning_output_tokens":128}}

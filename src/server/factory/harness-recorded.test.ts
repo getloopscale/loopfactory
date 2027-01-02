@@ -3,11 +3,10 @@ import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { CODEX_DEFAULT_MODEL } from './engine-models'
 import { FakeSandbox } from './fake-sandbox'
 import { providerRefusal } from './harness'
 import { parseClaudeResult } from './harness-claude'
-import { codexHarness, parseCodexResult } from './harness-codex'
+import { codexHarness, parseCodexResult, rolloutModel } from './harness-codex'
 import { parseLoopcodeResult } from './harness-loopcode'
 import { loopcodeEvents } from './transcript'
 
@@ -48,34 +47,55 @@ describe('a refusal recorded from Codex 0.166.0 (#1063)', () => {
 })
 
 /**
- * What Codex 0.166.0 printed on 2027-01-01 for a pass that answered, kept verbatim: its answer to a local server
- * standing in for the Responses API (a custom provider), started with `-m gpt-6.1-terra`. No event names the model,
- * not even `turn.completed`, so the pass knows its model only from what the factory told Codex (#2042).
+ * What Codex 0.166.0 printed on 2027-01-02 for a pass that answered, started with no `-m`, kept verbatim: its answer to
+ * a local server standing in for the Responses API (a custom provider with an API key). No event names the model.
+ * `-rollout` holds the `turn_context` and `task_complete` lines, verbatim, of the rollout that pass wrote under
+ * `$CODEX_HOME/sessions/`; the rest of it (instructions, tools) is left out. Its turn context names `gpt-6.1-sol`, which
+ * is also the model of the one request the local server received: the model Codex picks with no `-m` for that login.
  */
-describe('a pass recorded from Codex 0.166.0 with no model in its stream (#2042)', () => {
-  it('is recorded with the model the factory passed, and priced on it', async () => {
-    const stdout = recorded('codex-0.166.0-success')
+describe('a pass recorded from Codex 0.166.0 with no model chosen (#2042)', () => {
+  const stdout = recorded('codex-0.166.0-success')
+  const rollout = recorded('codex-0.166.0-success-rollout')
+
+  it('is recorded with the model its rollout names, and priced on it', async () => {
     expect(stdout).not.toContain('"model"')
-    const sandbox = new FakeSandbox(() => ({ stdout }))
+    const sandbox = new FakeSandbox((command) =>
+      command.includes('turn_context')
+        ? {
+            stdout: rollout
+              .split('\n')
+              .filter((line) => line.includes('"turn_context"'))
+              .at(-1),
+          }
+        : { stdout },
+    )
     const { backend } = await sandbox.create({ timeoutMs: 1, egress: [] })
     const harness = codexHarness({ kind: 'api-key', secret: 'k' })
 
     const result = await harness.run(backend, { prompt: 'P', cwd: '/work', timeoutMs: 5 })
 
-    expect(sandbox.backend.commands.at(-1)).toContain(`exec -m ${CODEX_DEFAULT_MODEL} `)
-    expect(harness.model).toBe(CODEX_DEFAULT_MODEL)
+    const [run, read] = sandbox.backend.commands.slice(-2)
+    // Codex runs on its own default: the factory does not choose one for it.
+    expect(run).toContain('exec --skip-git-repo-check')
+    expect(run).not.toContain(' -m ')
+    expect(read).toContain('rollout-*-01a2d421-79c0-71b2-ae96-0ec094f255ae.jsonl')
+    expect(harness.model).toBeUndefined()
     expect(result).toMatchObject({
       ok: true,
       summary: 'The README says: hello from the fixture.',
-      sessionId: '01a2d324-4dfc-7050-b34d-0a5ed5d97c89',
-      model: CODEX_DEFAULT_MODEL,
+      sessionId: '01a2d421-79c0-71b2-ae96-0ec094f255ae',
+      model: 'gpt-6.1-sol',
       tokensIn: 12_480,
       tokensOut: 312,
       cacheReadTokens: 9_216,
       costEstimated: true,
     })
-    // gpt-6.1-terra: 3264 uncached input at $1, 9216 cached at $0.05, 312 output at $5, per million.
-    expect(result.costUsd).toBeCloseTo(0.0052848, 10)
+    // gpt-6.1-sol: 3264 uncached input at $2, 9216 cached at $0.10, 312 output at $10, per million.
+    expect(result.costUsd).toBeCloseTo(0.0105696, 10)
+  })
+
+  it('reads the model from the whole rollout too', () => {
+    expect(rolloutModel(rollout)).toBe('gpt-6.1-sol')
   })
 })
 

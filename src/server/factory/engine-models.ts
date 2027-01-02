@@ -106,17 +106,11 @@ export function codexModels(
   return []
 }
 
-/**
- * The model a Codex pass runs on when nobody chose one. The factory names it with `-m`, because the stream of
- * `codex exec` does not say which model it ran on, so provenance and cost would otherwise be unknown (#2042).
- */
-export const CODEX_DEFAULT_MODEL = 'gpt-6.1-terra'
-
 // Factory defaults for security reviews. The harness must verify the model and its
 // supported effort against the current catalog before starting a pass.
 const SECURITY_DEFAULTS: Record<string, string> = {
   'claude-code': 'sonnet',
-  codex: CODEX_DEFAULT_MODEL,
+  codex: 'gpt-6.1-terra',
 }
 
 /** The models and the effort levels of each agent the factory can run. */

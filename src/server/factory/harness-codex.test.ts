@@ -18,7 +18,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { retryableFailure } from '../../shared/panel'
 
 import { codexAccount, saveCodexLogin } from './codex-auth'
-import { CODEX_DEFAULT_MODEL, engineModels } from './engine-models'
+import { engineModels } from './engine-models'
 import { FakeSandbox } from './fake-sandbox'
 import { type ActivePass, providerRefusal, SUMMARY_MAX } from './harness'
 import {
@@ -28,6 +28,7 @@ import {
   cleaned,
   parseCodexResult,
   placeholderAuth,
+  rolloutModel,
 } from './harness-codex'
 
 const jwt = (claims: object) =>
@@ -153,27 +154,18 @@ describe('Codex pass cost', () => {
     })
   })
 
-  it('prices every process that reports no model on the default when none was chosen (#2042)', async () => {
-    const result = await continued(million, million)
-    expect(result).toMatchObject({
-      tokensIn: 2_000_000,
-      costUsd: 2,
-      costEstimated: true,
-      model: CODEX_DEFAULT_MODEL,
-    })
-  })
-
-  it('leaves a stream with no model and no configured one unpriced', () => {
-    const result = parseCodexResult(0, million, '')
-    expect(result.tokensIn).toBe(1_000_000)
+  it('leaves the pass unpriced when the resumed process has no model or fallback', async () => {
+    const result = await continued(terra, million)
+    expect(result.tokensIn).toBe(2_000_000)
     expect(result.costUsd).toBeUndefined()
     expect(result.costEstimated).toBeUndefined()
-    expect(result.model).toBeUndefined()
+    expect(result.model).toBeNull()
   })
 
   it('does not attribute an unidentified first segment to a later reported model', async () => {
-    const result = await continued(million, terra, 'gpt-6.2-sol')
-    expect(result).toMatchObject({ costUsd: 3, model: null })
+    const result = await continued(million, terra)
+    expect(result.costUsd).toBeUndefined()
+    expect(result.model).toBeNull()
   })
 
   it('keeps a turn override local to that turn within a process', () => {
@@ -238,11 +230,7 @@ describe('parseCodexResult', () => {
     const credential = { kind: 'api-key', secret: 'sk-x' } as const
     const told = codexHarness(credential, {}, { model: 'gpt-6.1-sol', effort: 'high' })
     expect(told).toMatchObject({ model: 'gpt-6.1-sol', effort: 'high' })
-    // Nobody chose one: the harness names the default it starts Codex with (#2042).
-    expect(codexHarness(credential).model).toBe(CODEX_DEFAULT_MODEL)
-    expect(
-      codexHarness(credential).interactive?.('019a0000-0000-7000-8000-000000000001'),
-    ).toContain(` -m ${CODEX_DEFAULT_MODEL}`)
+    expect(codexHarness(credential)).not.toHaveProperty('model')
   })
 
   it('is not ok without a completed turn, and ignores transport fallbacks', () => {
@@ -526,7 +514,7 @@ describe('codexHarness', () => {
     const run = sandbox.backend.commands.at(-1)!
     expect(run).toContain("cd '/work/repo' && OPENAI_API_KEY=placeholder-not-a-secret")
     expect(run).toContain(
-      `exec -m ${CODEX_DEFAULT_MODEL} --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox --json -`,
+      'exec --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox --json -',
     )
     expect(run).toContain('< /tmp/factory-prompt.md')
     expect(sandbox.backend.commands[0]).toContain(`@openai/codex@${CODEX_VERSION}`)
@@ -604,7 +592,7 @@ describe('codexHarness', () => {
     const harness = codexHarness({ kind: 'api-key', secret: 'k' })
     const id = '019a0000-0000-7000-8000-000000000001'
     expect(harness.interactive?.(id)).toBe(
-      `OPENAI_API_KEY=placeholder-not-a-secret $HOME/.local/bin/codex resume ${id} -m ${CODEX_DEFAULT_MODEL}`,
+      `OPENAI_API_KEY=placeholder-not-a-secret $HOME/.local/bin/codex resume ${id}`,
     )
     expect(() => harness.interactive?.('x; rm -rf /')).toThrow(/UUID/)
   })
@@ -616,9 +604,7 @@ describe('codexHarness', () => {
     const id = '019a0000-0000-7000-8000-000000000001'
 
     await harness.resume?.(backend, id, input)
-    expect(sandbox.backend.commands.at(-1)).toContain(
-      `exec resume ${id} -m ${CODEX_DEFAULT_MODEL} --skip-git-repo-check`,
-    )
+    expect(sandbox.backend.commands.at(-1)).toContain(`exec resume ${id} --skip-git-repo-check`)
 
     await expect(harness.resume?.(backend, 'x; rm -rf /', input)).rejects.toThrow(/UUID/)
   })
@@ -641,9 +627,7 @@ describe('codexHarness', () => {
 
     await harness.resume?.(backend, id, { ...input, ask: true })
     const command = sandbox.backend.commands.at(-1)!
-    expect(command).toContain(
-      `exec --sandbox read-only resume ${id} -m ${CODEX_DEFAULT_MODEL} --skip-git-repo-check`,
-    )
+    expect(command).toContain(`exec --sandbox read-only resume ${id} --skip-git-repo-check`)
     expect(command).not.toContain('--dangerously-bypass-approvals-and-sandbox')
     expect(command).toContain('< /tmp/factory-prompt.md')
   })
@@ -655,9 +639,7 @@ describe('codexHarness', () => {
 
     await harness.run(backend, { ...input, ask: true })
     const command = sandbox.backend.commands.at(-1)!
-    expect(command).toContain(
-      `exec --sandbox read-only -m ${CODEX_DEFAULT_MODEL} --skip-git-repo-check`,
-    )
+    expect(command).toContain('exec --sandbox read-only --skip-git-repo-check')
     expect(command).not.toContain('--dangerously-bypass-approvals-and-sandbox')
     expect(command).toContain('< /tmp/factory-prompt.md')
   })
@@ -699,11 +681,87 @@ describe('codexHarness model and effort', () => {
     return sandbox.backend.commands.at(-1)!
   }
 
-  it('names the Codex default when nobody chose a model, and the chosen one otherwise (#2042)', async () => {
-    expect(await command({})).toContain(`exec -m ${CODEX_DEFAULT_MODEL} --skip-git-repo-check`)
-    const chosen = await command({ model: 'gpt-6.2-sol' })
-    expect(chosen).toContain('exec -m gpt-6.2-sol --skip-git-repo-check')
-    expect(chosen).not.toContain(CODEX_DEFAULT_MODEL)
+  it('leaves Codex its own default when nobody chose a model, and names the chosen one (#2042)', async () => {
+    const run = await command({})
+    expect(run).toContain('exec --skip-git-repo-check')
+    expect(run).not.toContain(' -m ')
+    expect(await command({ model: 'gpt-6.2-sol' })).toContain(
+      'exec -m gpt-6.2-sol --skip-git-repo-check',
+    )
+  })
+
+  it('records the model the rollout names when nobody chose one, in a pass an owner can reach (#2042)', async () => {
+    const id = '019a0000-0000-7000-8000-0000000000aa'
+    const stream = [
+      JSON.stringify({ type: 'thread.started', thread_id: id }),
+      JSON.stringify({
+        type: 'turn.completed',
+        usage: { input_tokens: 1_000_000, output_tokens: 0 },
+      }),
+    ].join('\n')
+    const context = JSON.stringify({ type: 'turn_context', payload: { model: 'gpt-6.3-astra' } })
+    const sandbox = new FakeSandbox(
+      (command) => (command.includes('turn_context') ? { stdout: context } : { stdout: stream }),
+      { streaming: true },
+    )
+    const { backend } = await sandbox.create({ timeoutMs: 1, egress: [] })
+    const live = { attach: () => {} }
+    const result = await codexHarness({ kind: 'api-key', secret: 'k' }).run(backend, {
+      prompt: 'P',
+      cwd: '/work/repo',
+      timeoutMs: 5,
+      live,
+    })
+    expect(sandbox.backend.commands.some((c) => c.includes(`rollout-*-${id}.jsonl`))).toBe(true)
+    expect(result).toMatchObject({
+      ok: true,
+      model: 'gpt-6.3-astra',
+      costUsd: 8,
+      costEstimated: true,
+    })
+  })
+
+  it('reads no rollout for a chosen model, and leaves a pass whose rollout names none unpriced', async () => {
+    const id = '019a0000-0000-7000-8000-0000000000bb'
+    const stream = [
+      JSON.stringify({ type: 'thread.started', thread_id: id }),
+      JSON.stringify({
+        type: 'turn.completed',
+        usage: { input_tokens: 1_000_000, output_tokens: 0 },
+      }),
+    ].join('\n')
+    const input = { prompt: 'P', cwd: '/work/repo', timeoutMs: 5 }
+
+    const told = new FakeSandbox(() => ({ stdout: stream }))
+    const chosen = await codexHarness(
+      { kind: 'api-key', secret: 'k' },
+      {},
+      { model: 'gpt-6.1-terra' },
+    ).run((await told.create({ timeoutMs: 1, egress: [] })).backend, input)
+    expect(told.backend.commands.some((c) => c.includes('turn_context'))).toBe(false)
+    expect(chosen).toMatchObject({ model: 'gpt-6.1-terra', costUsd: 1 })
+
+    const none = new FakeSandbox((command) =>
+      command.includes('turn_context') ? {} : { stdout: stream },
+    )
+    const unknown = await codexHarness({ kind: 'api-key', secret: 'k' }).run(
+      (await none.create({ timeoutMs: 1, egress: [] })).backend,
+      input,
+    )
+    expect(unknown.model).toBeUndefined()
+    expect(unknown.costUsd).toBeUndefined()
+  })
+
+  it('reads the model of the last turn context of a rollout, and nothing from a line it cannot trust', () => {
+    const context = (model: unknown) => JSON.stringify({ type: 'turn_context', payload: { model } })
+    expect(
+      rolloutModel([context('gpt-6.1-sol'), '{cut', context('gpt-6.3-astra')].join('\n')),
+    ).toBe('gpt-6.3-astra')
+    expect(
+      rolloutModel(JSON.stringify({ type: 'session_meta', payload: { model: 'x' } })),
+    ).toBeUndefined()
+    expect(rolloutModel(context('a; rm -rf /'))).toBeUndefined()
+    expect(rolloutModel('')).toBeUndefined()
   })
 
   it('tells it the same when it picks a session back up', async () => {
