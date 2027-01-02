@@ -1177,6 +1177,7 @@ export class Run {
       effort: who.effort ?? null,
       tokensIn: result.tokensIn ?? null,
       tokensOut: result.tokensOut ?? null,
+      modelUsage: result.modelUsage ?? null,
       attempt,
       costUsd: result.costUsd ?? null,
       costEstimated: result.costEstimated ?? false,

@@ -93,6 +93,43 @@ export function cacheCounts(read: unknown, creation: unknown): Partial<HarnessRe
   }
 }
 
+/**
+ * One model's share of a pass, as the agent measured it (#2017). `tokensIn` counts everything the model read, cached
+ * or not, like `HarnessResult.tokensIn`; the cache counts are the cached part of it, when the agent said.
+ */
+export type ModelUsage = {
+  model: string
+  costUsd: number
+  tokensIn?: number
+  tokensOut?: number
+  cacheReadTokens?: number
+  cacheCreationTokens?: number
+}
+
+/**
+ * The model that took most of the measured cost; on a tie, the first of their names in order, so the same breakdown
+ * always names the same model. Undefined for an empty breakdown.
+ */
+export function primaryModel(usage: readonly ModelUsage[]): string | undefined {
+  let best: ModelUsage | undefined
+  for (const entry of usage) {
+    if (
+      !best ||
+      entry.costUsd > best.costUsd ||
+      (entry.costUsd === best.costUsd && entry.model < best.model)
+    )
+      best = entry
+  }
+  return best?.model
+}
+
+/** Whether a breakdown's costs add up to the pass's cost, within what floating point loses on the way. */
+export function costsAgree(usage: readonly ModelUsage[], costUsd: number | undefined): boolean {
+  if (costUsd === undefined) return false
+  const total = usage.reduce((a, entry) => a + entry.costUsd, 0)
+  return Math.abs(total - costUsd) <= 1e-6 + 1e-6 * Math.abs(costUsd)
+}
+
 /** The agent stopped because its account's quota ran out: a wait, not a flaw in the work. */
 export type QuotaStop = { message: string; resetsAt?: string }
 
@@ -106,8 +143,16 @@ export type HarnessResult = {
   answer?: string
   costUsd?: number
   costEstimated?: boolean
-  /** The model the agent reports it ran. Absent when it says nothing; null when it says several, so none is the pass's. */
+  /**
+   * The model the agent reports it ran. Absent when it says nothing. When it says several, the one that took most of
+   * the measured cost (`modelUsage`), or null when their costs were not all measured, so none is the pass's.
+   */
   model?: string | null
+  /**
+   * What each model the agent reports took, when it measured every one (#2017). Absent when it names none or any of
+   * them without a cost; a model is never listed that the agent did not name.
+   */
+  modelUsage?: ModelUsage[]
   /** Tokens the agent says it read and wrote, when it says. */
   tokensIn?: number
   tokensOut?: number

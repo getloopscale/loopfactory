@@ -4,6 +4,7 @@ import { parseClaudeResult } from '../factory/harness-claude'
 
 import {
   agentVersionOf,
+  modelSpanIdOf,
   passToOtlp,
   sessionOf,
   spanIdOf,
@@ -262,5 +263,161 @@ describe('passToOtlp', () => {
     expect(agentVersionOf({ overlayRevision: 31, configurationCommit: 'c'.repeat(40) })).not.toBe(
       agentVersionOf({ overlayRevision: 31, configurationCommit: commit }),
     )
+  })
+})
+
+describe('a pass that ran several models (#2017)', () => {
+  const haiku = {
+    model: 'claude-haiku-4-5',
+    costUsd: 0.1,
+    tokensIn: 45,
+    tokensOut: 10,
+    cacheReadTokens: 5,
+    cacheCreationTokens: 0,
+  }
+  const opus = {
+    model: 'claude-opus-5-5',
+    costUsd: 1.2,
+    tokensIn: 420,
+    tokensOut: 50,
+    cacheReadTokens: 300,
+    cacheCreationTokens: 20,
+  }
+  const sonnet = { model: 'claude-sonnet-5-5', costUsd: 0.2 }
+  const multi: PassRun = {
+    ...run,
+    harness: 'claude-code',
+    model: 'claude-opus-5-5',
+    tokensIn: 465,
+    tokensOut: 60,
+    cacheReadTokens: 305,
+    cacheCreationTokens: 20,
+    costUsd: 1.5,
+    modelUsage: [haiku, opus, sonnet],
+  }
+  const modelSpans = (list: ReturnType<typeof spans>) =>
+    list.filter(
+      (s) => s.spanId !== spanIdOf(7, 'root') && attr(s, 'factory.event.seq') === undefined,
+    )
+  const int = (v: object | undefined) => Number((v as { intValue?: string })?.intValue ?? 0)
+  const dbl = (v: object | undefined) => (v as { doubleValue?: number })?.doubleValue ?? 0
+
+  it('names the costliest model on the root and the others beside it', () => {
+    const [root] = spans(passToOtlp(multi, task, events))
+    expect(attr(root!, 'gen_ai.request.model')).toEqual({ stringValue: 'claude-opus-5-5' })
+    expect(attr(root!, 'factory.other_models')).toEqual({
+      stringValue: 'claude-haiku-4-5,claude-sonnet-5-5',
+    })
+    expect(attr(root!, 'factory.cost_usd')).toEqual({ doubleValue: 1.5 })
+  })
+
+  it('sends one span per model under the root, each with its own model, tokens and cost', () => {
+    const list = spans(passToOtlp(multi, task, events))
+    const models = modelSpans(list)
+    expect(models.map((s) => s.name)).toEqual([
+      'claude-haiku-4-5',
+      'claude-opus-5-5',
+      'claude-sonnet-5-5',
+    ])
+    for (const span of models) {
+      expect(span.parentSpanId).toBe(spanIdOf(7, 'root'))
+      expect(span.traceId).toBe(traceIdOf(7))
+      expect(attr(span, 'gen_ai.request.model')).toEqual({ stringValue: span.name })
+    }
+    const opusSpan = models.find((s) => s.name === 'claude-opus-5-5')!
+    expect(attr(opusSpan, 'gen_ai.usage.input_tokens')).toEqual({ intValue: '100' })
+    expect(attr(opusSpan, 'gen_ai.usage.cache_read_input_tokens')).toEqual({ intValue: '300' })
+    expect(attr(opusSpan, 'gen_ai.usage.cache_creation_input_tokens')).toEqual({
+      intValue: '20',
+    })
+    expect(attr(opusSpan, 'gen_ai.usage.output_tokens')).toEqual({ intValue: '50' })
+    expect(attr(opusSpan, 'gen_ai.usage.cost')).toEqual({ doubleValue: 1.2 })
+    // A model that measured only its cost says only that.
+    const sonnetSpan = models.find((s) => s.name === 'claude-sonnet-5-5')!
+    expect(attr(sonnetSpan, 'gen_ai.usage.cost')).toEqual({ doubleValue: 0.2 })
+    expect(attr(sonnetSpan, 'gen_ai.usage.input_tokens')).toBeUndefined()
+    // The transcript's steps are still there, one each.
+    expect(list.filter((s) => attr(s, 'factory.event.seq') !== undefined)).toHaveLength(3)
+  })
+
+  it('counts every token and cent once across the trace', () => {
+    const list = spans(passToOtlp(multi, task, events))
+    const total = (key: string) => list.reduce((a, s) => a + int(attr(s, key)), 0)
+    const cost = list.reduce((a, s) => a + dbl(attr(s, 'gen_ai.usage.cost')), 0)
+    expect(cost).toBeCloseTo(1.5, 9)
+    // Uncached input plus the cache counts add up to everything read.
+    expect(
+      total('gen_ai.usage.input_tokens') +
+        total('gen_ai.usage.cache_read_input_tokens') +
+        total('gen_ai.usage.cache_creation_input_tokens'),
+    ).toBe(465)
+    expect(total('gen_ai.usage.output_tokens')).toBe(60)
+    const [root] = list
+    expect(attr(root!, 'gen_ai.usage.cost')).toBeUndefined()
+    expect(attr(root!, 'gen_ai.usage.input_tokens')).toBeUndefined()
+    expect(attr(root!, 'gen_ai.usage.output_tokens')).toBeUndefined()
+  })
+
+  it('sends the same model span ids on every export, whatever the order, and none of the others', () => {
+    const ids = (r: PassRun) =>
+      modelSpans(spans(passToOtlp(r, task, events)))
+        .map((s) => s.spanId)
+        .sort()
+    const first = ids(multi)
+    expect(ids({ ...multi, modelUsage: [sonnet, opus, haiku] })).toEqual(first)
+    expect(first).toContain(modelSpanIdOf(7, 'claude-opus-5-5'))
+    expect(new Set(first).size).toBe(3)
+    const others = [spanIdOf(7, 'root'), ...events.map((e) => spanIdOf(7, e.seq))]
+    for (const id of first) expect(others).not.toContain(id)
+  })
+
+  it('exports a pass with one model, no breakdown or an unusable one as before', () => {
+    const before = passToOtlp({ ...multi, modelUsage: undefined }, task, events)
+    const rootOf = (r: PassRun) => spans(passToOtlp(r, task, events))[0]!
+    for (const modelUsage of [
+      null,
+      [],
+      [opus],
+      [opus, { ...haiku, costUsd: Number.NaN }],
+      [opus, { ...opus }],
+      [opus, { ...haiku, model: '' }],
+    ]) {
+      const payload = passToOtlp({ ...multi, modelUsage }, task, events)
+      expect(payload).toEqual(before)
+    }
+    const root = rootOf({ ...multi, modelUsage: null })
+    expect(attr(root, 'gen_ai.request.model')).toEqual({ stringValue: 'claude-opus-5-5' })
+    expect(attr(root, 'gen_ai.usage.cost')).toEqual({ doubleValue: 1.5 })
+    expect(attr(root, 'factory.other_models')).toBeUndefined()
+    // A pass that names no model still claims none.
+    const none = rootOf({ ...multi, model: null, modelUsage: null })
+    expect(attr(none, 'gen_ai.request.model')).toBeUndefined()
+  })
+
+  it('goes from a Claude result to the spans with the measured shares', () => {
+    const parsed = parseClaudeResult(
+      0,
+      JSON.stringify({
+        result: 'x',
+        total_cost_usd: 1.3,
+        modelUsage: {
+          'claude-haiku-4-5': { inputTokens: 40, outputTokens: 10, costUSD: 0.1 },
+          'claude-opus-5-5': { inputTokens: 100, outputTokens: 50, costUSD: 1.2 },
+        },
+      }),
+      '',
+    )
+    const list = spans(
+      passToOtlp(
+        { ...multi, model: parsed.model!, modelUsage: parsed.modelUsage, costUsd: 1.3 },
+        task,
+        events,
+      ),
+    )
+    expect(attr(list[0]!, 'gen_ai.request.model')).toEqual({ stringValue: 'claude-opus-5-5' })
+    expect(modelSpans(list).map((s) => [s.name, dbl(attr(s, 'gen_ai.usage.cost'))])).toEqual([
+      ['claude-haiku-4-5', 0.1],
+      ['claude-opus-5-5', 1.2],
+    ])
   })
 })

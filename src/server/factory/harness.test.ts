@@ -89,6 +89,110 @@ describe('parseClaudeResult', () => {
     expect(parseClaudeResult(0, JSON.stringify({ result: 'x' }), '')).not.toHaveProperty('model')
   })
 
+  it('keeps what each model took when Claude reports several, and names the costliest (#2017)', () => {
+    const result = parseClaudeResult(
+      0,
+      JSON.stringify({
+        result: 'x',
+        total_cost_usd: 1.3,
+        modelUsage: {
+          'claude-haiku-4-5': {
+            inputTokens: 40,
+            outputTokens: 10,
+            cacheReadInputTokens: 5,
+            cacheCreationInputTokens: 0,
+            webSearchRequests: 0,
+            costUSD: 0.1,
+            contextWindow: 200000,
+          },
+          'claude-opus-5-5': {
+            inputTokens: 100,
+            outputTokens: 50,
+            cacheReadInputTokens: 300,
+            cacheCreationInputTokens: 20,
+            costUSD: 1.2,
+          },
+        },
+      }),
+      '',
+    )
+    // The costliest is listed second: the name comes from the cost, not the order.
+    expect(result.model).toBe('claude-opus-5-5')
+    expect(result.modelUsage).toEqual([
+      {
+        model: 'claude-haiku-4-5',
+        costUsd: 0.1,
+        tokensIn: 45,
+        tokensOut: 10,
+        cacheReadTokens: 5,
+        cacheCreationTokens: 0,
+      },
+      {
+        model: 'claude-opus-5-5',
+        costUsd: 1.2,
+        tokensIn: 420,
+        tokensOut: 50,
+        cacheReadTokens: 300,
+        cacheCreationTokens: 20,
+      },
+    ])
+  })
+
+  it('names the first model by name when two took the same cost', () => {
+    const result = parseClaudeResult(
+      0,
+      JSON.stringify({
+        result: 'x',
+        total_cost_usd: 1,
+        modelUsage: { zeta: { costUSD: 0.5 }, alpha: { costUSD: 0.5 } },
+      }),
+      '',
+    )
+    expect(result.model).toBe('alpha')
+    expect(result.modelUsage?.map((m) => m.model)).toEqual(['zeta', 'alpha'])
+  })
+
+  it('keeps no breakdown and names no model when any share of several is not measured', () => {
+    const run = (modelUsage: object) =>
+      parseClaudeResult(0, JSON.stringify({ result: 'x', total_cost_usd: 1, modelUsage }), '')
+    const cases = [
+      { a: { costUSD: 0.5 }, b: { inputTokens: 3 } },
+      { a: { costUSD: 0.5 }, b: { costUSD: 'half' } },
+      { a: { costUSD: 0.5 }, b: { costUSD: -0.5 } },
+      { a: { costUSD: 0.5 }, b: null },
+      // The shares do not add up to the pass's cost.
+      { a: { costUSD: 0.5 }, b: { costUSD: 0.2 } },
+    ]
+    for (const usage of cases) {
+      const result = run(usage)
+      expect(result.model).toBeNull()
+      expect(result).not.toHaveProperty('modelUsage')
+    }
+    const noTotal = parseClaudeResult(
+      0,
+      JSON.stringify({ result: 'x', modelUsage: { a: { costUSD: 0.5 }, b: { costUSD: 0.5 } } }),
+      '',
+    )
+    expect(noTotal.model).toBeNull()
+    expect(noTotal).not.toHaveProperty('modelUsage')
+  })
+
+  it('keeps the breakdown of a single model, and its name as before', () => {
+    const result = parseClaudeResult(
+      0,
+      JSON.stringify({
+        result: 'x',
+        total_cost_usd: 0.4,
+        modelUsage: { 'claude-opus-5-5': { costUSD: 0.4, inputTokens: 7, outputTokens: 3 } },
+      }),
+      '',
+    )
+    expect(result.model).toBe('claude-opus-5-5')
+    expect(result.modelUsage).toEqual([
+      { model: 'claude-opus-5-5', costUsd: 0.4, tokensIn: 7, tokensOut: 3 },
+    ])
+  })
+
   it('says which model and effort the agent was told to use', () => {
     const told = claudeCodeHarness(
       { kind: 'api-key', secret: 'k' },
