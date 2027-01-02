@@ -57,6 +57,51 @@ export type CaseResult = {
    * nothing else tells why it decided there was nothing to do. Absent from every other case.
    */
   agentSummary?: string
+  /**
+   * Every run of a quick case that passed in the baseline and failed its first run here, in order, the first
+   * included, and how many were planned (#2051). `passed` above is then the majority of the planned runs
+   * (`majorityOutcome`); the rest of the result is the first run's. Absent from every other case.
+   */
+  repeated?: RepeatedRuns
+}
+
+/** One run of a repeated case, as the verdict keeps it. */
+export type CaseRun = Pick<CaseResult, 'passed' | 'reason' | 'costUsd' | 'durationMs' | 'cause'>
+
+export type RepeatedRuns = { planned: number; runs: CaseRun[] }
+
+/**
+ * How many more times a quick case runs when it passed in the baseline and failed now, before it counts as regressed
+ * (#2051): a case that fails now and then would otherwise refuse a change that cannot affect it. 0 turns it off.
+ */
+export const QUICK_REPEATS = 2
+
+/**
+ * What the runs of a repeated case come to: it passes only when more than half of the `planned` runs passed. A run
+ * the environment failed, or one that never ran (the budget, the time), is not a pass, so an incomplete sequence
+ * cannot turn a failure into a pass.
+ */
+export function majorityOutcome(repeated: RepeatedRuns): {
+  passed: boolean
+  failed: number
+  measured: number
+  complete: boolean
+} {
+  const measured = repeated.runs.filter((r) => r.passed || r.cause === undefined)
+  const passes = measured.filter((r) => r.passed).length
+  return {
+    passed: passes * 2 > repeated.planned,
+    failed: measured.length - passes,
+    measured: measured.length,
+    complete: measured.length >= repeated.planned,
+  }
+}
+
+/** How a repeated case's runs read in a verdict, as `failed 2 of 3 runs`, with what was not measured. */
+export function runsNote(repeated: RepeatedRuns): string {
+  const m = majorityOutcome(repeated)
+  const missing = m.complete ? '' : `, ${repeated.planned - m.measured} of ${repeated.planned} not measured`
+  return `failed ${m.failed} of ${m.measured} runs${missing}`
 }
 
 /** A check that failed and the redacted end of what it printed. */
