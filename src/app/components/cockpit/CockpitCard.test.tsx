@@ -72,6 +72,17 @@ describe('waitLine', () => {
     expect(waitLine(task, en)).toBe('Place 3 in the queue')
   })
 
+  it('says why a queued task does not start, next to its place (#2026)', () => {
+    const stalled =
+      '9 queued runs of acme/app, none started for 20 minutes: check that the workers are running'
+    const queued = (position: number | null) =>
+      card({ stage: 'intake', queue: { position, reasons: null, readiness: null, stalled } })
+
+    expect(waitLine(queued(5), en)).toBe(`Place 5 in the queue, Not starting: ${stalled}`)
+    expect(waitLine(queued(null), en)).toBe(`Not starting: ${stalled}`)
+    expect(waitLine(queued(null), ptBR)).toBe(`Não começa: ${stalled}`)
+  })
+
   it('says nothing for a queued task whose run has no place', () => {
     const task = card({
       stage: 'intake',

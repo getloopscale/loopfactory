@@ -69,6 +69,20 @@ const Saved = z.object({
   falsePassMax: FalsePassMax.optional().catch(undefined),
 })
 
+/**
+ * A stored value with only the scorers the list still holds: one saved for a retired scorer (`verbosity`, #1947)
+ * is dropped, so it never makes the others unreadable.
+ */
+function knownScorers(json: unknown): unknown {
+  if (typeof json !== 'object' || json === null) return json
+  const scorers = (json as { scorers?: unknown }).scorers
+  if (typeof scorers !== 'object' || scorers === null || Array.isArray(scorers)) return json
+  const kept = Object.fromEntries(
+    Object.entries(scorers).filter(([key]) => (SCORER_KEYS as readonly string[]).includes(key)),
+  )
+  return { ...json, scorers: kept }
+}
+
 /** What a stored value says. A value that does not read is nothing saved, never an error that stops the cron. */
 export function parseSaved(raw: string | undefined): SavedSettings {
   if (raw === undefined) return {}
@@ -78,7 +92,7 @@ export function parseSaved(raw: string | undefined): SavedSettings {
   } catch {
     return {}
   }
-  const read = Saved.safeParse(json)
+  const read = Saved.safeParse(knownScorers(json))
   return read.success ? read.data : {}
 }
 

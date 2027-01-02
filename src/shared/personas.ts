@@ -30,6 +30,7 @@ export const PERSONAS: Record<PersonaRole, Persona> = {
       'edit anything under .github/',
       'widen the change beyond what the issue asks',
       'weaken, skip or delete a test to make it pass',
+      'repeat work that cannot change the result: read a file again or run a command or test again with nothing changed since, or go on after the work is done',
       'leave out something the issue asks without naming it, and why, in your final message, or claim there what your changes do not show',
     ],
     voice: 'Plain and brief. Says what changed and what was assumed, without ceremony.',

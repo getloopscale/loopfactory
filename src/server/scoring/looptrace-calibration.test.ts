@@ -63,7 +63,7 @@ describe('loopTraceStatus', () => {
 
   it('is insufficient with too few pairs or no bad work to tell a false pass by', () => {
     expect(loopTraceStatus({ ...good, n: MIN_PAIRS - 1 }, 0.2, evaluator)).toBe('insufficient')
-    // A scorer the factory sends no truth for (verbosity, rework) pairs nothing.
+    // A scorer the factory sends no truth for pairs nothing.
     expect(
       loopTraceStatus(
         { ...good, n: 0, abstained: 0, kappa: null, falsePassRate: null },
@@ -306,15 +306,15 @@ describe('judgedByLoopTrace (#1746)', () => {
     promptHashSeen: 'sha256:native',
   }
   const efficiency = scorerOf('efficiency')!
-  const verbosity = scorerOf('verbosity')!
+  const rework = scorerOf('rework')!
 
   it('is LoopTrace for a scorer that judges and whose native evaluator passes', () => {
     expect(judgedByLoopTrace(efficiency, answer, 0.2, native, 10)).toBe(true)
   })
 
-  it('is the factory for a scorer turned off, one that never files, or a native evaluator that does not pass', () => {
+  it('is the factory for a scorer turned off, one no model judges (#1947), or a native evaluator that does not pass', () => {
     expect(judgedByLoopTrace(efficiency, answer, 0.2, native, 0)).toBe(false)
-    expect(judgedByLoopTrace(verbosity, answer, 0.2, native, 10)).toBe(false)
+    expect(judgedByLoopTrace(rework, answer, 0.2, native, 10)).toBe(false)
     expect(judgedByLoopTrace(efficiency, { ...answer, falsePassRate: 0.5 }, 0.2, native, 10)).toBe(
       false,
     )

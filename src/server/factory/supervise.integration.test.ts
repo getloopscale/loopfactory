@@ -368,12 +368,16 @@ describe('due runs no worker takes (#1253)', () => {
     expect(stalled?.detail).not.toContain('sandbox provider refused')
   })
 
-  it('leaves them alone while the pause of the sandbox provider holds', async () => {
+  it('flags them while the pause of the sandbox provider holds, naming the pause rather than the workers (#2026)', async () => {
     const waiting = await seed('intake', 20)
     await queuedRun(waiting, 20)
     await pauseOnRefusal(getDb(), '403: team is blocked: credit_exhausted', minutesAgo(5))
 
-    expect(await keys()).not.toContain('stalled:queue:paulo/app')
+    const { found } = await detect({ db: getDb(), now })
+
+    const stalled = found.find((f) => f.key === 'stalled:queue:paulo/app')
+    expect(stalled?.detail).toContain('sandbox provider refused')
+    expect(stalled?.detail).not.toContain('check that the workers are running')
   })
 
   it('waits the idle limit before flagging them', async () => {

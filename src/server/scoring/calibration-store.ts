@@ -39,12 +39,14 @@ import {
 import { SETTLE_MS } from './decide'
 import { judgeMessage } from './evidence'
 import { taskHistory } from './facts'
+import { passChangeOf, type ReadChange } from './pass-change'
 import { passBandOf } from './outcome-store'
 import {
+  MODEL_SCORERS,
   SCORED_ROLES,
-  SCORERS,
   failed,
   isScoredRole,
+  judgedByModel,
   labelOf,
   scorerOf,
   type ScorerKey,
@@ -110,7 +112,8 @@ export async function saveLabel(
   trace: LabelTrace = {},
 ): Promise<void> {
   const scorer = scorerOf(input.scorer)
-  if (!scorer) throw new LabelRefused('scorer')
+  // A scorer computed from history (#1947) has no judge to calibrate, so it takes no label.
+  if (!scorer || !judgedByModel(scorer)) throw new LabelRefused('scorer')
   const [run] = await db
     .select({
       role: agentRun.role,
@@ -529,12 +532,13 @@ export async function runningCalibrations(db: Database): Promise<Set<string>> {
 /**
  * Queues a run for every scorer with no run for its judge as it is now (`rerunDue`): one whose judge changed model
  * or instructions since its last run, when it has a labelled set, since its failures stay untrusted until the set is
- * judged again; and one never calibrated, once its labels, outcome ones among them (#1659), are enough.
+ * judged again; and one never calibrated, once its labels, outcome ones among them (#1659), are enough. Only a scorer a
+ * model judges is calibrated: one computed from history (#1947) never gets a run.
  */
 export async function queueStale(db: Database, current: CurrentJudge, now: Date): Promise<number> {
   const counts = await labelTallies(db)
   let queued = 0
-  for (const scorer of SCORERS) {
+  for (const scorer of MODEL_SCORERS) {
     const [latest] = await db
       .select()
       .from(scorerCalibration)
@@ -552,13 +556,14 @@ export async function queueStale(db: Database, current: CurrentJudge, now: Date)
 
 /**
  * What a scorer's judge reads of a pass, for a person to read before labelling it: the facts and the steps, as the
- * judge gets them, the task so far a task-compliance judge reads included (#1946). The issue it also reads is linked
- * from the panel, not read here.
+ * judge gets them, the task so far and the change of the pass a task-compliance judge reads included (#1946, #2041).
+ * The issue it also reads is linked from the panel, not read here.
  */
 export async function evidenceOf(
   db: Database,
   runId: number,
   scorerKey: string,
+  readChange?: ReadChange,
 ): Promise<string | undefined> {
   const scorer = scorerOf(scorerKey)
   if (!scorer) return undefined
@@ -566,5 +571,8 @@ export async function evidenceOf(
   if (!pass) return undefined
   const band = scorer.key === 'efficiency' ? await passBandOf(db, runId, new Date()) : undefined
   const history = scorer.key === 'task_compliance' ? await taskHistory(db, pass.task.id) : undefined
-  return judgeMessage({ scorer, ...pass, band, history })
+  const change = history
+    ? await passChangeOf(history, pass.run, pass.task.repository, readChange)
+    : undefined
+  return judgeMessage({ scorer, ...pass, band, history, change })
 }

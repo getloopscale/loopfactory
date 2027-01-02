@@ -19,7 +19,7 @@ import {
 import { SCORERS } from './scorers'
 
 /** The scorers written by hand first: a scorer added later, on the panel included (#1102), changes none of these. */
-const FIRST = SCORERS.filter((s) => ['efficiency', 'task_compliance', 'verbosity'].includes(s.key))
+const FIRST = SCORERS.filter((s) => ['efficiency', 'task_compliance'].includes(s.key))
 
 const NOW = new Date('2026-11-30T12:00:00Z')
 const ago = (ms: number) => new Date(NOW.getTime() - ms)
@@ -60,7 +60,7 @@ describe('sampled', () => {
 
   it('picks for each scorer on its own', () => {
     const differ = Array.from({ length: 200 }, (_, i) => i).filter(
-      (i) => sampled(i, 'efficiency', 50) !== sampled(i, 'verbosity', 50),
+      (i) => sampled(i, 'efficiency', 50) !== sampled(i, 'task_compliance', 50),
     )
     expect(differ.length).toBeGreaterThan(50)
   })
@@ -75,30 +75,29 @@ describe('sampled', () => {
 describe('pairsToJudge', () => {
   it('pairs a pass with each scorer of its role, and skips what was judged', () => {
     const passes = [
-      { runId: 2, role: 'reviewer' as const },
+      { runId: 2, role: 'merger' as const },
       { runId: 1, role: 'builder' as const },
+      { runId: 3, role: 'reviewer' as const },
     ]
-    const pairs = pairsToJudge(passes, FIRST, new Set([pairKey(1, 'verbosity')]), () => 100)
+    const pairs = pairsToJudge(passes, FIRST, new Set([pairKey(1, 'efficiency')]), () => 100)
     expect(pairs).toEqual([
-      { runId: 2, role: 'reviewer', scorer: 'verbosity' },
-      { runId: 1, role: 'builder', scorer: 'efficiency' },
+      { runId: 2, role: 'merger', scorer: 'efficiency' },
       { runId: 1, role: 'builder', scorer: 'task_compliance' },
     ])
   })
 
   it('takes nothing at rate 0', () => {
     const passes = Array.from({ length: 9 }, (_, i) => ({ runId: i, role: 'builder' as const }))
-    expect(pairsToJudge(passes, FIRST, new Set(), () => 100)).toHaveLength(27)
+    expect(pairsToJudge(passes, FIRST, new Set(), () => 100)).toHaveLength(18)
     expect(pairsToJudge(passes, FIRST, new Set(), () => 0)).toEqual([])
   })
 
   it('asks each scorer for its own rate, so one at 0 gets no pair', () => {
     const passes = Array.from({ length: 4 }, (_, i) => ({ runId: i, role: 'builder' as const }))
-    const pairs = pairsToJudge(passes, FIRST, new Set(), (key) => (key === 'verbosity' ? 0 : 100))
-    expect(pairs.map((p) => p.scorer).sort()).toEqual([
-      ...Array<string>(4).fill('efficiency'),
-      ...Array<string>(4).fill('task_compliance'),
-    ])
+    const pairs = pairsToJudge(passes, FIRST, new Set(), (key) =>
+      key === 'task_compliance' ? 0 : 100,
+    )
+    expect(pairs.map((p) => p.scorer)).toEqual(Array<string>(4).fill('efficiency'))
   })
 })
 
@@ -133,7 +132,7 @@ describe('decideGroups', () => {
   it('decides each scorer and role on its own', () => {
     const mixed: OpenFailure[] = [
       ...failures(FAILURES_DUE),
-      { id: 99, scorer: 'verbosity', role: 'reviewer', at: ago(HOUR) },
+      { id: 99, scorer: 'efficiency', role: 'merger', at: ago(HOUR) },
     ]
     expect(decideGroups(mixed, [], 'auto', NOW).map((d) => d.action)).toEqual(['propose', 'wait'])
   })
@@ -151,7 +150,7 @@ describe('decideGroups', () => {
     })
     expect(decideGroups(due, fact(null), 'auto', NOW)[0]).toMatchObject({ action: 'propose' })
     const other: GroupFacts[] = [
-      { scorer: 'verbosity', role: 'builder', openIssue: { number: 7 }, lastTrialAt: null },
+      { scorer: 'task_compliance', role: 'builder', openIssue: { number: 7 }, lastTrialAt: null },
       { scorer: 'efficiency', role: 'merger', openIssue: { number: 8 }, lastTrialAt: null },
     ]
     expect(decideGroups(due, other, 'auto', NOW)[0]).toMatchObject({ action: 'propose' })
@@ -173,20 +172,11 @@ describe('decideGroups', () => {
 })
 
 describe('proposalMode (#1659)', () => {
-  it('keeps verbosity in trial whatever the mode, and lets a scorer an outcome calibrates file in auto', () => {
-    expect(proposalMode('verbosity', 'auto')).toBe('trial')
+  it('lets a scorer an outcome calibrates, and rework computed from history (#1947), follow the mode', () => {
     expect(proposalMode('task_compliance', 'auto')).toBe('auto')
     expect(proposalMode('efficiency', 'auto')).toBe('auto')
-    const due: OpenFailure[] = Array.from({ length: FAILURES_DUE }, (_, i) => ({
-      id: i + 1,
-      scorer: 'verbosity',
-      role: 'builder',
-      at: ago(HOUR),
-    }))
-    expect(decideGroups(due, [], 'auto', NOW)[0]).toMatchObject({
-      action: 'propose',
-      mode: 'trial',
-    })
+    expect(proposalMode('rework', 'auto')).toBe('auto')
+    expect(proposalMode('rework', 'trial')).toBe('trial')
   })
 })
 
@@ -199,15 +189,15 @@ describe('proposalSignature', () => {
 })
 
 describe('backfillPreview', () => {
-  const verbosity = SCORERS.find((s) => s.key === 'verbosity')!
+  const compliance = SCORERS.find((s) => s.key === 'task_compliance')!
   const passes = [
-    ...Array.from({ length: 10 }, (_, i) => ({ runId: i + 1, role: 'reviewer' as const })),
+    ...Array.from({ length: 10 }, (_, i) => ({ runId: i + 1, role: 'builder' as const })),
     { runId: 99, role: 'merger' as const },
   ]
-  const judged = new Set([1, 2, 3, 4].map((runId) => pairKey(runId, 'verbosity')))
+  const judged = new Set([1, 2, 3, 4].map((runId) => pairKey(runId, 'task_compliance')))
 
   it('adds every pair without a verdict at a full sample', () => {
-    expect(backfillPreview(passes, judged, verbosity, 100)).toEqual({
+    expect(backfillPreview(passes, judged, compliance, 100)).toEqual({
       already: 4,
       adds: 6,
       remaining: 0,
@@ -215,7 +205,7 @@ describe('backfillPreview', () => {
   })
 
   it('adds nothing at a sample of 0, and says how many stay unjudged', () => {
-    expect(backfillPreview(passes, judged, verbosity, 0)).toEqual({
+    expect(backfillPreview(passes, judged, compliance, 0)).toEqual({
       already: 4,
       adds: 0,
       remaining: 6,
@@ -224,19 +214,19 @@ describe('backfillPreview', () => {
 
   it('counts a verdict of another scorer as no verdict of this one', () => {
     const other = new Set([pairKey(1, 'efficiency')])
-    expect(backfillPreview(passes, other, verbosity, 100)).toMatchObject({ already: 0, adds: 10 })
+    expect(backfillPreview(passes, other, compliance, 100)).toMatchObject({ already: 0, adds: 10 })
   })
 
   it('adds up to the pairs of the period at any sample', () => {
-    const preview = backfillPreview(passes, judged, verbosity, 50)
+    const preview = backfillPreview(passes, judged, compliance, 50)
     expect(preview.already + preview.adds + preview.remaining).toBe(10)
     expect(preview.adds).toBe(
-      [5, 6, 7, 8, 9, 10].filter((runId) => sampled(runId, 'verbosity', 50)).length,
+      [5, 6, 7, 8, 9, 10].filter((runId) => sampled(runId, 'task_compliance', 50)).length,
     )
   })
 
   it('is all zeros for a period with no pass of the scorer', () => {
-    expect(backfillPreview([{ runId: 1, role: 'merger' }], new Set(), verbosity, 100)).toEqual({
+    expect(backfillPreview([{ runId: 1, role: 'merger' }], new Set(), compliance, 100)).toEqual({
       already: 0,
       adds: 0,
       remaining: 0,
@@ -271,7 +261,7 @@ describe('a scorer of a task (#1236)', () => {
     expect(pairsToJudge(passes, [rework], new Set(), () => 100)).toEqual([
       { runId: 1, role: 'builder', scorer: 'rework' },
     ])
-    expect(pairsToJudge(passes, FIRST, new Set(), () => 100).map((p) => p.runId)).toEqual([9, 9, 9])
+    expect(pairsToJudge(passes, FIRST, new Set(), () => 100).map((p) => p.runId)).toEqual([9, 9])
     expect(backfillPreview(passes, new Set(), rework, 100)).toMatchObject({ adds: 1 })
     const efficiency = SCORERS.find((s) => s.key === 'efficiency')!
     expect(backfillPreview(passes, new Set(), efficiency, 100)).toMatchObject({ adds: 1 })
@@ -300,26 +290,26 @@ describe('a scorer of a task (#1236)', () => {
     })
   })
 
-  it('groups its failures by role, and records a proposal as in trial until it is calibrated (#1235)', () => {
+  it('groups its failures by role, and proposes them in the mode of the pass, with no calibration (#1947)', () => {
     const due: OpenFailure[] = Array.from({ length: FAILURES_DUE }, (_, i) => ({
       id: i + 1,
       scorer: 'rework',
       role: 'builder',
       at: ago(HOUR),
     }))
-    expect(rework.calibrated).toBe(false)
+    expect(rework.calibrated).toBeUndefined()
     expect(decideGroups(due, [], 'auto', NOW)).toEqual([
       expect.objectContaining({
         action: 'propose',
         scorer: 'rework',
         role: 'builder',
-        mode: 'trial',
+        mode: 'auto',
       }),
     ])
     const trialFact: GroupFacts[] = [
       { scorer: 'rework', role: 'builder', openIssue: null, lastTrialAt: ago(HOUR) },
     ]
-    expect(decideGroups(due, trialFact, 'auto', NOW)[0]).toMatchObject({
+    expect(decideGroups(due, trialFact, 'trial', NOW)[0]).toMatchObject({
       action: 'wait',
       reason: 'trial_recorded',
     })

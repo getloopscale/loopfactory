@@ -22,6 +22,7 @@ import {
   lastAgentLine,
   money,
   runsAgain,
+  stallWords,
   stepLine,
   topRank,
   workingLine,
@@ -66,6 +67,7 @@ export function queueWords(
 function QueueLines({ queue }: { queue: QueueView }) {
   const { t } = useCopy()
   const { place, verdict } = queueWords(queue, t.board)
+  const stall = stallWords(queue, t.board)
   return (
     <>
       <div className="flex items-baseline gap-1.5">
@@ -79,6 +81,11 @@ function QueueLines({ queue }: { queue: QueueView }) {
       {verdict ? (
         <div className="line-clamp-2 text-xs text-muted-foreground" title={verdict}>
           {verdict}
+        </div>
+      ) : null}
+      {stall ? (
+        <div role="status" className="line-clamp-3 text-xs text-warning" title={stall}>
+          {stall}
         </div>
       ) : null}
     </>

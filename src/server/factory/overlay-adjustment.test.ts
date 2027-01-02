@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
 import type { AdjustmentProposer, Overlay, OverlayChange } from '../../shared/overlay'
+import { enforcementEventSchema } from '../trust/enforcement'
 import { overlaidInstructions, readOverlay } from './overlay'
 import {
   applyChange,
   decideAdjustment,
   decideApply,
+  enforcementOfDecision,
   parseChange,
   refusalOf,
   type AdjustmentFacts,
@@ -109,6 +111,39 @@ describe('refusalOf', () => {
     expect(
       refusalOf({ kind: 'turn_on_skill', skill: 'factory/reviewer', roles: ['builder'] }, facts()),
     ).toBeUndefined()
+  })
+})
+
+describe('enforcementOfDecision (#1960)', () => {
+  it('gives one overlay_gate block for a gate it refused, without the gate or the change', () => {
+    const decision = decideAdjustment(
+      { kind: 'loosen_gate', gate: 'coverage-threshold' },
+      'auto',
+      facts(),
+    )
+    const event = enforcementOfDecision(31, decision)
+    expect(enforcementEventSchema.parse(event)).toEqual(event)
+    expect(event).toMatchObject({
+      kind: 'block',
+      policy: 'overlay_gate',
+      source: 'loopfactory',
+      sessionId: 'overlay-adjustment/31',
+      idempotencyKey: 'overlay_gate/overlay-adjustment/31',
+    })
+    const sent = JSON.stringify(event)
+    expect(sent).not.toContain('coverage-threshold')
+    expect(sent).not.toContain('loosen')
+  })
+
+  it('gives one for a raised limit, and none for another refusal or an accepted change', () => {
+    const limited = facts({ overlay: { limits: { costLimitUsd: 5 } } as Overlay })
+    const raised = decideAdjustment({ kind: 'set_limits', costLimitUsd: 9 }, 'auto', limited)
+    expect(enforcementOfDecision(1, raised)?.policy).toBe('overlay_gate')
+    const check = decideAdjustment({ kind: 'remove_check', check: 'lint' }, 'auto', facts())
+    expect(check.state).toBe('refused')
+    expect(enforcementOfDecision(2, check)).toBeUndefined()
+    const lowered = decideAdjustment({ kind: 'set_limits', costLimitUsd: 3 }, 'trial', limited)
+    expect(enforcementOfDecision(3, lowered)).toBeUndefined()
   })
 })
 

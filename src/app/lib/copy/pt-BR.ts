@@ -35,6 +35,8 @@ const TRIED: DoctorTriedSentences = {
     `ler as entregas dos monitores do LoopTrace das observações de configuração abertas de ${v.repo}`,
   looptrace: (v) => `ler a versão e a prontidão do LoopTrace atrás do Console em ${v.urls}`,
   trust: (v) => `ler a versão da camada de confiança atrás do Console em ${v.urls}`,
+  trust_events: (v) =>
+    `ler os eventos de aplicação de política do último dia da camada de confiança em ${v.urls}`,
   trust_guard: () => 'ler a última vez que a guarda da camada de confiança não respondeu',
 }
 
@@ -803,6 +805,7 @@ export const ptBR: Copy = {
     },
     queuePlace: (n: number) => `${n}ª na fila`,
     queueHeld: 'retida na fila',
+    queueStalled: (why: string) => `Não começa: ${why}`,
     topRank: (n: number) => `${n}ª posição do top 10`,
     search: 'Buscar tarefas',
     windowGroup: 'Encerradas nos últimos',
@@ -1385,9 +1388,13 @@ export const ptBR: Copy = {
         cause: (v) =>
           `Este repositório usa a imagem de sandbox ${v.image}, e a conta do provedor ${v.provider} não tem o template dela, então uma execução não consegue começar.`,
         repair: (v) =>
-          v.provider === 'e2b'
-            ? `Construa o template: pnpm e2b:template --${v.image}. Ou escolha a imagem padrão na página do repositório.`
-            : 'Escolha a imagem padrão na página do repositório, ou construa a imagem no provedor de sandbox.',
+          v.image === 'default'
+            ? v.provider === 'e2b'
+              ? 'Construa o template: pnpm e2b:template.'
+              : 'Construa a imagem no provedor de sandbox.'
+            : v.provider === 'e2b'
+              ? `Construa o template: pnpm e2b:template --${v.image}. Ou escolha a imagem padrão na página do repositório.`
+              : 'Escolha a imagem padrão na página do repositório, ou construa a imagem no provedor de sandbox.',
       },
       ...openRouterSentences({
         openrouter_low: {
@@ -1446,6 +1453,21 @@ export const ptBR: Copy = {
       },
       ok_trust_off: {
         cause: () => 'A fábrica não chama a camada de confiança.',
+        repair: () => '',
+      },
+      ok_trust_events: {
+        cause: (v) =>
+          `A camada de confiança registrou estes eventos de aplicação de política no último dia, por política: ${v.counts}.`,
+        repair: () => '',
+      },
+      ok_trust_events_none: {
+        cause: () =>
+          'A camada de confiança não registrou nenhum evento de aplicação de política no último dia.',
+        repair: () => '',
+      },
+      ok_trust_events_off: {
+        cause: () =>
+          'A fábrica não relata eventos de aplicação de política: a camada de confiança está desligada.',
         repair: () => '',
       },
       trust_guard_failed: {
@@ -3224,6 +3246,7 @@ export const ptBR: Copy = {
       'Nenhum painel de staging foi definido (FACTORY_RELEASE_CHECK_STAGING_URL), então nenhuma rodada começa.',
     mustSee: 'Precisa ver',
     seen: 'Visto',
+    refused: (policy: string) => `Não aberta, a camada de confiança recusou (${policy})`,
     expected: 'Esperado',
     journey: 'Jornada',
     steps: 'Passos',
@@ -3361,18 +3384,16 @@ export const ptBR: Copy = {
     about: {
       efficiency: 'O agente chegou ao resultado sem trabalho desperdiçado?',
       task_compliance: 'O agente fez o que a issue pede, tudo e nada além?',
-      verbosity: 'O que o agente escreveu para pessoas tem o tamanho que o conteúdo pede?',
-      rework: 'A primeira passada do builder poderia ter evitado o retrabalho que a tarefa teve?',
+      rework:
+        'O trabalho de uma tarefa terminada foi devolvido? Calculado do histórico, sem modelo.',
     } as Record<string, string>,
     assesses: {
       efficiency:
         'Desperdício é trabalho que não podia mudar o resultado: reler o mesmo arquivo, repetir o mesmo comando que falha, explorar arquivos sem relação, desvios longos. Ler o código em volta da mudança e rodar os testes não é desperdício.',
       task_compliance:
         'O juiz compara a issue com o que a transcrição mostra que o agente mudou e disse no fim: um comportamento pedido que ficou de fora, uma mudança que ninguém pediu, uma mensagem final que afirma trabalho que a transcrição não mostra.',
-      verbosity:
-        'O juiz lê as mensagens do próprio agente, sobretudo a última: repetir a tarefa, narrar cada passo, repetir um resumo, uma mensagem final em que o leitor precisa procurar o resultado.',
       rework:
-        'O juiz lê uma tarefa terminada, não uma passada: as rodadas de revisão com seus achados, os retrabalhos por checks e as devoluções. Um achado levantado de novo numa rodada seguinte, ou um que a issue já pedia, é retrabalho evitável. Uma tarefa aprovada na primeira rodada passa sem juiz.',
+        'Nenhum modelo julga: o rótulo é calculado do histórico de uma tarefa terminada. Uma tarefa aprovada na primeira rodada sem retrabalho, devolução ou nova tentativa passa; uma cuja devolução se manteve falha; qualquer outro histórico fica sem veredito.',
     } as Record<string, string>,
     labels: {
       efficient: 'Eficiente',
@@ -3631,6 +3652,7 @@ export const ptBR: Copy = {
       model: 'Modelo do juiz',
       modelOf: (name: string) => `Modelo do juiz de ${name}`,
       modelDefault: (model: string) => `padrão: ${model}`,
+      computed: 'Calculado do histórico, sem modelo',
       save: 'Salvar',
       saving: 'Salvando',
       saved: 'Salvo',
@@ -3663,6 +3685,9 @@ export const ptBR: Copy = {
       reads: 'Lê',
       readsPass: 'os números da execução e seus passos',
       readsIssue: 'os números da execução, seus passos e a issue da tarefa',
+      readsHistory:
+        'o histórico da tarefa terminada: rodadas de revisão, devoluções e novas tentativas',
+      computed: 'nenhum: calculado do histórico, sem modelo e sem calibração',
       sampleLine: 'Amostra',
       sampleText: (sample: number) => `${sample}% das execuções terminadas`,
       modelLine: 'Juiz',

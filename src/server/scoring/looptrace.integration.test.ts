@@ -60,7 +60,7 @@ const enqueueInTransaction = vi.fn(async (_client: unknown, job: Queued) => {
 })
 vi.mock('../factory/job-backend', () => ({ jobBackend: () => ({ enqueueInTransaction }) }))
 
-/** The document the stub's answers are checked against: what LoopTrace develop-8f25e8c serves. */
+/** The document the stub's answers are checked against: what LoopTrace develop-421be4b serves. */
 const document = JSON.parse(
   readFileSync(join(__dirname, '../../test/recorded', RECORDED_OPENAPI_FILE), 'utf8'),
 ) as { components: { schemas: Record<string, { properties?: Record<string, unknown> }> } }
@@ -460,7 +460,9 @@ async function truthPass() {
 describe('verdicts reach LoopTrace (#1670)', () => {
   it('queues one span per verdict, once, and sends a judge that could not tell as abstain', async () => {
     const taskId = await aTask(1)
-    const passes = [await aPass(taskId), await aPass(taskId), await aPass(taskId, 'reviewer')]
+    const passes = [await aPass(taskId), await aPass(taskId)]
+    // No scorer judges a reviewer since verbosity retired (#1947): its pass gets no verdict, so queues no span.
+    const reviewerPass = await aPass(taskId, 'reviewer')
     const fake = new Fake()
     fake.answer = () => '{"label":"insufficient_evidence","reason":"cut"}'
     const deps = fake.deps({ rate: () => 100 })
@@ -475,6 +477,7 @@ describe('verdicts reach LoopTrace (#1670)', () => {
       })),
     )
     expect(new Set(verdicts.map((v) => v.runId))).toEqual(new Set(passes))
+    expect(verdicts.some((v) => v.runId === reviewerPass)).toBe(false)
     // A second pass judges nothing new, so it queues nothing.
     await scorePasses(deps, 'trial')
     expect(queued).toHaveLength(verdicts.length)
@@ -645,7 +648,7 @@ describe("outcome labels reach LoopTrace as each scorer's truth (#1706)", () => 
     expect(queued).toEqual([])
   })
 
-  it('sends no truth for a scorer the outcome does not label, so LoopTrace has nothing to calibrate it by', async () => {
+  it('sends no truth for rework, and asks LoopTrace about no evaluator of it, since no model judges it (#1947)', async () => {
     await aReleasedTask(1)
     await recordOutcomeLabels(getDb(), NOW)
     expect(queued.map((q) => q.input.truth?.scorer)).toEqual(['task_compliance'])
@@ -653,11 +656,13 @@ describe("outcome labels reach LoopTrace as each scorer's truth (#1706)", () => 
     const askedFor = (scorer: ScorerKey) =>
       seen.find((s) => s.path === `/v1/lens/evaluators/ev-${evaluatorOf(scorer)}/calibrations`)
         ?.body
-    for (const scorer of ['verbosity', 'rework'] as const) {
-      expect(askedFor(scorer)).toMatchObject({
-        groundTruth: { source: 'span_evaluation', name: `truth_${scorer}` },
-      })
-    }
+    expect(askedFor('rework')).toBeUndefined()
+    expect(seen.some((s) => s.path.includes('rework_') || s.path.includes('verbosity_'))).toBe(
+      false,
+    )
+    expect(askedFor('task_compliance')).toMatchObject({
+      groundTruth: { source: 'span_evaluation', name: 'truth_task_compliance' },
+    })
   })
 })
 
@@ -1089,15 +1094,15 @@ describe('LoopTrace runs each Decisions judge by itself too, side by side, and f
     expect(
       decisionsEvaluatorBodySchema.safeParse(upserts(COMPLIANCE_NATIVE)[0]?.body).success,
     ).toBe(true)
-    // No native evaluator for a scorer whose judge is not on Decisions.
+    // No evaluator at all for a scorer no model judges (#1947).
     expect(
-      upserts(
-        nativeEvaluatorName('verbosity', {
-          judgeModel: 'judge-model',
-          fingerprint: instructionsFingerprint('verbosity', 'judge-model'),
-        }),
+      seen.some(
+        (s) =>
+          s.method === 'POST' &&
+          s.path === '/v1/lens/evaluators' &&
+          (s.body as { name: string }).name.startsWith('rework_'),
       ),
-    ).toEqual([])
+    ).toBe(false)
 
     fake.at = new Date(NOW.getTime() + 2 * HOUR)
     await scorePasses(

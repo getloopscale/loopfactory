@@ -2,67 +2,10 @@
   "openapi": "3.0.3",
   "info": {
     "title": "LoopTrace API",
-    "version": "develop-8f25e8c5e364f5c286cd923be67874962d92e0fc",
+    "version": "develop-421be4b9d869a1d13975a1b4558994a11d487487",
     "description": "Tenant-isolated observability engine. Errors use the {code,message,details?} envelope. List responses are paginated as {items,total,limit,offset}. Query params are snake_case; JSON response fields are camelCase. A 400 covers both syntactic and semantic validation failures at the engine boundary (the edge/BFF maps browser-actionable upstreams separately)."
   },
   "paths": {
-    "/assets/*": {
-      "get": {
-        "summary": "GET /assets/*",
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Validation failure \u2014 see details[]",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Missing or invalid credential",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Scope not permitted",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/v1/agents": {
       "get": {
         "summary": "GET /v1/agents",
@@ -78,7 +21,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -135,7 +78,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -208,7 +151,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -290,7 +233,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -347,7 +290,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -414,7 +357,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -523,7 +466,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -578,7 +521,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -638,7 +581,7 @@
             "description": "No Content"
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -703,7 +646,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -768,7 +711,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -845,7 +788,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -922,7 +865,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -997,7 +940,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -1074,7 +1017,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -1149,7 +1092,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -1216,7 +1159,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -1271,7 +1214,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -1331,7 +1274,7 @@
             "description": "No Content"
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -1396,7 +1339,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -1461,7 +1404,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -1538,7 +1481,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -1603,7 +1546,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -1680,7 +1623,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -1801,7 +1744,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -1878,7 +1821,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -1944,7 +1887,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -2011,7 +1954,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -2080,7 +2023,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -2199,7 +2142,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -2266,7 +2209,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -2333,7 +2276,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -2410,7 +2353,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -2465,7 +2408,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -2525,7 +2468,7 @@
             "description": "No Content"
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -2592,7 +2535,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -2670,7 +2613,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -2737,7 +2680,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -2804,7 +2747,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -2861,7 +2804,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -2918,7 +2861,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -2973,6 +2916,17 @@
             }
           },
           {
+            "name": "name",
+            "in": "query",
+            "required": false,
+            "description": "Only items enqueued under this review name; absent lists the items of every review and of none.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          {
             "name": "page",
             "in": "query",
             "required": false,
@@ -3008,7 +2962,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -3075,7 +3029,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -3142,7 +3096,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -3219,7 +3173,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -3276,7 +3230,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -3351,7 +3305,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -3408,7 +3362,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -3483,7 +3437,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -3558,7 +3512,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -3626,7 +3580,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -3681,7 +3635,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -3741,7 +3695,7 @@
             "description": "No Content"
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -3808,7 +3762,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -3886,7 +3840,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -3953,7 +3907,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -4020,7 +3974,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -4087,7 +4041,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -4154,7 +4108,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -4231,7 +4185,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -4298,7 +4252,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -4363,7 +4317,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -4430,7 +4384,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -4493,11 +4447,16 @@
                 "schema": {
                   "$ref": "#/components/schemas/TraceListResponse"
                 }
+              },
+              "text/csv": {
+                "schema": {
+                  "$ref": "#/components/schemas/TraceListCsv"
+                }
               }
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -4728,7 +4687,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -4800,7 +4759,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -4867,7 +4826,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -4961,7 +4920,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -5026,7 +4985,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -5103,7 +5062,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -5173,7 +5132,7 @@
             "description": "No Content"
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -5248,7 +5207,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -5325,7 +5284,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -5392,7 +5351,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -5469,7 +5428,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -5546,7 +5505,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -5622,7 +5581,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -5687,7 +5646,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -5764,7 +5723,7 @@
             }
           },
           "400": {
-            "description": "Validation failure \u2014 see details[]",
+            "description": "Validation failure — see details[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -7289,6 +7248,9 @@
                 "spanId": {
                   "type": "string"
                 },
+                "name": {
+                  "type": "string"
+                },
                 "status": {
                   "type": "string",
                   "enum": [
@@ -7357,6 +7319,9 @@
             "type": "string"
           },
           "spanId": {
+            "type": "string"
+          },
+          "name": {
             "type": "string"
           },
           "status": {
@@ -8913,6 +8878,24 @@
                   "name"
                 ],
                 "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "source": {
+                    "type": "string",
+                    "enum": [
+                      "labeling_queue"
+                    ]
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "source"
+                ],
+                "additionalProperties": false
               }
             ]
           },
@@ -9192,6 +9175,24 @@
                       "required": [
                         "source",
                         "name"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "source": {
+                          "type": "string",
+                          "enum": [
+                            "labeling_queue"
+                          ]
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "source"
                       ],
                       "additionalProperties": false
                     }
@@ -10990,6 +10991,26 @@
                   "name"
                 ],
                 "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "source": {
+                    "type": "string",
+                    "enum": [
+                      "labeling_queue"
+                    ]
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  }
+                },
+                "required": [
+                  "source"
+                ],
+                "additionalProperties": false
               }
             ]
           },
@@ -11107,7 +11128,114 @@
               "filter": {
                 "type": "array",
                 "items": {
-                  "nullable": true
+                  "anyOf": [
+                    {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "attribute": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+                            },
+                            "op": {
+                              "type": "string",
+                              "enum": [
+                                "eq"
+                              ]
+                            },
+                            "value": {
+                              "type": "string",
+                              "maxLength": 1024
+                            }
+                          },
+                          "required": [
+                            "attribute",
+                            "op",
+                            "value"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "attribute": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+                            },
+                            "op": {
+                              "type": "string",
+                              "enum": [
+                                "anyOf"
+                              ]
+                            },
+                            "value": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "maxLength": 1024
+                              },
+                              "minItems": 1,
+                              "maxItems": 50
+                            }
+                          },
+                          "required": [
+                            "attribute",
+                            "op",
+                            "value"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "column": {
+                          "type": "string",
+                          "enum": [
+                            "name",
+                            "model",
+                            "provider",
+                            "sessionId",
+                            "statusCode",
+                            "toolName"
+                          ]
+                        },
+                        "op": {
+                          "type": "string",
+                          "enum": [
+                            "eq",
+                            "contains",
+                            "notContains",
+                            "startsWith",
+                            "endsWith",
+                            "anyOf",
+                            "noneOf"
+                          ]
+                        },
+                        "value": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "column",
+                        "op",
+                        "value"
+                      ]
+                    }
+                  ],
+                  "description": "A span attribute clause holds when some span of the trace carries `attribute` with `value` (eq) or with one of the values (anyOf); at most 10 per filter. A column clause tests a span column."
                 },
                 "default": []
               }
@@ -11974,7 +12102,114 @@
           "filter": {
             "type": "array",
             "items": {
-              "nullable": true
+              "anyOf": [
+                {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "attribute": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+                        },
+                        "op": {
+                          "type": "string",
+                          "enum": [
+                            "eq"
+                          ]
+                        },
+                        "value": {
+                          "type": "string",
+                          "maxLength": 1024
+                        }
+                      },
+                      "required": [
+                        "attribute",
+                        "op",
+                        "value"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "attribute": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+                        },
+                        "op": {
+                          "type": "string",
+                          "enum": [
+                            "anyOf"
+                          ]
+                        },
+                        "value": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 1024
+                          },
+                          "minItems": 1,
+                          "maxItems": 50
+                        }
+                      },
+                      "required": [
+                        "attribute",
+                        "op",
+                        "value"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "column": {
+                      "type": "string",
+                      "enum": [
+                        "name",
+                        "model",
+                        "provider",
+                        "sessionId",
+                        "statusCode",
+                        "toolName"
+                      ]
+                    },
+                    "op": {
+                      "type": "string",
+                      "enum": [
+                        "eq",
+                        "contains",
+                        "notContains",
+                        "startsWith",
+                        "endsWith",
+                        "anyOf",
+                        "noneOf"
+                      ]
+                    },
+                    "value": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "column",
+                    "op",
+                    "value"
+                  ]
+                }
+              ],
+              "description": "A span attribute clause holds when some span of the trace carries `attribute` with `value` (eq) or with one of the values (anyOf); at most 10 per filter. A column clause tests a span column."
             }
           },
           "kind": {
@@ -12126,12 +12361,18 @@
             "minLength": 1,
             "maxLength": 256,
             "description": "The span to label."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "The review the item is for, such as the judge being calibrated: trimmed, 1 to 128 characters. A calibration with groundTruth {source: labeling_queue, name} reads only the resolutions of that review. Absent for an item of no named review."
           }
         },
         "required": [
           "spanId"
         ],
-        "description": "The span of the trace to put in the labeling queue."
+        "description": "The span of the trace to put in the labeling queue. Idempotent while pending: the same span and name (or no name both times) returns the item already waiting."
       },
       "LabelResolutionBody": {
         "type": "object",
@@ -12163,6 +12404,12 @@
             "minLength": 1,
             "maxLength": 120,
             "description": "The new dataset's name: 1 to 120 characters after trim."
+          },
+          "reviewName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Export only the items enqueued under this review name; absent exports every resolved item."
           }
         },
         "required": [
@@ -12626,6 +12873,10 @@
           "node"
         ],
         "additionalProperties": false
+      },
+      "TraceListCsv": {
+        "type": "string",
+        "description": "The trace page as CSV (one header row, then one row per trace), sent as an attachment."
       }
     },
     "parameters": {}

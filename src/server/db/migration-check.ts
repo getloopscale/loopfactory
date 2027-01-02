@@ -29,7 +29,7 @@ export function pendingMigrations(journal: Journal, applied: number): string[] {
  * entries allowed a `when` after the present, and every later entry must still sort after them. 0114 was dated after
  * 0113 by hand so that drizzle would run it at all, and 0115 after 0114 for the same reason, since a migration generated
  * before 0114's date would sort before it; 0116 (#1884) follows 0115 by one millisecond the same way, and 0117 (#1965)
- * follows 0116 by one.
+ * follows 0116 by one, and 0118 (#2008) follows 0117 by one.
  */
 export const FUTURE_DATED_APPLIED: readonly string[] = [
   '0112_calibration_drawn',
@@ -38,6 +38,8 @@ export const FUTURE_DATED_APPLIED: readonly string[] = [
   '0115_agent_run_agent_version',
   '0116_looptrace_calibration_destination',
   '0117_watch_revert_state',
+  '0118_watch_monitor_shared',
+  '0119_release_check_finding_refusal',
 ]
 
 /**

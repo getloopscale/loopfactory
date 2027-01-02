@@ -62,7 +62,7 @@ import { readReaperFacts } from './sandbox-reaper-facts'
 import type { IsolatedSandboxProvider } from './sandbox'
 import { openRouterFacts } from './openrouter-health'
 import { loopTraceFacts } from './looptrace-health'
-import { trustFacts } from './trust-health'
+import { trustEventsFacts, trustFacts } from './trust-health'
 import { readGuardUnreached } from '../trust/guard-store'
 import { loadRepoConfig, type RepoConfig } from './repo-config'
 import { ownMessage as message } from './error-message'
@@ -82,6 +82,8 @@ export type DoctorSources = {
   loopTrace?: typeof loopTraceFacts
   /** The trust layer's version behind the Console; the shared cached read when unset. */
   trust?: typeof trustFacts
+  /** The trust layer's enforcement log of the last day, by policy; the shared cached read when unset. */
+  trustEvents?: typeof trustEventsFacts
   db: Database
   provider?: SandboxProviderName
   /** The sandbox provider, when it can list what the account has up. */
@@ -173,17 +175,21 @@ async function readSlots(
   })
 }
 
-/** Whether the provider has the template of the repository's image. Nothing to read for the default image. */
+/**
+ * Whether the provider has the template of the repository's image, the default one included: every run of a
+ * repository with no image set starts from it, so a missing default template blocks them all (#2033).
+ */
 export async function readImage(
   provider: DoctorSources['sandboxes'],
   image: RepoConfig['sandboxImage'],
 ): Promise<SandboxFacts['image']> {
-  if (!image || image === 'default' || !provider?.imageAvailable) return undefined
+  if (!provider?.imageAvailable) return undefined
   const check = provider.imageAvailable.bind(provider)
+  const name = image ?? 'default'
   return attempt(triedOf('image'), async () => ({
-    name: image,
+    name,
     provider: provider.name ?? 'the sandbox',
-    available: await check(image),
+    available: await check(name),
   }))
 }
 
@@ -325,6 +331,7 @@ type RepositoryFacts = Omit<
   | 'openRouter'
   | 'loopTrace'
   | 'trust'
+  | 'trustEvents'
   | 'trustGuard'
   | 'securityPass'
   | 'watchMonitors'
@@ -563,6 +570,7 @@ export async function collectFacts(sources: DoctorSources, name: string): Promis
     openRouter,
     loopTrace,
     trust,
+    trustEvents,
     trustGuard,
     token,
     watchMonitors,
@@ -577,6 +585,7 @@ export async function collectFacts(sources: DoctorSources, name: string): Promis
     (sources.openRouter ?? openRouterFacts)(),
     (sources.loopTrace ?? loopTraceFacts)(),
     (sources.trust ?? trustFacts)(),
+    (sources.trustEvents ?? trustEventsFacts)(),
     attempt(triedOf('trust_guard'), () => readTrustGuard(db)),
     attempt(
       triedOf('token', { repo: name }),
@@ -596,6 +605,7 @@ export async function collectFacts(sources: DoctorSources, name: string): Promis
     watchMonitors,
     loopTrace,
     trust,
+    trustEvents,
     trustGuard,
     provider: sources.provider,
   }

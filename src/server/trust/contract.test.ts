@@ -70,30 +70,44 @@ describe('trustBase', () => {
   })
 })
 
+const ID = '3f2b8c1e-5d4a-4e6f-9a7b-1c2d3e4f5a6b'
+
 describe('TRUST_ROUTES', () => {
   it('builds every URL under the base from TRUST_ROUTES', () => {
     const base = 'https://app.getloopscale.com/v1/trust'
     expect(trustUrl(base, TRUST_ROUTES.version)).toBe(`${base}/version`)
     expect(trustUrl(base, TRUST_ROUTES.validators)).toBe(`${base}/validators`)
+    expect(trustUrl(base, TRUST_ROUTES.enforcementEvents)).toBe(`${base}/enforcement-events`)
+    expect(
+      trustUrl(base, TRUST_ROUTES.enforcementEventLog, {}, { since: '2026-12-30T00:00:00.000Z' }),
+    ).toBe(`${base}/enforcement-events?since=2026-12-30T00%3A00%3A00.000Z`)
+    expect(TRUST_ROUTES.enforcementEvents.scope).toBe('trust:write')
     expect(trustUrl(base, TRUST_ROUTES.guard)).toBe(`${base}/guard`)
     expect(TRUST_ROUTES.guard.method).toBe('POST')
     expect(trustUrl(base, TRUST_ROUTES.testValidator)).toBe(`${base}/validators:test`)
     expect(trustUrl(base, TRUST_ROUTES.createValidator)).toBe(`${base}/validators`)
-    expect(trustUrl(base, TRUST_ROUTES.deleteValidator, { name: 'loopfactory-x' })).toBe(
-      `${base}/validators/loopfactory-x`,
+    expect(trustUrl(base, TRUST_ROUTES.deleteValidator, { id: ID })).toBe(
+      `${base}/validators/${ID}`,
     )
-    expect(() => trustUrl(base, TRUST_ROUTES.deleteValidator)).toThrow(/needs name/)
+    expect(() => trustUrl(base, TRUST_ROUTES.deleteValidator)).toThrow(/needs id/)
     expect(trustUrl(base, TRUST_ROUTES.sendConversation)).toBe(`${base}/conversations`)
     expect(trustUrl(base, TRUST_ROUTES.policyViolations)).toBe(`${base}/policy-violations`)
     expect(trustUrl(base, TRUST_ROUTES.themes)).toBe(`${base}/themes`)
     expect(trustUrl(base, TRUST_ROUTES.trends)).toBe(`${base}/trends`)
-    for (const route of Object.values(TRUST_ROUTES)) {
+    for (const [name, route] of Object.entries(TRUST_ROUTES)) {
       expect(route.path.startsWith('/')).toBe(true)
       expect(route.path.startsWith('/v1')).toBe(false)
-      expect(route.scope).toMatch(/^trust:(read|write|delete)$/)
+      // Only the operational version route is documented with no security; every other names its scope (#2039).
+      if (name === 'version') expect(route.scope).toBeNull()
+      else expect(route.scope).toMatch(/^trust:(read|write|delete)$/)
       // Only a DELETE needs trust:delete, which only the delete key holds (#1958).
       expect(route.scope === 'trust:delete').toBe(route.method === 'DELETE')
     }
+  })
+
+  it('tests a validator with trust:read, as the recorded document declares (#2039)', () => {
+    expect(TRUST_ROUTES.testValidator).toMatchObject({ method: 'POST', scope: 'trust:read' })
+    expect(TRUST_ROUTES.createValidator.scope).toBe('trust:write')
   })
 
   it('no route needs trust:content, so the factory never reads raw text back (#1959)', () => {

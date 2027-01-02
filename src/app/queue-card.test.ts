@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { QueueView } from '../shared/panel'
 
 import { queueWords } from './components/Board'
+import { stallWords } from './lib/format'
 import { en } from './lib/copy/en'
 import { ptBR } from './lib/copy/pt-BR'
 
@@ -65,5 +66,19 @@ describe('what a queued card says of its place', () => {
       place: '3ª na fila, bug, desbloqueia 4',
       verdict: 'precisa de refinamento: sem critério',
     })
+  })
+})
+
+describe('what a queued card says of a run that does not start (#2026)', () => {
+  it('gives the reason the supervisor found', () => {
+    const stalled =
+      '1 queued run of acme/app, none started for 15 minutes: check that the workers are running'
+    expect(stallWords(view({ stalled }), en.board)).toBe(`Not starting: ${stalled}`)
+    expect(stallWords(view({ stalled }), ptBR.board)).toBe(`Não começa: ${stalled}`)
+  })
+
+  it('says nothing while nothing is found, or for a task not in the queue', () => {
+    expect(stallWords(view(), en.board)).toBeNull()
+    expect(stallWords(null, en.board)).toBeNull()
   })
 })

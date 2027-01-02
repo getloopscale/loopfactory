@@ -369,7 +369,7 @@ export const TRACE_ROUTES = {
  * The LoopTrace the recorded OpenAPI copy (`src/test/recorded/looptrace-<gitSha>-openapi.json`) came from. The
  * document itself says only `dev`, so the version is the release it was recorded at and the sha its file name.
  */
-export const RECORDED_LOOPTRACE = { version: 'develop-8f25e8c', gitSha: '8f25e8c' } as const
+export const RECORDED_LOOPTRACE = { version: 'develop-421be4b', gitSha: '421be4b' } as const
 
 /**
  * The file name of the recorded copy under `src/test/recorded/`: every reader builds it from here, so a new recording

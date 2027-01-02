@@ -22,6 +22,7 @@ import {
   providerChecksItem,
   assistantProviderItem,
   loopTraceItem,
+  trustEventsItem,
   trustItem,
   trustGuardItem,
   TRUST_GUARD_WINDOW_MS,
@@ -787,6 +788,22 @@ describe('sandbox', () => {
     )
   })
 
+  it('blocks every run when the default template is missing, and names its build in both languages (#2033)', () => {
+    const image = readOf({ name: 'default', provider: 'e2b', available: false })
+    const item = sandboxItem(readOf({ image }))
+    expect(item.status).toBe('blocked')
+    expect(item.say?.code).toBe('sandbox_image_missing')
+    expect(item.repair).toBe('Build the template: pnpm e2b:template.')
+    expect(ptBR.doctor.say.sandbox_image_missing.repair(item.say!.values)).toBe(
+      'Construa o template: pnpm e2b:template.',
+    )
+    const there = readOf({ name: 'default', provider: 'e2b', available: true })
+    expect(sandboxItem(readOf({ image: there })).status).toBe('ok')
+    expect(item.repair).not.toContain('--')
+    const other = readOf({ name: 'default', provider: 'vercel', available: false })
+    expect(sandboxItem(readOf({ image: other })).repair).not.toContain('e2b:template')
+  })
+
   it('is fine when the template exists, and unknown when it could not be read', () => {
     const there = readOf({ name: 'browser', provider: 'e2b', available: true })
     expect(sandboxItem(readOf({ image: there })).status).toBe('ok')
@@ -909,6 +926,7 @@ describe('the report', () => {
     openRouter: readOf(undefined),
     loopTrace: readOf(undefined),
     trust: readOf(undefined),
+    trustEvents: readOf(undefined),
     trustGuard: readOf(undefined),
     securityPass: readOf(undefined),
     providerProofs: providerHistory({
@@ -947,13 +965,14 @@ describe('the report', () => {
       'assistant_provider',
       'looptrace',
       'trust',
+      'trust_events',
       'trust_guard',
       'agent_guide',
       'lockfile',
       'test_entry',
       'watch_monitor',
     ])
-    expect(items.filter((i) => i.family === 'operation')).toHaveLength(19)
+    expect(items.filter((i) => i.family === 'operation')).toHaveLength(20)
     expect(items.filter((i) => i.family === 'codebase').map((i) => i.id)).toEqual([
       'agent_guide',
       'lockfile',
@@ -1001,6 +1020,7 @@ describe('the report', () => {
       assistant_provider: 'ok',
       looptrace: 'ok',
       trust: 'ok',
+      trust_events: 'ok',
       trust_guard: 'ok',
       security_model: 'ok',
       agent_guide: 'ok',
@@ -1033,6 +1053,7 @@ describe('the report', () => {
       openRouter: down,
       loopTrace: down,
       trust: down,
+      trustEvents: down,
       trustGuard: down,
       securityPass: down,
       guide: down,
@@ -1072,6 +1093,43 @@ describe('trustItem', () => {
     )
     expect(item.status).toBe('unknown')
     expect(item.cause).toContain('http://127.0.0.1:1/v1/trust/version')
+  })
+})
+
+describe('trustEventsItem (#1960)', () => {
+  it('shows the count per policy, in the order of their names', () => {
+    const item = trustEventsItem(readOf({ counts: { redact_secrets: 2, only_tools: 5 } }))
+    expect(item).toMatchObject({
+      id: 'trust_events',
+      status: 'ok',
+      say: { code: 'ok_trust_events', values: { counts: 'only_tools 5, redact_secrets 2' } },
+    })
+    expect(item.cause).toContain('only_tools 5, redact_secrets 2')
+  })
+
+  it('says when the log holds no event, and when the trust layer is off', () => {
+    expect(trustEventsItem(readOf({ counts: {} }))).toMatchObject({
+      status: 'ok',
+      say: { code: 'ok_trust_events_none' },
+    })
+    expect(trustEventsItem(readOf(undefined))).toMatchObject({
+      status: 'ok',
+      say: { code: 'ok_trust_events_off' },
+    })
+  })
+
+  it('is unknown, with what was tried and why, when the log was not read', () => {
+    const url = 'http://127.0.0.1:1/v1/trust/enforcement-events?since=x'
+    const item = trustEventsItem(
+      unread(
+        `reading the trust layer's enforcement events of the last day at ${url}`,
+        'fetch failed',
+        { code: 'trust_events', values: { urls: url } },
+      ),
+    )
+    expect(item.status).toBe('unknown')
+    expect(item.cause).toContain(url)
+    expect(item.cause).toContain('fetch failed')
   })
 })
 

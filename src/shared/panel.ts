@@ -670,6 +670,11 @@ export type QueueView = {
   reasons: { priority: number | null; bug: boolean; unblocks: number } | null
   /** The scheduler's verdict on the issue, when it judged it. */
   readiness: { verdict: 'ready' | 'needs_refinement' | 'blocked'; missing: string } | null
+  /**
+   * Why its run does not start, from an open finding of the supervisor: its own queued run, or the queue of its
+   * repository (#2026). Absent while nothing is found, and from an older server.
+   */
+  stalled?: string
 }
 
 /**
@@ -1135,6 +1140,7 @@ export type DoctorItemId =
   | 'assistant_provider'
   | 'looptrace'
   | 'trust'
+  | 'trust_events'
   | 'trust_guard'
   | 'agent_guide'
   | 'lockfile'
@@ -1620,6 +1626,8 @@ export type ReleaseCheckFindingView = {
   actual: string
   issueNumber: number | null
   evidence: ReleaseCheckEvidenceView[]
+  /** The policy and reason the trust layer's guard refused its issue under, when it is held for that (#2019). */
+  refusal: { policy: string; reason: string } | null
 }
 
 /** One release check round with what it went through and what it found. */
@@ -1721,6 +1729,8 @@ export type ScorerRuleView = {
   title: string
   roles: string[]
   needsIssue: boolean
+  /** Its label is computed from the task's history, with no model (#1947): no judge model, no calibration. */
+  computed: boolean
   labels: { label: string; score: number; judged: boolean; passes: boolean }[]
   /** How the owner set it: whether it judges, the share of finished passes it samples and its judge's model. */
   enabled: boolean

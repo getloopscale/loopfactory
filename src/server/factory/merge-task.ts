@@ -26,6 +26,7 @@ import { AHEAD_OF_RUNS, jobBackend } from './job-backend'
 import { loadRepoConfig } from './repo-config'
 import type { RunResult, RunTaskDeps } from './run-types'
 import { enterStageFrom, refuseUnlessRunMayRecord } from './stages'
+import { openPullRequestReducing } from './pull-request-open'
 import { outcome } from './transitions'
 
 /**
@@ -46,6 +47,8 @@ export type MergeDetail = {
   /** The issue's title as the run read it, which names the pre-release. */
   issueTitle: string
   pullRequestBody: string
+  /** The body without agent-written text, opened when the guard refuses the full one (#2029); older tasks have none. */
+  minimalPullRequestBody?: string
   /** The review to record on the pull request in GitHub (#1180); a task from before it was kept has none. */
   reviewRecord?: string
   /** The size of the change at the reviewed commit; a task from before it was measured has none. */
@@ -277,12 +280,34 @@ async function openAndIntegrate(
   })
   if (!claimed) return leftWhileMerging(row.id, 'merge')
   state.current = 'pr'
-  const pull = await api.openPullRequest(row.repository, token, {
-    head: detail.branch,
-    base: work.integration,
-    title: detail.title,
-    body: detail.pullRequestBody,
-  })
+  const { pull, reduced } = await openPullRequestReducing(
+    api,
+    row.repository,
+    token,
+    {
+      head: detail.branch,
+      base: work.integration,
+      title: detail.title,
+      body: detail.pullRequestBody,
+    },
+    detail.minimalPullRequestBody,
+  )
+  if (reduced) {
+    // The guard refused the full body, so the pull request carries the minimal one (#2029); the stage says why.
+    console.log(
+      JSON.stringify({
+        event: 'pull_request_body_reduced',
+        taskId: row.id,
+        number: pull.number,
+        policy: reduced.policy,
+      }),
+    )
+    await enterStageFrom(deps.db, row.id, ['pr'], 'pr', {
+      branch: detail.branch,
+      sha: detail.sha,
+      reducedBody: reduced,
+    })
+  }
   state.pullRequestUrl = pull.url
   if (detail.reviewRecord) {
     await recordReview(api, {

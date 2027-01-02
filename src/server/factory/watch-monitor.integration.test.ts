@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { getStorageManager } from 'loopzero/server/storage'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { getDb, getPool, readDatabaseUrl } from '../db'
 import { storageFromUrl } from '../db/config'
@@ -15,7 +15,7 @@ import {
   traceOutcome,
 } from '../db/schema'
 import type { GithubApp } from '../github/app'
-import { signMessage } from '../trace/monitor-webhook'
+import { openSecret, signMessage } from '../trace/monitor-webhook'
 import { looptraceMonitors } from '../trace/monitors'
 import { traceIdOf } from '../trace/spans'
 import { FakeGithub } from '../../test/fake-github'
@@ -31,6 +31,7 @@ afterAll(() => getStorageManager().dispose())
 
 const FACTORY = 'getloopscale/loopfactory'
 const MERGE = 'merge0001abcdef'
+const SECOND = 'merge0002abcdef'
 const INTEGRATED = new Date('2026-12-10T12:00:00Z')
 const NOW = new Date('2026-12-12T12:00:00Z')
 const SEAL_KEY = 'a sealing key of at least thirty-two characters'
@@ -57,11 +58,19 @@ beforeEach(async () => {
     merged: true,
     mergeCommitSha: MERGE,
   })
+  api.repo(FACTORY).pullRequest({
+    number: 13,
+    headRef: 'factory/2',
+    baseRef: 'workspace',
+    state: 'closed',
+    merged: true,
+    mergeCommitSha: SECOND,
+  })
   stub = stubLoopTrace({ keys: KEYS })
 })
 
 /** A watch of the factory's own integration of pull request 12, as `startConfigurationWatches` writes it. */
-async function watch(sha = MERGE): Promise<number> {
+async function watch(sha = MERGE, pullRequestNumber = sha === SECOND ? 13 : 12): Promise<number> {
   const db = getDb()
   const [i] = await db
     .insert(ingress)
@@ -82,7 +91,7 @@ async function watch(sha = MERGE): Promise<number> {
       issueNumber: 40 + seeded,
       issueTitle: 'Tighten the builder prompt',
       stage: 'done',
-      pullRequestUrl: `https://github.com/${FACTORY}/pull/12`,
+      pullRequestUrl: `https://github.com/${FACTORY}/pull/${pullRequestNumber}`,
     })
     .returning({ id: task.id })
   const [w] = await db
@@ -92,7 +101,7 @@ async function watch(sha = MERGE): Promise<number> {
       repository: FACTORY,
       issueNumber: 40 + seeded,
       sha,
-      pullRequestNumber: 12,
+      pullRequestNumber,
       integratedAt: INTEGRATED,
     })
     .returning({ id: configurationWatch.id })
@@ -185,18 +194,24 @@ const watches = () => getDb().select().from(configurationWatch)
 const deliveries = () => getDb().select().from(monitorDelivery)
 
 describe('ensureWatchMonitors', () => {
-  it('creates one monitor per watch over the outcome evaluator, and a second pass asks LoopTrace for none', async () => {
+  it('two watches share one monitor and its secret, and a second pass asks LoopTrace for none', async () => {
     const first = await watch()
-    const second = await watch('merge0002abcdef')
+    const second = await watch(SECOND)
 
     const result = await ensure()
     const calls = stub.calls.length
     await ensure()
 
-    expect(result.created.map((c) => c.watchId).sort()).toEqual([first, second])
+    // LoopTrace dedups on the evaluator, operator, threshold, label and filter, the same for every watch: asking it
+    // for the second watch would answer the first's monitor and replace its secret (#2008).
+    expect(result.errors).toEqual([])
+    expect([...result.created].sort((a, b) => a.watchId - b.watchId)).toEqual([
+      { watchId: first, monitorId: 'mon_1' },
+      { watchId: second, monitorId: 'mon_1' },
+    ])
     expect(stub.calls).toHaveLength(calls)
     expect(stub.evaluators.map((e) => e.name)).toEqual(['outcome'])
-    expect(stub.monitors).toHaveLength(2)
+    expect(stub.monitors).toHaveLength(1)
     expect(stub.monitors[0].request).toMatchObject({
       evaluatorId: stub.evaluators[0].id,
       operator: 'lt',
@@ -206,10 +221,31 @@ describe('ensureWatchMonitors', () => {
       webhookUrl: WEBHOOK,
     })
     const rows = await getDb().select().from(configurationWatchMonitor)
-    expect(rows.map((r) => r.monitorId).sort()).toEqual(['mon_1', 'mon_2'])
-    const secrets = stub.monitors.map((m) => String(m.request.webhookSecret))
-    expect(new Set(secrets).size).toBe(2)
-    for (const r of rows) for (const s of secrets) expect(r.sealedSecret).not.toContain(s.slice(6))
+    expect(rows.map((r) => r.monitorId)).toEqual(['mon_1', 'mon_1'])
+    expect(rows.map((r) => r.error)).toEqual([null, null])
+    const secret = String(stub.monitors[0].request.webhookSecret)
+    expect(rows.map((r) => openSecret(r.sealedSecret, SEAL_KEY))).toEqual([secret, secret])
+    for (const r of rows) expect(r.sealedSecret).not.toContain(secret.slice(6))
+  })
+
+  it('a watch opened later takes the monitor already held instead of asking LoopTrace again', async () => {
+    const first = await watch()
+    await ensure()
+    const calls = stub.calls.length
+    const second = await watch(SECOND)
+
+    const result = await ensure()
+
+    expect(result).toEqual({ created: [{ watchId: second, monitorId: 'mon_1' }], errors: [] })
+    expect(stub.calls).toHaveLength(calls)
+    const rows = await getDb().select().from(configurationWatchMonitor)
+    const held = rows.find((r) => r.watchId === first)!
+    expect(rows.find((r) => r.watchId === second)).toMatchObject({
+      monitorId: 'mon_1',
+      sealedSecret: held.sealedSecret,
+      windowSize: held.windowSize,
+      breachCount: held.breachCount,
+    })
   })
 
   it('sets k from the bad rate of the outcomes in the 14 days before the integration', async () => {
@@ -330,6 +366,33 @@ describe('handleMonitorDelivery', () => {
     expect((await deliveries()).map((d) => d.outcome).sort()).toEqual(['reverted', 'watch_closed'])
   })
 
+  it('a signed breach of a shared monitor opens the revert of every watch still watching', async () => {
+    const { monitorId, secret } = await monitored()
+    const second = await watch(SECOND)
+    const ended = await watch('merge0003abcdef', 14)
+    await ensure()
+    await getDb()
+      .update(configurationWatch)
+      .set({ status: 'clear' })
+      .where(eq(configurationWatch.id, ended))
+    const after = await passes(17, new Date('2026-12-11T10:00:00Z'))
+
+    const response = await deliver(post(breachBody(monitorId, after), { secret }))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ outcome: 'reverted' })
+    const reverts = api.answered('revertPullRequest')
+    expect(reverts.map((r) => r[0]).sort()).toEqual([12, 13])
+    const statuses = Object.fromEntries((await watches()).map((w) => [w.id, w.status]))
+    expect(statuses[second]).toBe('reverted')
+    expect(statuses[ended]).toBe('clear')
+    expect(Object.values(statuses).filter((s) => s === 'reverted')).toHaveLength(2)
+    const [d] = await deliveries()
+    expect(d).toMatchObject({ outcome: 'reverted', monitorId })
+    expect(d.detail).toContain(`watch ${ended}: watch_closed`)
+    expect(await deliveries()).toHaveLength(1)
+  })
+
   it('answers a replay of a decided delivery 200 and opens nothing more', async () => {
     const { monitorId, secret } = await monitored()
     const after = await passes(17, new Date('2026-12-11T10:00:00Z'))
@@ -344,8 +407,9 @@ describe('handleMonitorDelivery', () => {
     expect(api.answered('revertPullRequest')).toHaveLength(1)
   })
 
-  it('refuses a bad signature, a stale one and an unsigned post, and records nothing', async () => {
+  it('refuses a bad signature, a stale one and an unsigned post, records nothing, and logs the monitor and why', async () => {
     const { monitorId, secret } = await monitored()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const after = await passes(17, new Date('2026-12-11T10:00:00Z'))
     const body = breachBody(monitorId, after)
 
@@ -362,6 +426,22 @@ describe('handleMonitorDelivery', () => {
       401, 401, 401, 400,
     ])
     expect(await stale.json()).toEqual({ outcome: 'stale' })
+    const logged = warn.mock.calls.map((c) => JSON.parse(String(c[0])))
+    warn.mockRestore()
+    expect(logged).toEqual([
+      expect.objectContaining({
+        event: 'looptrace_delivery_refused',
+        monitorId,
+        reason: 'bad_signature',
+      }),
+      expect.objectContaining({
+        event: 'looptrace_delivery_refused',
+        monitorId,
+        reason: 'bad_signature',
+      }),
+      expect.objectContaining({ event: 'looptrace_delivery_refused', monitorId, reason: 'stale' }),
+    ])
+    expect(JSON.stringify(logged)).not.toContain(secret.slice(6))
     expect(await deliveries()).toEqual([])
     expect(api.callsTo('revertPullRequest')).toHaveLength(0)
     expect((await watches())[0].status).toBe('watching')
@@ -422,19 +502,13 @@ describe('sweepWatchMonitors', () => {
 
   it('a watch that ends deletes its monitor, and GET /v1/lens/monitors no longer lists it', async () => {
     const { monitorId } = await monitored()
-    const first = (await watches())[0].id
-    const other = await watch('merge0002abcdef')
-    await ensure()
-    expect(await client().listMonitors()).toEqual([monitorId, 'mon_2'])
-    await getDb()
-      .update(configurationWatch)
-      .set({ status: 'clear' })
-      .where(eq(configurationWatch.id, first))
+    await getDb().update(configurationWatch).set({ status: 'clear' })
 
     const result = await sweep()
     const deletes = () => stub.calls.filter((c) => c.method === 'DELETE')
 
-    expect(result.deleted).toEqual([{ watchId: first, monitorId }])
+    const [w] = await watches()
+    expect(result.deleted).toEqual([{ watchId: w.id, monitorId }])
     expect(deletes().map((c) => c.path)).toEqual([`/monitors/${monitorId}`])
     // The delete goes with the delete-only key, every other call with the main one (#1925).
     expect(deletes().map((c) => c.authorization)).toEqual([`Bearer ${KEYS.delete}`])
@@ -443,13 +517,66 @@ describe('sweepWatchMonitors', () => {
         .filter((c) => c.method !== 'DELETE')
         .every((c) => c.authorization === `Bearer ${KEYS.main}`),
     ).toBe(true)
-    expect(await client().listMonitors()).toEqual(['mon_2'])
-    const rows = await monitorRows()
-    expect(rows.find((r) => r.watchId === first)).toMatchObject({ monitorId: null, error: null })
-    expect(rows.find((r) => r.watchId === other)?.monitorId).toBe('mon_2')
+    expect(await client().listMonitors()).toEqual([])
+    expect((await monitorRows())[0]).toMatchObject({ monitorId: null, error: null })
 
     await sweep()
     expect(deletes()).toHaveLength(1)
+  })
+
+  it('keeps a shared monitor while a watch still watches, and deletes it once every watch ended', async () => {
+    const { monitorId } = await monitored()
+    const first = (await watches())[0].id
+    const other = await watch(SECOND)
+    await ensure()
+    await getDb()
+      .update(configurationWatch)
+      .set({ status: 'clear' })
+      .where(eq(configurationWatch.id, first))
+    const deletes = () => stub.calls.filter((c) => c.method === 'DELETE')
+
+    const kept = await sweep()
+
+    expect(kept.deleted).toEqual([])
+    expect(deletes()).toEqual([])
+    expect(await client().listMonitors()).toEqual([monitorId])
+    let rows = await monitorRows()
+    expect(rows.find((r) => r.watchId === first)?.monitorId).toBeNull()
+    expect(rows.find((r) => r.watchId === other)?.monitorId).toBe(monitorId)
+
+    await getDb()
+      .update(configurationWatch)
+      .set({ status: 'clear' })
+      .where(eq(configurationWatch.id, other))
+    const gone = await sweep()
+
+    expect(gone.deleted).toEqual([{ watchId: other, monitorId }])
+    expect(deletes().map((c) => c.path)).toEqual([`/monitors/${monitorId}`])
+    expect(await client().listMonitors()).toEqual([])
+    rows = await monitorRows()
+    expect(rows.every((r) => r.monitorId === null)).toBe(true)
+  })
+
+  it('reads a shared monitor once and opens the revert of each watch it breaches', async () => {
+    const { monitorId } = await monitored()
+    await watch(SECOND)
+    await ensure()
+    const after = await passes(17, new Date('2026-12-11T10:00:00Z'))
+    stub.breaches.set(monitorId, after)
+
+    const result = await sweep()
+
+    expect(result.reverted.map((r) => r.monitorId)).toEqual([monitorId, monitorId])
+    expect(
+      stub.calls.filter((c) => c.method === 'GET' && c.path.endsWith('/breaches')),
+    ).toHaveLength(1)
+    expect(
+      api
+        .answered('revertPullRequest')
+        .map((r) => r[0])
+        .sort(),
+    ).toEqual([12, 13])
+    expect(stub.calls.filter((c) => c.method === 'DELETE')).toHaveLength(1)
   })
 
   it('keeps a refused delete as the error and deletes on a later pass', async () => {

@@ -645,33 +645,39 @@ export const configurationWatch = pgTable(
 )
 
 /**
- * The LoopTrace monitor of a configuration watch (#1669): one per watch, over the outcome verdicts of the factory's
- * passes, whose breach LoopTrace delivers to the factory's webhook. The row is written before LoopTrace is asked,
- * with the secret the factory generated, so a pass that fails leaves the same secret for the next one; `monitorId`
- * is set once LoopTrace created the monitor. The secret is kept sealed (`sealSecret` in `trace/monitor-webhook.ts`).
+ * The LoopTrace monitor of a configuration watch (#1669), over the outcome verdicts of the factory's passes, whose
+ * breach LoopTrace delivers to the factory's webhook. LoopTrace dedups a monitor on its evaluator, operator, threshold,
+ * label and filter, which are the same for every watch, so the watches open at once share one monitor and its secret
+ * (#2008): a later watch takes the id, secret, window and k of the live one instead of asking LoopTrace again. The
+ * row is written before LoopTrace is asked, with the secret the factory generated, so a pass that fails leaves the
+ * same secret for the next one; `monitorId` is set once LoopTrace created the monitor. The secret is kept sealed (`sealSecret` in `trace/monitor-webhook.ts`).
  */
-export const configurationWatchMonitor = pgTable('configuration_watch_monitor', {
-  watchId: integer('watch_id')
-    .primaryKey()
-    .references(() => configurationWatch.id, { onDelete: 'cascade' }),
-  /**
-   * The monitor in LoopTrace: null before it is created, and again once the watch ended and the factory deleted it
-   * (#1887), so an ended watch with one still has a monitor to delete.
-   */
-  monitorId: text('monitor_id').unique(),
-  sealedSecret: text('sealed_secret').notNull(),
-  /** The window n, and k, the count of bad passes in it that breaches (`breachCount` in `metrics/binomial.ts`). */
-  windowSize: integer('window_size').notNull(),
-  breachCount: integer('breach_count').notNull(),
-  /** k / n, as LoopTrace's `rateThreshold`. */
-  rateThreshold: real('rate_threshold').notNull(),
-  /** p0, the bad rate of the passes in the days before the integration, and how many outcomes it was read from. */
-  baselineRate: real('baseline_rate').notNull(),
-  baselineOutcomes: integer('baseline_outcomes').notNull(),
-  /** Why LoopTrace has no monitor for the watch yet, from the last pass that asked. */
-  error: text('error'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-})
+export const configurationWatchMonitor = pgTable(
+  'configuration_watch_monitor',
+  {
+    watchId: integer('watch_id')
+      .primaryKey()
+      .references(() => configurationWatch.id, { onDelete: 'cascade' }),
+    /**
+     * The monitor in LoopTrace: null before it is created, and again once the watch ended and the factory deleted it
+     * (#1887), so an ended watch with one still has a monitor to delete.
+     */
+    monitorId: text('monitor_id'),
+    sealedSecret: text('sealed_secret').notNull(),
+    /** The window n, and k, the count of bad passes in it that breaches (`breachCount` in `metrics/binomial.ts`). */
+    windowSize: integer('window_size').notNull(),
+    breachCount: integer('breach_count').notNull(),
+    /** k / n, as LoopTrace's `rateThreshold`. */
+    rateThreshold: real('rate_threshold').notNull(),
+    /** p0, the bad rate of the passes in the days before the integration, and how many outcomes it was read from. */
+    baselineRate: real('baseline_rate').notNull(),
+    baselineOutcomes: integer('baseline_outcomes').notNull(),
+    /** Why LoopTrace has no monitor for the watch yet, from the last pass that asked. */
+    error: text('error'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('configuration_watch_monitor_monitor_id').on(t.monitorId)],
+)
 
 /**
  * Each signed delivery of a watch's monitor (#1669), once: `webhook-id` is the key, so a replay is refused. A
@@ -1775,6 +1781,10 @@ export const releaseCheckFinding = pgTable(
     commentSuppressed: boolean('comment_suppressed').notNull().default(false),
     /** The round that last looked for a filed finding again. */
     checkedRoundId: integer('checked_round_id').references(() => releaseCheckRound.id),
+    /** The policy the trust layer's guard refused its issue or comment under, when it was held for that (#2019). */
+    refusedPolicy: text('refused_policy'),
+    /** The guard's reason for that refusal, redacted; never the text that was refused. */
+    refusedReason: text('refused_reason'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },

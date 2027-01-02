@@ -181,6 +181,8 @@ import {
   itemIdentifier,
   itemLink,
   pullRequestBody,
+  minimalPullRequestBody,
+  type PullRequestBodyInput,
   reviewRecord,
   pushWithRetry,
   resolvedComment,
@@ -230,12 +232,14 @@ import { Preparation } from './sandbox-prepared'
 import {
   addToolGuardCounts,
   enterRunStage,
+  notePushed,
   refuseUnlessRunMayRecord,
   TaskCancelled,
 } from './stages'
 import { guardOutage } from '../agents/hooks/tool-guard'
 import { trustGuardUrl } from '../trust/contract'
 import { recordPass } from '../trace/record'
+import { reportEnforcement, type EnforcementEvent } from '../trust/enforcement'
 import { Transcript } from './transcript-store'
 import { answerPrompt, parseQuestion, questionComment } from './waiting'
 import { endLive, liveFor, type PassCall } from './live-conversation'
@@ -1320,6 +1324,8 @@ export class Run {
     state.current = 'waiting'
     const snapshotId = await this.sandbox.snapshot()
     let commentId: string
+    // A rewrite of the question by `plain()`, reported once the question is stored (#1960).
+    const rewrites: EnforcementEvent[] = []
     try {
       // The row first and the comment after, in one transaction: a row that cannot be stored posts no question
       // nobody would read the answer to, and a comment that fails leaves no row.
@@ -1343,7 +1349,10 @@ export class Run {
           row.repository,
           this.c.token,
           row.issueNumber,
-          questionComment(taskId, text),
+          questionComment(taskId, text, {
+            key: `question/${id}`,
+            to: (event) => rewrites.push(event),
+          }),
         )
         await tx.update(questionTable).set({ commentId: posted }).where(eq(questionTable.id, id))
         return posted
@@ -1352,6 +1361,7 @@ export class Run {
       await deps.sandbox.deleteSnapshot?.(snapshotId).catch(() => {})
       throw error
     }
+    rewrites.forEach(reportEnforcement)
     await enterRunStage(deps.db, taskId, 'waiting', {
       question: text,
       commentId,
@@ -1645,7 +1655,10 @@ export class Run {
       const reason = error instanceof Error ? error.message : String(error)
       throw new StageFailure(`${reason}\ncommit being pushed:\n${files.slice(0, 1500)}`)
     }
+    const from = this.remoteHead || this.baseSha
     this.remoteHead = (await must(backend, `${git} rev-parse HEAD`)).stdout.trim()
+    // The push event names what it changed, so a judge of the builder pass is shown that change (#2041).
+    await notePushed(deps.db, taskId, { from, sha: this.remoteHead })
     return this.remoteHead
   }
 
@@ -1670,7 +1683,7 @@ export class Run {
     try {
       sha = await this.commitAndPush(
         `${this.title}: work in progress, the agent reached its time limit`,
-        { timedOut: true },
+        { timedOut: true, builder: true },
       )
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
@@ -2544,6 +2557,7 @@ export class Run {
       return { sha: this.remoteHead }
     }
     const sha = await this.commitAndPush(this.firstMessage(), {
+      builder: true,
       costUsd: first.costUsd,
       agentSummary: first.summary.slice(0, 4_000),
       sessionId: this.sessionId,
@@ -3161,6 +3175,7 @@ export class Run {
     return this.commitAndPush(`${this.title}: address feedback (attempt ${attempt})`, {
       attempt,
       rework: true,
+      builder: true,
       costUsd: result.costUsd,
     })
   }
@@ -3647,6 +3662,21 @@ export class Run {
     outcome: ReviewVerdict,
   ): Promise<MergeDetail> {
     const { row, branch } = this.c
+    const body: PullRequestBodyInput = {
+      issueNumber: row.issueNumber,
+      item: itemLink(row),
+      sha,
+      rows: here,
+      agentSummary: this.summary,
+      review: { reviewer: this.reviewer.name, builder: this.builder.name, attempt, outcome },
+      lensNotes: this.lensNotes,
+      plan: this.renderedPlan,
+      repository: row.repository,
+      artifacts: await this.artifactLinksAt(sha),
+      taskId: this.c.taskId,
+      ...(this.changeFacts ? { change: this.changeFacts } : {}),
+      ...(this.risk ? { risk: this.risk } : {}),
+    }
     return {
       branch,
       sha,
@@ -3656,21 +3686,8 @@ export class Run {
       reviewer: this.reviewer.name,
       title: this.title,
       issueTitle: this.c.issue.title,
-      pullRequestBody: pullRequestBody({
-        issueNumber: row.issueNumber,
-        item: itemLink(row),
-        sha,
-        rows: here,
-        agentSummary: this.summary,
-        review: { reviewer: this.reviewer.name, builder: this.builder.name, attempt, outcome },
-        lensNotes: this.lensNotes,
-        plan: this.renderedPlan,
-        repository: row.repository,
-        artifacts: await this.artifactLinksAt(sha),
-        taskId: this.c.taskId,
-        ...(this.changeFacts ? { change: this.changeFacts } : {}),
-        ...(this.risk ? { risk: this.risk } : {}),
-      }),
+      pullRequestBody: pullRequestBody(body),
+      minimalPullRequestBody: minimalPullRequestBody(body),
       reviewRecord: reviewRecord({
         reviewer: this.reviewer.name,
         builder: this.builder.name,
@@ -4142,6 +4159,8 @@ export class Run {
       summary: outcome.summary,
       // `knowledge` is false only for a public issue by an untrusted author (`publicUntrusted`).
       untrusted: this.c.knowledge === false,
+      // Reported only when the comment is posted: a trial posts none (#1960).
+      report: held?.trial ? undefined : { key: `handoff/${taskId}/${sha}`, to: reportEnforcement },
     })
     if (!held?.trial)
       await api.commentOnIssue(row.repository, this.c.token, row.issueNumber, comment)

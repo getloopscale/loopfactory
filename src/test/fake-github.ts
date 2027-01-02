@@ -823,6 +823,13 @@ export class FakeGithub implements GithubApi {
     )
   }
 
+  async comparedChange(repo: string, token: string, base: string, head: string) {
+    return this.call(
+      { method: 'comparedChange', repo, token, args: [base, head], failed: false },
+      (r) => ({ files: r.changes(base, head), truncated: false }),
+    )
+  }
+
   async pullRequestFiles(repo: string, token: string, number: number) {
     return this.call(
       { method: 'pullRequestFiles', repo, token, args: [number], failed: false },

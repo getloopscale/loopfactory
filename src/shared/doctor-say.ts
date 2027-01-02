@@ -36,6 +36,9 @@ export const DOCTOR_SAY_CODES = [
   'ok_looptrace_off',
   'ok_trust',
   'ok_trust_off',
+  'ok_trust_events',
+  'ok_trust_events_none',
+  'ok_trust_events_off',
   'trust_guard_failed',
   'ok_trust_guard',
   'ok_trust_guard_off',
@@ -99,6 +102,7 @@ export const DOCTOR_TRIED_CODES = [
   'monitor_deliveries',
   'looptrace',
   'trust',
+  'trust_events',
   'trust_guard',
 ] as const
 
@@ -132,6 +136,7 @@ export const DOCTOR_TRIED_EN: DoctorTriedSentences = {
     `reading the deliveries of the LoopTrace monitors of the open configuration watches of ${v.repo}`,
   looptrace: (v) => `reading LoopTrace's version and readiness behind the Console at ${v.urls}`,
   trust: (v) => `reading the trust layer's version behind the Console at ${v.urls}`,
+  trust_events: (v) => `reading the trust layer's enforcement events of the last day at ${v.urls}`,
   trust_guard: () => "reading the last time the trust layer's guard was not reached",
 }
 
@@ -327,9 +332,13 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
     cause: (v) =>
       `This repository uses the ${v.image} sandbox image, and the ${v.provider} account has no template for it, so a run cannot start.`,
     repair: (v) =>
-      v.provider === 'e2b'
-        ? `Build the template: pnpm e2b:template --${v.image}. Or choose the default image on the page of the repository.`
-        : 'Choose the default image on the page of the repository, or build the image on the sandbox provider.',
+      v.image === 'default'
+        ? v.provider === 'e2b'
+          ? 'Build the template: pnpm e2b:template.'
+          : 'Build the image on the sandbox provider.'
+        : v.provider === 'e2b'
+          ? `Build the template: pnpm e2b:template --${v.image}. Or choose the default image on the page of the repository.`
+          : 'Choose the default image on the page of the repository, or build the image on the sandbox provider.',
   },
   ...openRouterSentences({
     openrouter_low: {
@@ -377,6 +386,19 @@ export const DOCTOR_SAY_EN: DoctorSentences = {
     repair: () => '',
   },
   ok_trust_off: { cause: () => 'The factory does not call the trust layer.', repair: () => '' },
+  ok_trust_events: {
+    cause: (v) =>
+      `The trust layer logged these enforcement events in the last day, by policy: ${v.counts}.`,
+    repair: () => '',
+  },
+  ok_trust_events_none: {
+    cause: () => 'The trust layer logged no enforcement event in the last day.',
+    repair: () => '',
+  },
+  ok_trust_events_off: {
+    cause: () => 'The factory reports no enforcement event: the trust layer is off.',
+    repair: () => '',
+  },
   trust_guard_failed: {
     cause: (v) =>
       `The trust layer's guard was not reached at ${v.at} (${v.error}), so the text the factory was about to publish was not posted.`,

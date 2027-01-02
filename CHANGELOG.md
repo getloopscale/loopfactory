@@ -45,6 +45,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The doctor also checks that the sandbox provider has the template of the default image. When it is missing, the
+  sandbox item is blocked with `sandbox_image_missing` and says to run `pnpm e2b:template`, instead of each task failing
+  while preparing its environment with nothing in the panel naming the cause (#2032)
+- The factory's LoopTrace contract is checked against the OpenAPI document of `develop-421be4b`, the LoopTrace the production Console runs since 2027-01-01 14:48 UTC, in place of `develop-f54ccb8`. (#1671)
+- The LoopTrace contract is checked against the document the production Console serves, `develop-f54ccb8`, in
+  place of `develop-8f25e8c`, so the doctor's LoopTrace item matches the build that answers the factory (#1671).
+- The `rework` scorer asks no model: its label is computed from the finished task's history. A task approved in its first round with no rework, send-back or retry is `no_avoidable_rework`, one whose send-back stood is `severe_avoidable_rework`, and any other history is no verdict. Its verdicts record `history` as the judge, cost nothing and are not sent to LoopTrace. It is never calibrated or labelled, gets no LoopTrace evaluator, and in `auto` its failures file as a calibrated judge's do. The Self-improvement page shows it as computed from history, with no judge model (#1947)
 - The panel no longer opens a screen blank while its code loads: every page shows the same quiet outline of a page
   until it is ready (getloopscale/loopzero#274). A page that fails to draw says what failed and offers to reload it or
   open Health. The cockpit's line keeps every station on screen at 1440 pixels, with its side panel below it until the
@@ -196,10 +203,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Removed
 
+- The `verbosity` scorer: no pass is judged on it, calibrated for it or sent to LoopTrace under it any more, and the Self-improvement page no longer lists it. Its verdicts stay, and its LoopTrace evaluator is stopped from running on its own, never deleted. A saved setting for it is ignored, and no longer makes the other scorers' settings unreadable (#1947)
 - The scripts that registered and checked the GitHub App, pointed its webhook, swapped the Claude account, fed the backlog, backfilled traces and installed the services. The backlog feeder unit is gone with them.
 - The CRAP, duplication and mutation gates, their CI jobs and the line on a check run that listed which of them the factory had not run.
 
 ### Fixed
+
+- A finding whose issue the trust layer's guard refuses no longer stops a release check round (#2019). It is `held` with the guard's policy and reason, which its card on the Release check board shows. The other findings of the round are still filed, the round settles, and the `release-check-round` job no longer retries every hour without telling anyone. A later round that reproduces it files it again
+
+- The `efficiency` and `task_compliance` judges no longer pass a pass by default (#1706). The efficiency judge is told the signs of waste to look for (an error that comes back, a command or file repeated, a pass that ended with an error or unfinished) and calls a pass above its role's mean efficient only when its reason names the steps that needed the work. The task-compliance judge goes through each item the pass owed and finds the step of the transcript that changes it; an item with no such step is left undone, whatever the end message claims. Neither judge is given anything recorded after the pass, so the calibration against the outcome stays honest
 
 - `evals:check` runs again on a database of 2.9 GB: the hook that copies the database now allows both transfers, the
   migration and a margin, sized from the source like the transfers themselves, instead of a fixed 15 minutes that ended

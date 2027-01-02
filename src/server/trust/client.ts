@@ -98,6 +98,7 @@ export type TrustCallOptions = {
   env?: TrustEnv
   send?: typeof fetch
   params?: Record<string, string>
+  query?: Record<string, string>
   body?: unknown
   now?: Date
   /** Refusals whose JSON answer the caller reads, besides a 2xx (the guard's 422). */
@@ -124,7 +125,7 @@ export async function trustAnswer(
   const send = options.send ?? fetch
   const base = trustBase(env)
   if (!base) throw new TrustOff()
-  const url = trustUrl(base, route, options.params)
+  const url = trustUrl(base, route, options.params, options.query)
   const where = `${route.method} ${url}`
   // A DELETE with no delete key throws here, before anything is sent.
   const authorization = trustHeaders(env, route)
@@ -198,20 +199,28 @@ export async function readTrustVersion(options: TrustCallOptions = {}): Promise<
   }
 }
 
-/** A validator as its name, or an object that names it by `id` or `name`. */
+/**
+ * A validator as its name, or an object that names it by `name` or, failing that, `id`. A tenant validator carries
+ * both, a UUID `id` and its `name` (#2018); a platform one only its `id`, which is its name.
+ */
 const validator = z.union([
-  z.string(),
-  z.object({ id: z.string() }).transform((v) => v.id),
-  z.object({ name: z.string() }).transform((v) => v.name),
+  z.string().transform((name) => ({ name, id: name })),
+  z
+    .object({ id: z.string().optional(), name: z.string().optional() })
+    .refine((v) => v.id !== undefined || v.name !== undefined)
+    .transform((v) => ({ name: v.name ?? v.id ?? '', id: v.id ?? v.name ?? '' })),
 ])
 const validatorsAnswer = z.object({
   catalogVersion: z.number(),
   validators: z.array(validator),
 })
 
-export type TrustValidators = { catalogVersion: number; validators: string[] }
+/** A validator the trust layer runs: its name, and the `id` a delete takes. */
+export type TrustValidatorEntry = { name: string; id: string }
 
-/** The validators the trust layer runs, by name, and the version of their catalog. */
+export type TrustValidators = { catalogVersion: number; validators: TrustValidatorEntry[] }
+
+/** The validators the trust layer runs, by name with their ids, and the version of their catalog. */
 export async function readTrustValidators(
   options: TrustCallOptions = {},
 ): Promise<TrustValidators> {
@@ -226,65 +235,148 @@ export async function readTrustValidators(
   }
 }
 
-/** A validator as the factory declares it, and as `POST validators` creates it (#1958). */
-export type TrustValidatorSpec = { name: string; kind: string; pattern: string; action: string }
+/**
+ * The spec the service runs (`regex-match`, on RE2: no lookaround, no backreference; `flags` without `g` or `y`).
+ * `modify` replaces a match with `replacement` (the service's default is `[BLOCKED]`); `block` refuses the content.
+ */
+export type TrustRegexSpec = {
+  kind: 'regex-match'
+  pattern: string
+  flags?: string
+  action: 'block' | 'modify'
+  replacement?: string
+}
 
-/** What `POST validators:test` answers: a boolean `matched`, or the list of what matched. */
+/** A validator as `POST validators` creates it (#1958, #2018): `{name, spec}`, nothing else (the service is strict). */
+export type TrustValidatorSpec = { name: string; spec: TrustRegexSpec }
+
+/** What `POST validators:test` answers: `{valid: true, result: {action, ...}}`, or `{valid: true}` with no content. */
 const testAnswer = z.object({
-  matched: z.boolean().optional(),
-  matches: z.array(z.unknown()).optional(),
+  valid: z.boolean(),
+  result: z.object({ action: z.string() }).passthrough().optional(),
 })
 
-/** Whether the service's run of a spec on a sample matches it. A refusal (`INVALID_SPEC`) throws `TrustUnreached`. */
+/**
+ * Whether the service's run of a spec on a sample, as output, matches it: its `result.action` is the spec's own
+ * action (`modify`, or `block` for a blocking spec). A refusal (`INVALID_SPEC`) throws `TrustUnreached`.
+ */
 export async function testTrustValidator(
-  spec: TrustValidatorSpec,
+  spec: TrustRegexSpec,
   sample: string,
   options: TrustCallOptions = {},
 ): Promise<boolean> {
   const route = TRUST_ROUTES.testValidator
   const parsed = testAnswer.safeParse(
-    await trustCall(route, { ...options, body: { validator: spec, sample } }),
+    await trustCall(route, { ...options, body: { spec, content: sample, direction: 'output' } }),
   )
   if (!parsed.success) {
     throw new TrustUnreached(`${route.method} ${route.path} answered in another shape`)
   }
-  return parsed.data.matched ?? (parsed.data.matches ?? []).length > 0
+  return parsed.data.valid && parsed.data.result?.action === spec.action
 }
 
 /** Creates one validator. */
 export async function createTrustValidator(
-  spec: TrustValidatorSpec,
+  validator: TrustValidatorSpec,
   options: TrustCallOptions = {},
 ): Promise<void> {
-  await trustCall(TRUST_ROUTES.createValidator, { ...options, body: spec })
-}
-
-/** Deletes one validator by name; goes with the delete key, and throws `TrustDeleteKeyMissing` without it. */
-export async function deleteTrustValidator(
-  name: string,
-  options: TrustCallOptions = {},
-): Promise<void> {
-  await trustCall(TRUST_ROUTES.deleteValidator, { ...options, params: { name } })
-}
-
-/** A message of a conversation as `POST conversations` takes it (#1959). Its text is redacted before it is built. */
-export type TrustConversationMessage = {
-  role: 'user' | 'assistant' | 'tool'
-  content: string
-  at?: string
+  await trustCall(TRUST_ROUTES.createValidator, {
+    ...options,
+    body: { name: validator.name, spec: validator.spec },
+  })
 }
 
 /**
- * One finished conversation as the observation plane reads it (#1959): an id the factory can read back
- * (`loopfactory:<source>:<id>`), the channel it came from, when it started and ended, what it is about (the task, when
- * it names one) and its messages, oldest first.
+ * Deletes one validator by the `id` the list gave for it (a name answers 404); goes with the delete key, and throws
+ * `TrustDeleteKeyMissing` without it.
+ */
+export async function deleteTrustValidator(
+  id: string,
+  options: TrustCallOptions = {},
+): Promise<void> {
+  await trustCall(TRUST_ROUTES.deleteValidator, { ...options, params: { id } })
+}
+
+/** The leg of the agent loop a content belongs to, as the trust layer names it. */
+export type TrustDirection = 'input' | 'tool_input' | 'output' | 'tool_output'
+
+/**
+ * An enforcement event as `POST enforcement-events` takes it (`EnforcementEventRequest`, #2039): a block or a modify,
+ * its leg, a masked marker that is never the content, the validator (the factory's policy) and a category.
+ */
+export type EnforcementRequest = {
+  decision: 'block' | 'modify'
+  direction: TrustDirection
+  redacted: string
+  validatorName: string
+  category: string
+}
+
+/** Posts one enforcement event (#1960). The service answers `{ok: true}`, which the factory does not read. */
+export async function postEnforcementEvent(
+  event: EnforcementRequest,
+  options: TrustCallOptions = {},
+): Promise<void> {
+  await trustCall(TRUST_ROUTES.enforcementEvents, { ...options, body: event })
+}
+
+/** The most events one read of the log answers, the document's maximum `limit`. */
+export const ENFORCEMENT_LOG_LIMIT = 200
+
+/** An event of the log: its validator (the policy, `unclassified` when it named none) and when it was recorded. */
+const loggedEvent = z
+  .object({ validatorName: z.string().min(1).nullable(), createdAt: z.string() })
+  .transform((e) => ({ policy: e.validatorName ?? 'unclassified', at: Date.parse(e.createdAt) }))
+const eventLogAnswer = z.union([
+  z.array(loggedEvent),
+  z.object({ events: z.array(loggedEvent) }).transform((a) => a.events),
+])
+
+/**
+ * How many enforcement events the log holds per policy since `since`, read from `GET enforcement-events`. The service
+ * takes no time filter and answers the newest `ENFORCEMENT_LOG_LIMIT` events: those recorded before `since` are left out.
+ */
+export async function readEnforcementCounts(
+  since: Date,
+  options: TrustCallOptions = {},
+): Promise<Record<string, number>> {
+  const route = TRUST_ROUTES.enforcementEventLog
+  const parsed = eventLogAnswer.safeParse(
+    await trustCall(route, { ...options, query: { limit: String(ENFORCEMENT_LOG_LIMIT) } }),
+  )
+  if (!parsed.success) {
+    throw new TrustUnreached(`${route.method} ${route.path} answered in another shape`)
+  }
+  const counts: Record<string, number> = {}
+  for (const { policy, at } of parsed.data) {
+    if (!(at >= since.getTime())) continue
+    counts[policy] = (counts[policy] ?? 0) + 1
+  }
+  return counts
+}
+
+/**
+ * A message of a conversation as `POST conversations` takes it (#1959, #1961): `user` or `agent`, its text (redacted
+ * before it is built), its place in the conversation from 1, and what else the factory knows of it (`at`, when it was
+ * said; `kind: 'tool'` for a tool call or its result, which the document has no role for).
+ */
+export type TrustConversationMessage = {
+  role: 'user' | 'agent'
+  content: string
+  seq: number
+  metadata?: Record<string, string>
+}
+
+/**
+ * One finished conversation as `POST conversations` takes it (#1961): the document's body is strict and accepts only
+ * these fields. `source` and `externalId` together are the key a re-ingest updates, so both are stable per
+ * conversation: `source` is always `loopfactory` and `externalId` is `loopfactory:<source>:<id>`, the id the trust
+ * layer's findings name back. Messages oldest first.
  */
 export type TrustConversation = {
-  id: string
-  channel: 'assistant' | 'agent-message' | 'agent-pass'
+  source: 'loopfactory'
+  externalId: string
   startedAt: string
-  endedAt: string
-  metadata: Record<string, string | number>
   messages: TrustConversationMessage[]
 }
 
@@ -350,25 +442,31 @@ const themeAnswer = z
 
 export type TrustTheme = z.output<typeof themeAnswer>
 
-const trendAnswer = z
-  .object({
-    period: z.string().optional(),
-    periodStart: z.string().optional(),
-    date: z.string().optional(),
-    conversations: z.number().optional(),
-    violations: z.number().optional(),
-    sentiment: z.number().nullable().optional(),
-    intents: z.record(z.string(), z.number()).optional(),
-  })
-  .transform((t) => ({
-    period: t.period ?? t.periodStart ?? t.date ?? '',
-    conversations: t.conversations ?? null,
-    violations: t.violations ?? null,
-    sentiment: t.sentiment ?? null,
-    intents: t.intents ?? {},
-  }))
+/** What `GET trends` answers for one signal (`TrendSeries`): zero-filled UTC buckets, each a total and its labels. */
+const trendSeries = z.object({
+  buckets: z.array(
+    z.object({
+      bucket: z.string(),
+      total: z.number(),
+      byLabel: z.record(z.string(), z.number()),
+    }),
+  ),
+})
 
-export type TrustTrend = z.output<typeof trendAnswer>
+/**
+ * One day of the trends the panel shows: the policy violations recorded that day and the intents found in it. The
+ * service answers no sentiment score and no conversation count, so those are null.
+ */
+export type TrustTrend = {
+  period: string
+  conversations: number | null
+  violations: number | null
+  sentiment: number | null
+  intents: Record<string, number>
+}
+
+/** How many days of trends the panel reads. */
+export const TRUST_TRENDS_DAYS = 30
 
 async function readList<T>(
   route: TrustRoute,
@@ -392,6 +490,48 @@ export const readTrustViolations = (options: TrustCallOptions = {}): Promise<Tru
 export const readTrustThemes = (options: TrustCallOptions = {}): Promise<TrustTheme[]> =>
   readList(TRUST_ROUTES.themes, 'themes', themeAnswer, options)
 
-/** Sentiment and intent over time in the workspace's conversations (#1959). */
-export const readTrustTrends = (options: TrustCallOptions = {}): Promise<TrustTrend[]> =>
-  readList(TRUST_ROUTES.trends, 'trends', trendAnswer, options)
+async function readTrendSeries(
+  signal: 'policy-violations' | 'intent',
+  from: Date,
+  to: Date,
+  options: TrustCallOptions,
+) {
+  const route = TRUST_ROUTES.trends
+  const query = { signal, granularity: 'day', from: from.toISOString(), to: to.toISOString() }
+  const parsed = trendSeries.safeParse(await trustCall(route, { ...options, query }))
+  if (!parsed.success) {
+    throw new TrustUnreached(`${route.method} ${route.path} answered in another shape`)
+  }
+  return parsed.data.buckets
+}
+
+/**
+ * Policy violations and intents per day over the last `TRUST_TRENDS_DAYS` days in the workspace's conversations
+ * (#1959): two reads of `GET trends`, one per signal, joined by day.
+ */
+export async function readTrustTrends(options: TrustCallOptions = {}): Promise<TrustTrend[]> {
+  const to = options.now ?? new Date()
+  const from = new Date(to.getTime() - TRUST_TRENDS_DAYS * 24 * 60 * 60 * 1000)
+  const [violations, intents] = await Promise.all([
+    readTrendSeries('policy-violations', from, to, options),
+    readTrendSeries('intent', from, to, options),
+  ])
+  const days = new Map<string, TrustTrend>()
+  const day = (bucket: string) => {
+    const period = bucket.slice(0, 10)
+    const known = days.get(period)
+    if (known) return known
+    const fresh: TrustTrend = {
+      period,
+      conversations: null,
+      violations: null,
+      sentiment: null,
+      intents: {},
+    }
+    days.set(period, fresh)
+    return fresh
+  }
+  for (const b of violations) day(b.bucket).violations = b.total
+  for (const b of intents) day(b.bucket).intents = b.byLabel
+  return [...days.values()].sort((a, b) => a.period.localeCompare(b.period))
+}

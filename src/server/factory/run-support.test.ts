@@ -12,6 +12,7 @@ import {
   ownerRequest,
   feedbackSource,
   pullRequestBody,
+  minimalPullRequestBody,
   pushWithRetry,
   resolvedComment,
   reviewLabel,
@@ -26,6 +27,7 @@ import {
 import { heldFor } from './run'
 import { outcome, type Facts } from './transitions'
 import { en } from '../../app/lib/copy/en'
+import { enforcementEventSchema, type EnforcementEvent } from '../trust/enforcement'
 
 const failing = (times: number) => {
   let calls = 0
@@ -420,6 +422,48 @@ describe('who the builder is told sent the work back', () => {
   })
 })
 
+describe('minimalPullRequestBody (#2029)', () => {
+  const M = 'MARKER-2029'
+  const input = {
+    issueNumber: 7,
+    sha: 'abc1234def',
+    rows: [{ name: 'test', command: 'pnpm test', passed: true, durationMs: 1_000, output: M }],
+    agentSummary: `said ${M}`,
+    review: {
+      reviewer: 'codex',
+      builder: 'claude',
+      attempt: 2,
+      outcome: {
+        verdict: 'approve' as const,
+        summary: `summary ${M}`,
+        findings: [{ severity: 'minor' as const, file: 'a.ts', issue: `finding ${M}` }],
+        tests: [{ command: `pnpm exec vitest ${M}`, result: 'passed' as const }],
+      },
+    },
+    plan: `plan ${M}`,
+    lensNotes: [{ severity: 'major' as const, file: 'AGENTS.md', issue: `lens ${M}` }],
+    taskId: 3339,
+    change: { added: 40, removed: 5, testAdded: 10, testRemoved: 0, files: 2 },
+    risk: { sha: 's', level: 'high' as const, reasons: ['a matches b'] },
+  }
+
+  it('leaves out every text an agent wrote', () => {
+    expect(pullRequestBody(input)).toContain(M)
+    expect(minimalPullRequestBody(input)).not.toContain(M)
+  })
+
+  it('keeps the issue, the checks with their commands, the size, the risk, the verdict and the signature', () => {
+    const text = minimalPullRequestBody(input)
+    expect(text.startsWith('For #7.')).toBe(true)
+    expect(text).toContain('- passed: `pnpm test`')
+    expect(text).toContain('Size of the change: +50 −5 lines in 2 files (10 added in tests).')
+    expect(text).toContain('Risk: high\n- a matches b')
+    expect(text).toContain('attempt 2: approve.')
+    expect(text).toContain('the page of task #3339 on the panel (owner-only)')
+    expect(text.trimEnd().endsWith(FACTORY_SIGNATURE)).toBe(true)
+  })
+})
+
 describe('pullRequestBody', () => {
   it('carries an entry only a published commit can show as something to confirm (#718)', () => {
     const plan = renderChangePlan({
@@ -621,6 +665,26 @@ describe('handoffComment', () => {
     expect(decisionsOf(handoffComment({ ...base, facts: { stage: 'handoff' } }))).not.toContain(
       'approve',
     )
+  })
+
+  it('reports one public_text rewrite for an untrusted issue, without the text (#1960)', () => {
+    const events: EnforcementEvent[] = []
+    const report = { key: 'handoff/42/abc123', to: (e: EnforcementEvent) => events.push(e) }
+    const leaky = { ...base, reason: 'see <img src=x> at https://evil.example', untrusted: true }
+    // A trusted issue is not rewritten, so nothing is reported.
+    handoffComment({ ...leaky, untrusted: false, report })
+    expect(events).toEqual([])
+    handoffComment({ ...leaky, report })
+    expect(events).toHaveLength(1)
+    expect(enforcementEventSchema.parse(events[0])).toEqual(events[0])
+    expect(events[0]).toMatchObject({
+      kind: 'rewrite',
+      policy: 'public_text',
+      taskId: 42,
+      idempotencyKey: 'public_text/handoff/42/abc123',
+    })
+    const sent = JSON.stringify(events[0])
+    for (const part of ['img', 'evil.example', 'no test', 'a.ts']) expect(sent).not.toContain(part)
   })
 
   it('lists nothing for a stage that allows none of them', () => {
