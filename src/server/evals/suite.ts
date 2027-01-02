@@ -36,6 +36,12 @@ export const E2B_USD_PER_MS = (4 * 0.000014 + 8 * 0.0000045) / 1000
 
 /** The time the suite's test gets (vitest fails it after this), and the default time before it ends when no case starts. */
 export const SUITE_TIMEOUT_MS = 4 * 60 * 60_000
+/**
+ * What the repeats of quick cases may spend, beside the suite's budget and never taken from it (#2055): about two
+ * repeats of two quick cases at today's cost. The first pass can spend the whole suite budget, so without a reserve
+ * of their own the repeats would never run.
+ */
+export const DEFAULT_REPEAT_BUDGET_USD = 2
 export const DEFAULT_START_MARGIN_MS = 100 * 60_000
 
 /** `EVALS_START_MARGIN_MIN` in milliseconds; a value that is not a number of minutes, or is negative, is an error. */
@@ -203,8 +209,11 @@ export function spentOn(results: CaseResult[], sandboxUsdPerMs: number): number 
  * With a `deadlineMs`, no case starts (nor reruns) once less than `startMarginMs` is left before it: the same way,
  * the ones left are named in `skipped`, so the caller can write what finished before its time runs out.
  * A case of `repeat.ids` whose run is a measured failure runs `repeat.times` more once every case has had its first
- * run, under the same budget, deadline and environment retry (#2051). Its result keeps every run (`repeated`) and
+ * run, under the same deadline and environment retry (#2051). Its result keeps every run (`repeated`) and
  * passes only on the majority of the planned runs; a repeat left unrun or abandoned counts as no pass.
+ * The repeats spend a reserve of their own, `repeat.budgetUsd` (default `DEFAULT_REPEAT_BUDGET_USD`), shared by
+ * every case and checked before each repeat starts, as the budget is before a case; the first pass and the
+ * advisory work never spend it, and the repeats never spend `budgetUsd` (#2055). `spentUsd` is both together.
  */
 export async function runSuite(
   ids: string[],
@@ -218,8 +227,11 @@ export async function runSuite(
     /** When this time comes, stop waiting for the cases in flight: they are named in `skipped` and the run returns. */
     abandonAtMs?: number
     now?: () => number
-    /** The quick cases that passed in the baseline, and how many more runs a measured failure of one gets. */
-    repeat?: { ids: string[]; times?: number }
+    /**
+     * The quick cases that passed in the baseline, how many more runs a measured failure of one gets, and the
+     * reserve the repeats spend, apart from `budgetUsd`.
+     */
+    repeat?: { ids: string[]; times?: number; budgetUsd?: number }
   },
 ): Promise<{ results: CaseResult[]; skipped: string[]; spentUsd: number }> {
   const pending = new Map<string, NonNullable<MeasuredCase['advise']>>()
@@ -229,6 +241,10 @@ export async function runSuite(
   const skipped: string[] = []
   const queue = [...ids]
   const spent = () => spentOn([...done.values(), ...discarded], options.sandboxUsdPerMs)
+  // What the repeats cost, environment failures included: spent from their own reserve (#2055).
+  const repeatCosts: CaseResult[] = []
+  const repeatBudgetUsd = options.repeat?.budgetUsd ?? DEFAULT_REPEAT_BUDGET_USD
+  const repeatSpent = () => spentOn(repeatCosts, options.sandboxUsdPerMs)
   const now = options.now ?? Date.now
   const outOfTime = () =>
     options.deadlineMs !== undefined &&
@@ -264,15 +280,15 @@ export async function runSuite(
   const repeats: string[] = []
   const repeater = async () => {
     for (let id = repeats.shift(); id !== undefined; id = repeats.shift()) {
-      if (abandoned || spent() >= options.budgetUsd || outOfTime()) break
+      if (abandoned || repeatSpent() >= repeatBudgetUsd || outOfTime()) break
       let result = await runOne(id, controller.signal)
       if (failedForEnvironment(result) && !outOfTime() && !abandoned) {
-        discarded.push(result)
+        repeatCosts.push(result)
         result = await runOne(id, controller.signal)
       }
       if (abandoned) break
-      // Its cost counts against the budget; its outcome is kept in the case's runs.
-      discarded.push(result)
+      // Its cost counts against the repeat reserve; its outcome is kept in the case's runs.
+      repeatCosts.push(result)
       runs.get(id)!.push(run(result))
     }
   }
@@ -354,7 +370,7 @@ export async function runSuite(
     result.caseJudge = { advisory: true, verdict, durationMs }
   }
   return {
-    spentUsd: spent(),
+    spentUsd: spent() + repeatSpent(),
     results: ids.filter((id) => done.has(id)).map((id) => done.get(id)!),
     skipped: ids.filter((id) => left.has(id) && !done.has(id)),
   }
