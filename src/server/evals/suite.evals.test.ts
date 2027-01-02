@@ -67,8 +67,10 @@ import {
   fromTestStart,
   parseConcurrency,
   parseMarginMinutes,
+  readRunRecords,
   runSuiteFromTestStart,
   startMarginFor,
+  unstableCases,
   writeJson,
   writeRunOutcome,
   type HeldOutRun,
@@ -189,6 +191,8 @@ async function runCases(
   proposal?: Pick<Awaited<ReturnType<typeof candidate>>, 'skills' | 'target' | 'checkout'> & {
     instructions?: Awaited<ReturnType<typeof candidate>>['instructions']
   },
+  /** The quick cases that passed in the baseline: a measured failure of one runs again (#2051). */
+  repeatIds?: string[],
 ) {
   const inputs = pinned ?? (await evaluationInputs(getDb(), cases))
   const prepared = new Map(
@@ -255,6 +259,7 @@ async function runCases(
       // Counted from the test's start, setup included, as vitest counts its timeout; a case that hangs is
       // abandoned a little before it.
       startMarginMs: margin,
+      ...(repeatIds ? { repeat: { ids: repeatIds } } : {}),
     },
   )
   // Before anything that can block: what finished, what was left, and the baseline's refusal.
@@ -439,6 +444,13 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
         ...git('diff', '--name-only', 'HEAD').split('\n'),
       ].filter(Boolean)
       const quick = proposal?.quick ?? readJson<EvalCase[]>(CASES).filter((c) => c.quick)
+      // Read before this run starts, so its own results never count as history (#2051).
+      const unstable = unstableCases(
+        quick.map((c) => c.id),
+        baseline,
+        readRunRecords('.evals'),
+      )
+      const passedBefore = new Set(baseline.results.filter((r) => r.passed).map((r) => r.id))
       let pinned = proposal?.inputs
       let deploy: Parameters<typeof runCases>[3]
       let initial = true
@@ -449,6 +461,7 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
         candidate: !!proposal,
         baseline,
         quickIds: quick.map((c) => c.id),
+        unstable,
         changedPaths,
         quickCases: quick.length,
         judgeCases: blockedIssues.length,
@@ -503,6 +516,7 @@ describe.runIf(mode === 'check')('the agent configuration', () => {
             startedAt,
             pinned,
             proposal ?? deploy,
+            quick.filter((c) => passedBefore.has(c.id)).map((c) => c.id),
           )
           const drawnIds = new Set(drawn.map((c) => c.id))
           // The held-out cases are reported apart; one the run left is unmeasured there, never in the quick set.

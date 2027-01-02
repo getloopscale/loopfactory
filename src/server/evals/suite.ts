@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 
 import { SECURITY_EFFORT_CEILING } from '../../shared/panel'
 import { agentConfigurationChanged } from './cases'
@@ -8,7 +8,12 @@ import {
   compareHeldOut,
   compareWithBaseline,
   failedForEnvironment,
+  majorityOutcome,
+  QUICK_REPEATS,
+  runsNote,
+  type CaseRun,
   type HeldOutComparison,
+  type RepeatedRuns,
   type AgentSetup,
   type Baseline,
   type CaseResult,
@@ -197,6 +202,9 @@ export function spentOn(results: CaseResult[], sandboxUsdPerMs: number): number 
  * running finishes, so the total can pass the budget by what the cases in flight cost.
  * With a `deadlineMs`, no case starts (nor reruns) once less than `startMarginMs` is left before it: the same way,
  * the ones left are named in `skipped`, so the caller can write what finished before its time runs out.
+ * A case of `repeat.ids` whose run is a measured failure runs `repeat.times` more once every case has had its first
+ * run, under the same budget, deadline and environment retry (#2051). Its result keeps every run (`repeated`) and
+ * passes only on the majority of the planned runs; a repeat left unrun or abandoned counts as no pass.
  */
 export async function runSuite(
   ids: string[],
@@ -210,6 +218,8 @@ export async function runSuite(
     /** When this time comes, stop waiting for the cases in flight: they are named in `skipped` and the run returns. */
     abandonAtMs?: number
     now?: () => number
+    /** The quick cases that passed in the baseline, and how many more runs a measured failure of one gets. */
+    repeat?: { ids: string[]; times?: number }
   },
 ): Promise<{ results: CaseResult[]; skipped: string[]; spentUsd: number }> {
   const pending = new Map<string, NonNullable<MeasuredCase['advise']>>()
@@ -248,7 +258,36 @@ export async function runSuite(
       }
     }
   }
-  const workers = Promise.all(Array.from({ length: Math.max(1, options.concurrency) }, worker))
+  // The repeats of measured failures, each run in order after the first (#2051).
+  const times = options.repeat ? Math.max(0, Math.floor(options.repeat.times ?? QUICK_REPEATS)) : 0
+  const runs = new Map<string, CaseRun[]>()
+  const repeats: string[] = []
+  const repeater = async () => {
+    for (let id = repeats.shift(); id !== undefined; id = repeats.shift()) {
+      if (abandoned || spent() >= options.budgetUsd || outOfTime()) break
+      let result = await runOne(id, controller.signal)
+      if (failedForEnvironment(result) && !outOfTime() && !abandoned) {
+        discarded.push(result)
+        result = await runOne(id, controller.signal)
+      }
+      if (abandoned) break
+      // Its cost counts against the budget; its outcome is kept in the case's runs.
+      discarded.push(result)
+      runs.get(id)!.push(run(result))
+    }
+  }
+  const workers = Promise.all(
+    Array.from({ length: Math.max(1, options.concurrency) }, worker),
+  ).then(async () => {
+    if (times === 0 || abandoned) return
+    const eligible = new Set(options.repeat!.ids)
+    for (const [id, result] of done) {
+      if (!eligible.has(id) || result.passed || failedForEnvironment(result)) continue
+      runs.set(id, [run(result)])
+      for (let n = 0; n < times; n++) repeats.push(id)
+    }
+    await Promise.all(Array.from({ length: Math.max(1, options.concurrency) }, repeater))
+  })
   let timer: ReturnType<typeof setTimeout> | undefined
   if (options.abandonAtMs === undefined) await workers
   else {
@@ -264,6 +303,14 @@ export async function runSuite(
     })
     await Promise.race([workers, giveUp])
     clearTimeout(timer)
+  }
+  for (const [id, kept] of runs) {
+    const result = done.get(id)!
+    const repeated = { planned: times + 1, runs: kept }
+    const majority = majorityOutcome(repeated)
+    result.repeated = repeated
+    result.passed = majority.passed
+    if (majority.passed) result.reason = `passed on repeat, ${runsNote(repeated)}; first run: ${result.reason}`
   }
   // What was not started, and what was abandoned in flight, is left.
   const left = new Set([...skipped, ...queue, ...(abandoned ? inFlight : [])])
@@ -310,6 +357,17 @@ export async function runSuite(
     spentUsd: spent(),
     results: ids.filter((id) => done.has(id)).map((id) => done.get(id)!),
     skipped: ids.filter((id) => left.has(id) && !done.has(id)),
+  }
+}
+
+/** One run as a repeated case keeps it. */
+function run(r: CaseResult): CaseRun {
+  return {
+    passed: r.passed,
+    reason: r.reason,
+    costUsd: r.costUsd,
+    durationMs: r.durationMs,
+    ...(r.cause ? { cause: r.cause } : {}),
   }
 }
 
@@ -389,6 +447,10 @@ export type DeployCheck = {
   looptrace?: LooptraceRecord
   /** Set when that comparison cannot show the drop its margin guards against (#1704). It never decides `ok`. */
   underpowered?: string
+  /** Every run of the quick cases that were run again after a failure, in order (#2051). */
+  repeats?: ({ id: string } & RepeatedRuns)[]
+  /** Quick cases whose own history failed with the baseline's setup (`unstableCases`). It never decides `ok`. */
+  unstable?: string[]
 }
 
 /** The held-out cases a run drew and what they came to; never part of the quick set's results. */
@@ -421,13 +483,17 @@ export async function checkBeforeDeploy(input: {
    * `inferior` verdict adds a refusal; LoopTrace not reached adds none (#1668).
    */
   paired?: (run: QuickRun) => Promise<LooptraceRecord>
+  /** Quick cases that failed before with the baseline's setup (`unstableCases`): reported, never a refusal. */
+  unstable?: string[]
 }): Promise<DeployCheck> {
   const changed = [
     ...(input.candidate ? ['repository instructions'] : []),
     ...agentConfigurationChanged(input.changedPaths),
     ...setupChanges(input.baseline.setup, input.setup),
   ]
-  if (changed.length === 0) return { ran: false, ok: true, reasons: [], changed, costNotes: [] }
+  const unstable = input.unstable?.length ? { unstable: input.unstable } : {}
+  if (changed.length === 0)
+    return { ran: false, ok: true, reasons: [], changed, costNotes: [], ...unstable }
   const ran = await input.runQuick()
   const quick: QuickRun = Array.isArray(ran) ? { results: ran, skipped: [] } : ran
   const { results, skipped, heldOut } = quick
@@ -447,10 +513,12 @@ export async function checkBeforeDeploy(input: {
   // A quick case that failed or is missing in the baseline cannot tell a regression from it (#684).
   const unproven = input.quickIds.filter((id) => !earlier.get(id)?.passed)
   // The set is small and each case stands for a repository: one that passed in the baseline and fails now is a
-  // regression, whatever the rate says. An environment failure is not one.
+  // regression, whatever the rate says. An environment failure is not one. A case run again after its failure
+  // (`runSuite`'s `repeat`) counts on the majority of its runs, and the verdict names them (#2051).
   const broken = results
     .filter((r) => !r.passed && !failedForEnvironment(r) && earlier.get(r.id)?.passed)
-    .map((r) => r.id)
+    .map((r) => (r.repeated ? `${r.id} (${runsNote(r.repeated)})` : r.id))
+  const repeats = results.flatMap((r) => (r.repeated ? [{ id: r.id, ...r.repeated }] : []))
   const absent = heldOut?.missing ?? []
   const reasons = [
     ...(missing.length ? [`missing evaluation results: ${missing.join(', ')}`] : []),
@@ -482,7 +550,66 @@ export async function checkBeforeDeploy(input: {
     ...(compared.heldOut ? { heldOut: compared.heldOut } : {}),
     ...(looptrace ? { looptrace } : {}),
     ...(power ? { underpowered: power } : {}),
+    ...(repeats.length ? { repeats } : {}),
+    ...unstable,
   }
+}
+
+/** A run record as `.evals/run-*.json` keeps it: the setup it ran with and its results. */
+export type RunRecord = { setup: AgentSetup; results: CaseResult[] }
+
+/**
+ * The completed run records in `dir` (`.evals/run-<time>.json`), oldest first. A partial or selection file, and a
+ * record that cannot be read, is left out; a missing folder has none.
+ */
+export function readRunRecords(dir: string): RunRecord[] {
+  if (!existsSync(dir)) return []
+  return readdirSync(dir)
+    .filter((name) => /^run-.*\.json$/.test(name) && !name.endsWith('.selected.json'))
+    .sort()
+    .flatMap((name) => {
+      try {
+        const record = JSON.parse(readFileSync(join(dir, name), 'utf8')) as Partial<RunRecord>
+        return record && typeof record.setup === 'object' && Array.isArray(record.results)
+          ? [record as RunRecord]
+          : []
+      } catch {
+        return []
+      }
+    })
+}
+
+/** The settings of one repository in a setup, as `currentSetup` names them (`<repository> <key>`). */
+function repositorySetup(setup: AgentSetup, repository: string): string {
+  const prefix = `${repository} `
+  const keys = Object.keys(setup)
+    .filter((key) => key.startsWith(prefix))
+    .sort()
+  return keys.length ? JSON.stringify(keys.map((key) => [key, setup[key]])) : ''
+}
+
+/**
+ * The quick cases whose own history shows them failing with the baseline's configuration (#2051): a record whose
+ * settings for the case's repository are the baseline's and where a run of the case failed for its work (an
+ * environment failure says nothing). It is reported beside the verdict and never decides it.
+ */
+export function unstableCases(ids: string[], baseline: Baseline, history: RunRecord[]): string[] {
+  return ids.filter((id) => {
+    const repository = id.split('#')[0]
+    const wanted = repositorySetup(baseline.setup, repository)
+    if (!wanted) return false
+    return history.some(
+      (record) =>
+        repositorySetup(record.setup, repository) === wanted &&
+        record.results.some(
+          (r) =>
+            r.id === id &&
+            (r.repeated?.runs ?? [r]).some(
+              (one) => !one.passed && !failedForEnvironment({ ...r, ...one, cause: one.cause }),
+            ),
+        ),
+    )
+  })
 }
 
 /** The paired experiment, or `unreached` with the reason when the call itself threw: it never fails the gate. */

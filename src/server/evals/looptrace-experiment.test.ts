@@ -590,6 +590,33 @@ describe('an evals:check against LoopTrace (#1668)', () => {
     expect(checked.reasons).toEqual(today.checked.reasons)
   })
 
+  it('posts repeat evidence in the candidate item, one paired observation per case, its first run (#2051)', async () => {
+    const looptrace = stubLooptrace()
+    const runs = [false, true, true].map((passed, i) => ({
+      passed,
+      reason: `${passed ? 'approved' : 'made no change'} (run ${i + 1})`,
+      costUsd: 1.5,
+      durationMs: 60_000 + i,
+    }))
+    const recovered = { ...result(2), repeated: { planned: 3, runs } }
+    const { checked } = await check({
+      send: looptrace.send as typeof fetch,
+      run: quickRun({ results: [result(1), recovered, result(3), result(4)] }),
+    })
+
+    const candidate = [...looptrace.runs.values()].find((r) => String(r.name).startsWith('candidate'))!
+    const posted = looptrace.posted.get(candidate.id)!
+    expect(posted).toHaveLength(4)
+    const item = posted[1]! as { passed: boolean; score: number; output: string }
+    expect(item).toMatchObject({ passed: false, score: 0 })
+    expect(JSON.parse(item.output)).toEqual({ repeats: { planned: 3, majorityPassed: true, runs } })
+    expect(posted.filter((p) => 'output' in p)).toHaveLength(1)
+    // The held-out run keeps its own results and no repeat.
+    const heldOut = [...looptrace.runs.values()].find((r) => String(r.name).startsWith('held-out'))!
+    expect(looptrace.posted.get(heldOut.id)!.some((p) => 'output' in p)).toBe(false)
+    expect(checked).toMatchObject({ ok: true, repeats: [{ id: 'o/app#2', planned: 3, runs }] })
+  })
+
   it('posts no result a case the environment failed, since it measured nothing', async () => {
     const looptrace = stubLooptrace()
     const failed = { ...result(3, false), cause: 'environment' as const, reason: 'sandbox died' }

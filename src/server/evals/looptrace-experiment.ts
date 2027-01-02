@@ -295,16 +295,33 @@ async function syncDataset(
   return { id, version, items, held }
 }
 
-/** A case's result as LoopTrace takes it. A case has no graded score, so its score is its pass, as a number. */
+/**
+ * A case's result as LoopTrace takes it. A case has no graded score, so its score is its pass, as a number. A quick
+ * case run again after a failure (#2051) stays one paired observation, its first run, as the comparison always took
+ * it; every run, in order, and the majority the gate read are in `output`.
+ */
 function resultItem(traceId: string, r: CaseResult) {
   const costed = Number.isFinite(r.costUsd) && r.costUsd >= 0 && r.costComplete !== false
+  const passed = r.repeated?.runs[0]?.passed ?? r.passed
   return {
     datasetItemTraceId: traceId,
-    passed: r.passed,
-    score: r.passed ? 1 : 0,
+    passed,
+    score: passed ? 1 : 0,
     ...(costed ? { costUsd: r.costUsd } : {}),
     latencyMs: Math.max(0, Math.round(r.durationMs)),
+    ...(r.repeated ? { output: repeatOutput(r) } : {}),
   }
+}
+
+/** `ExternalItemResultsBody.items[].output.maxLength`. */
+const OUTPUT_LIMIT = 262_144
+
+/** The runs of a repeated case as the item's output, each reason cut so the whole stays under LoopTrace's limit. */
+function repeatOutput(r: CaseResult): string {
+  const repeated = r.repeated!
+  const room = Math.floor(OUTPUT_LIMIT / (8 * Math.max(1, repeated.runs.length))) - 256
+  const runs = repeated.runs.map((one) => ({ ...one, reason: one.reason.slice(0, Math.max(0, room)) }))
+  return JSON.stringify({ repeats: { planned: repeated.planned, majorityPassed: r.passed, runs } })
 }
 
 /** The body that creates an external run over that version of the dataset. */
