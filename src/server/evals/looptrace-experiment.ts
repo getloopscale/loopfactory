@@ -25,7 +25,7 @@
 
 import { z } from 'zod'
 
-import { redactSecrets } from '../factory/transcript'
+import { cutToBytes, redactSecrets } from '../factory/transcript'
 import {
   BASE_VARIABLE,
   traceBase,
@@ -295,16 +295,39 @@ async function syncDataset(
   return { id, version, items, held }
 }
 
-/** A case's result as LoopTrace takes it. A case has no graded score, so its score is its pass, as a number. */
+/**
+ * A case's result as LoopTrace takes it. A case has no graded score, so its score is its pass, as a number. A quick
+ * case run again after a failure (#2051) stays one paired observation, its first run, as the comparison always took
+ * it; every run, in order, and the majority the gate read are in `output`.
+ */
 function resultItem(traceId: string, r: CaseResult) {
   const costed = Number.isFinite(r.costUsd) && r.costUsd >= 0 && r.costComplete !== false
+  const passed = r.repeated?.runs[0]?.passed ?? r.passed
   return {
     datasetItemTraceId: traceId,
-    passed: r.passed,
-    score: r.passed ? 1 : 0,
+    passed,
+    score: passed ? 1 : 0,
     ...(costed ? { costUsd: r.costUsd } : {}),
     latencyMs: Math.max(0, Math.round(r.durationMs)),
+    ...(r.repeated ? { output: repeatOutput(r) } : {}),
   }
+}
+
+/** `ExternalItemResultsBody.items[].output.maxLength`. */
+const OUTPUT_LIMIT = 262_144
+/** The most of one run's reason LoopTrace gets, the cut `run-case.ts` puts on an agent's words. */
+const REASON_MAX_BYTES = 300
+
+/**
+ * The runs of a repeated case as the item's output. A reason can hold an agent's or a reviewer's words, so each is
+ * redacted and then cut (a cut never leaves half a token), and the whole stays under LoopTrace's limit.
+ */
+function repeatOutput(r: CaseResult): string {
+  const repeated = r.repeated!
+  const room = Math.floor(OUTPUT_LIMIT / (8 * Math.max(1, repeated.runs.length))) - 256
+  const max = Math.max(0, Math.min(REASON_MAX_BYTES, room))
+  const runs = repeated.runs.map((one) => ({ ...one, reason: cutToBytes(redactSecrets(one.reason), max) }))
+  return JSON.stringify({ repeats: { planned: repeated.planned, majorityPassed: r.passed, runs } })
 }
 
 /** The body that creates an external run over that version of the dataset. */

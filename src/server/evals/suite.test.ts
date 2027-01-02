@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -17,7 +17,9 @@ import {
   checkFromTestStart,
   checkWithRecord,
   fromTestStart,
+  readRunRecords,
   runSuite,
+  unstableCases,
   writeRunOutcome,
   spentOn,
   parseMarginMinutes,
@@ -837,5 +839,204 @@ describe('checkWithRecord', () => {
     const checked = await run(input)
     expect(checked).toMatchObject({ ok: true, recorded: false })
     expect(checked.notRecorded).toMatch(/read-only/)
+  })
+})
+
+/** A runner that answers each case's runs in order, from `outcomes` (true passes); a case not named passes. */
+function scripted(outcomes: Record<string, (boolean | 'environment')[]>) {
+  const calls: string[] = []
+  const runOne = async (id: string) => {
+    const n = calls.filter((c) => c === id).length
+    calls.push(id)
+    const outcome = outcomes[id]?.[n] ?? true
+    if (outcome === 'environment')
+      return { ...result(id, 0.1, 0, false), reason: 'ETIMEDOUT', cause: 'environment' as const }
+    return { ...result(id, 0.1, 10, outcome), reason: `${outcome ? 'approved' : 'made no change'} (run ${n + 1})` }
+  }
+  return { calls, runOne }
+}
+
+const repeatCheck = (ran: Awaited<ReturnType<typeof runSuite>>) =>
+  checkBeforeDeploy({
+    quickIds: ['a', 'b', 'c', 'd'],
+    baseline,
+    changedPaths: ['src/server/factory/harness.ts'],
+    setup: baseline.setup,
+    runQuick: async () => ran,
+  })
+
+describe('a quick case that passed in the baseline and failed now (#2051)', () => {
+  const options = { budgetUsd: 10, concurrency: 2, sandboxUsdPerMs: 0, repeat: { ids: ['a', 'b', 'c', 'd'] } }
+
+  it('does not refuse a case that fails once and passes twice on repeat, and keeps every run', async () => {
+    const { calls, runOne } = scripted({ b: [false, true, true] })
+    const ran = await runSuite(['a', 'b', 'c', 'd'], runOne, options)
+    const checked = await repeatCheck(ran)
+
+    expect(calls.filter((c) => c === 'b')).toHaveLength(3)
+    expect(checked.reasons).toEqual([])
+    expect(checked.ok).toBe(true)
+    const b = ran.results.find((r) => r.id === 'b')!
+    expect(b.passed).toBe(true)
+    expect(b.repeated?.runs.map((r) => [r.passed, r.reason])).toEqual([
+      [false, 'made no change (run 1)'],
+      [true, 'approved (run 2)'],
+      [true, 'approved (run 3)'],
+    ])
+    expect(checked.repeats).toEqual([{ id: 'b', ...b.repeated }])
+    // Every run counts against the budget.
+    expect(ran.spentUsd).toBeCloseTo(0.6)
+  })
+
+  it('refuses a case that fails two of three runs, naming it once', async () => {
+    const { runOne } = scripted({ b: [false, true, false] })
+    const checked = await repeatCheck(await runSuite(['a', 'b', 'c', 'd'], runOne, options))
+
+    expect(checked.ok).toBe(false)
+    expect(checked.reasons[0]).toBe('1 quick case(s) passed in the baseline and failed now: b (failed 2 of 3 runs)')
+    expect(checked.repeats?.[0].runs.map((r) => r.passed)).toEqual([false, true, false])
+  })
+
+  it('refuses a single failure as before when repeats are turned off', async () => {
+    const { calls, runOne } = scripted({ b: [false, true, true] })
+    const ran = await runSuite(['a', 'b', 'c', 'd'], runOne, { ...options, repeat: { ids: options.repeat.ids, times: 0 } })
+    const checked = await repeatCheck(ran)
+
+    expect(calls.filter((c) => c === 'b')).toHaveLength(1)
+    expect(ran.results.find((r) => r.id === 'b')?.repeated).toBeUndefined()
+    expect(checked.ok).toBe(false)
+    expect(checked.reasons[0]).toBe('1 quick case(s) passed in the baseline and failed now: b')
+  })
+
+  it('repeats only measured failures of the eligible cases: not passes, held-out cases or environment failures', async () => {
+    const { calls, runOne } = scripted({ a: [false, true, true], h: [false, true, true], c: ['environment', 'environment'] })
+    await runSuite(['a', 'b', 'c', 'h'], runOne, { ...options, repeat: { ids: ['a', 'b', 'c'] } })
+
+    expect(calls.filter((c) => c === 'a')).toHaveLength(3)
+    expect(calls.filter((c) => c === 'b')).toHaveLength(1)
+    // The environment retry, as before, and nothing more.
+    expect(calls.filter((c) => c === 'c')).toHaveLength(2)
+    expect(calls.filter((c) => c === 'h')).toHaveLength(1)
+  })
+
+  it('counts a repeat the environment failed twice as no pass', async () => {
+    const { runOne } = scripted({ b: [false, true, 'environment', 'environment'] })
+    const checked = await repeatCheck(await runSuite(['a', 'b', 'c', 'd'], runOne, { ...options, concurrency: 1 }))
+
+    expect(checked.ok).toBe(false)
+    expect(checked.reasons[0]).toMatch(/failed now: b \(failed 1 of 2 runs, 1 of 3 not measured\)/)
+  })
+
+  it('refuses a case whose repeats the budget cut short, though the one that ran passed', async () => {
+    const { calls, runOne } = scripted({ b: [false, true, true] })
+    const ran = await runSuite(['a', 'b', 'c', 'd'], runOne, { ...options, concurrency: 1, budgetUsd: 0.45 })
+    const checked = await repeatCheck(ran)
+
+    expect(calls.filter((c) => c === 'b')).toHaveLength(2)
+    expect(ran.skipped).toEqual([])
+    expect(checked.ok).toBe(false)
+    expect(checked.reasons[0]).toMatch(/failed now: b \(failed 1 of 2 runs, 1 of 3 not measured\)/)
+  })
+
+  it('starts no repeat past the deadline, and the case stays failed', async () => {
+    let t = 0
+    const { calls, runOne } = scripted({ b: [false, true, true] })
+    const ran = await runSuite(
+      ['a', 'b', 'c', 'd'],
+      async (id) => {
+        t += 10
+        return runOne(id)
+      },
+      { ...options, concurrency: 1, deadlineMs: 35, startMarginMs: 0, now: () => t },
+    )
+
+    expect(calls.filter((c) => c === 'b')).toHaveLength(1)
+    expect(ran.results.find((r) => r.id === 'b')).toMatchObject({ passed: false, repeated: { planned: 3 } })
+  })
+
+  it('records no pass when a repeated case is refused', async () => {
+    const recorded: Pass[] = []
+    const { runOne } = scripted({ b: [false, false, true] })
+    const checked = await checkWithRecord(0, {
+      baseline,
+      changedPaths: ['src/server/factory/harness.ts'],
+      quickIds: ['a', 'b', 'c', 'd'],
+      quickCases: 4,
+      judgeCases: 0,
+      readSetup: async () => baseline.setup,
+      runQuick: async () => runSuite(['a', 'b', 'c', 'd'], runOne, options),
+      runJudge: async () => [],
+      fingerprint: () => 'print',
+      find: () => undefined,
+      record: (pass) => recorded.push(pass),
+      commit: () => 'abc',
+      now: () => 0,
+    })
+
+    expect(checked.ok).toBe(false)
+    expect(recorded).toEqual([])
+  })
+})
+
+describe('unstableCases', () => {
+  const repo = 'o/app'
+  const setup = { [`${repo} builder`]: 'claude-code', [`${repo} plannerModel`]: 'default' }
+  const base: Baseline = { ...baseline, setup, results: [result(`${repo}#1`, 0.5), result(`${repo}#2`, 0.5)] }
+  const failed = (id: string) => result(id, 0.5, 0, false)
+
+  it('names a quick case that failed before with the baseline setup, and not one that failed with another', () => {
+    expect(
+      unstableCases([`${repo}#1`, `${repo}#2`], base, [
+        { setup: { ...setup, other: 'x' }, results: [failed(`${repo}#1`)] },
+        { setup: { ...setup, [`${repo} plannerModel`]: 'sonnet' }, results: [failed(`${repo}#2`)] },
+      ]),
+    ).toEqual([`${repo}#1`])
+  })
+
+  it('ignores environment failures and passes, and reads the runs of a repeated case', () => {
+    const environment = { ...failed(`${repo}#1`), cause: 'environment' as const }
+    const recovered = {
+      ...result(`${repo}#2`, 0.5),
+      repeated: {
+        planned: 3,
+        runs: [
+          { passed: false, reason: 'made no change', costUsd: 0.5, durationMs: 0 },
+          { passed: true, reason: 'approved', costUsd: 0.5, durationMs: 0 },
+          { passed: true, reason: 'approved', costUsd: 0.5, durationMs: 0 },
+        ],
+      },
+    }
+    expect(unstableCases([`${repo}#1`, `${repo}#2`], base, [{ setup, results: [environment, recovered] }])).toEqual([
+      `${repo}#2`,
+    ])
+  })
+
+  it('is reported beside the verdict and never changes it', async () => {
+    const checked = await checkBeforeDeploy({
+      quickIds: ['a', 'b', 'c', 'd'],
+      baseline,
+      changedPaths: ['src/server/factory/harness.ts'],
+      setup: baseline.setup,
+      runQuick: async () => baseline.results,
+      unstable: ['b'],
+    })
+
+    expect(checked).toMatchObject({ ok: true, reasons: [], unstable: ['b'] })
+  })
+})
+
+describe('readRunRecords', () => {
+  it('reads completed run records only, oldest first', () => {
+    const dir = join(mkdtempSync(join(tmpdir(), 'evals-')), '.evals')
+    mkdirSync(dir)
+    const record = (ranAt: string) => ({ setup: { builder: 'x' }, ranAt, results: [result('a', 1)] })
+    writeFileSync(join(dir, 'run-2027-01-02.json'), JSON.stringify(record('2')))
+    writeFileSync(join(dir, 'run-2027-01-01.json'), JSON.stringify(record('1')))
+    writeFileSync(join(dir, 'run-2027-01-03.selected.json'), JSON.stringify({ selected: ['a'] }))
+    writeFileSync(join(dir, 'run-2027-01-03.partial.jsonl'), JSON.stringify(result('a', 1)))
+    writeFileSync(join(dir, 'run-2027-01-04.json'), '{not json')
+
+    expect(readRunRecords(dir).map((r) => (r as unknown as { ranAt: string }).ranAt)).toEqual(['1', '2'])
+    expect(readRunRecords(join(dir, 'missing'))).toEqual([])
   })
 })
