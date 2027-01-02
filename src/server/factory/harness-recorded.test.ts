@@ -3,9 +3,10 @@ import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
+import { FakeSandbox } from './fake-sandbox'
 import { providerRefusal } from './harness'
 import { parseClaudeResult } from './harness-claude'
-import { parseCodexResult } from './harness-codex'
+import { codexHarness, parseCodexResult, rolloutModel } from './harness-codex'
 import { parseLoopcodeResult } from './harness-loopcode'
 import { loopcodeEvents } from './transcript'
 
@@ -42,6 +43,59 @@ describe('a refusal recorded from Codex 0.166.0 (#1063)', () => {
     const result = parseCodexResult(1, recorded(`codex-0.166.0-${name}`), '')
     expect(result.ok).toBe(false)
     expect(providerRefusal(result)).toBe(refusal)
+  })
+})
+
+/**
+ * What Codex 0.166.0 printed on 2027-01-02 for a pass that answered, started with no `-m`, kept verbatim: its answer to
+ * a local server standing in for the Responses API (a custom provider with an API key). No event names the model.
+ * `-rollout` holds the `turn_context` and `task_complete` lines, verbatim, of the rollout that pass wrote under
+ * `$CODEX_HOME/sessions/`; the rest of it (instructions, tools) is left out. Its turn context names `gpt-6.1-sol`, which
+ * is also the model of the one request the local server received: the model Codex picks with no `-m` for that login.
+ */
+describe('a pass recorded from Codex 0.166.0 with no model chosen (#2042)', () => {
+  const stdout = recorded('codex-0.166.0-success')
+  const rollout = recorded('codex-0.166.0-success-rollout')
+
+  it('is recorded with the model its rollout names, and priced on it', async () => {
+    expect(stdout).not.toContain('"model"')
+    const sandbox = new FakeSandbox((command) =>
+      command.includes('turn_context')
+        ? {
+            stdout: rollout
+              .split('\n')
+              .filter((line) => line.includes('"turn_context"'))
+              .at(-1),
+          }
+        : { stdout },
+    )
+    const { backend } = await sandbox.create({ timeoutMs: 1, egress: [] })
+    const harness = codexHarness({ kind: 'api-key', secret: 'k' })
+
+    const result = await harness.run(backend, { prompt: 'P', cwd: '/work', timeoutMs: 5 })
+
+    const [run, read] = sandbox.backend.commands.slice(-2)
+    // Codex runs on its own default: the factory does not choose one for it.
+    expect(run).toContain('exec --skip-git-repo-check')
+    expect(run).not.toContain(' -m ')
+    expect(read).toContain('rollout-*-01a2d421-79c0-71b2-ae96-0ec094f255ae.jsonl')
+    expect(harness.model).toBeUndefined()
+    expect(result).toMatchObject({
+      ok: true,
+      summary: 'The README says: hello from the fixture.',
+      sessionId: '01a2d421-79c0-71b2-ae96-0ec094f255ae',
+      model: 'gpt-6.1-sol',
+      tokensIn: 12_480,
+      tokensOut: 312,
+      cacheReadTokens: 9_216,
+      costEstimated: true,
+    })
+    // gpt-6.1-sol: 3264 uncached input at $2, 9216 cached at $0.10, 312 output at $10, per million.
+    expect(result.costUsd).toBeCloseTo(0.0105696, 10)
+  })
+
+  it('reads the model from the whole rollout too', () => {
+    expect(rolloutModel(rollout)).toBe('gpt-6.1-sol')
   })
 })
 

@@ -119,7 +119,8 @@ export function codexHarness(
 ): CodingHarness {
   let login: CodexLogin | undefined
   // Both are checked here because they end up in a command line, whatever put them there.
-  const model = options.model ? ` -m ${assertSafeName(options.model, 'model')}` : ''
+  const chosen = options.model ? assertSafeName(options.model, 'model') : undefined
+  const model = chosen ? ` -m ${chosen}` : ''
   const effort = options.effort
     ? ` -c model_reasoning_effort=${assertSafeName(options.effort, 'effort')}`
     : ''
@@ -183,10 +184,35 @@ export function codexHarness(
     })
   }
 
+  /**
+   * The model the process ran on. Its stream never names it, and with no `-m` Codex picks one by its login and the
+   * provider's catalog (`gpt-6.1-sol` with an API key in 0.166.0), so it is read from the session's rollout (#2042).
+   */
+  async function ranOn(backend: SandboxBackend, stdout: string): Promise<string | undefined> {
+    if (chosen) return chosen
+    const session = stdout.split('\n').map(threadOf).find(Boolean)
+    // Only a completed turn is recorded with a model and priced: a process stopped before one needs no read.
+    if (!session || !/"type":\s*"turn\.completed"/.test(stdout)) return undefined
+    // The id ends up in a command line: it is checked to be a UUID, and a stream that names another has no model.
+    const id = (() => {
+      try {
+        return assertSessionId(session)
+      } catch {
+        return undefined
+      }
+    })()
+    if (!id) return undefined
+    const read = await backend.execute(
+      `grep -h '"type":"turn_context"' $HOME/${CODEX_SESSION_FOLDER}/*/*/*/rollout-*-${id}.jsonl 2>/dev/null | tail -n 1`,
+    )
+    return rolloutModel(read.stdout)
+  }
+
   async function invoke(backend: SandboxBackend, input: HarnessInput, resume: string) {
     if (!input.live || !watched(backend, input)) {
       const result = await once(backend, input, input.prompt, resume)
-      return parseCodexResult(result.exitCode, result.stdout, result.stderr, options.model)
+      const ran = await ranOn(backend, result.stdout)
+      return parseCodexResult(result.exitCode, result.stdout, result.stderr, ran)
     }
     return invokeLive(backend, input, input.live, resume)
   }
@@ -240,7 +266,8 @@ export function codexHarness(
           const id = threadOf(line)
           if (id) session = id
         })
-        const parsed = parseCodexResult(run.exitCode, run.stdout, run.stderr, options.model, usage)
+        const ran = await ranOn(backend, run.stdout)
+        const parsed = parseCodexResult(run.exitCode, run.stdout, run.stderr, ran, usage)
         session = parsed.sessionId ?? session
         if (cancelled) {
           over = true
@@ -263,7 +290,7 @@ export function codexHarness(
   return {
     name: 'codex',
     sessionFolder: CODEX_SESSION_FOLDER,
-    ...(options.model ? { model: options.model } : {}),
+    ...(chosen ? { model: chosen } : {}),
     ...(options.effort ? { effort: options.effort } : {}),
 
     async egress(): Promise<EgressRule[]> {
@@ -593,6 +620,23 @@ export function parseCodexResult(
     ...usageFields(usage),
     ...refusalFields(refusal, failure ?? text),
   }
+}
+
+/** The model the last `turn_context` of a Codex rollout names, the one its session ran on; undefined when none does. */
+export function rolloutModel(rollout: string): string | undefined {
+  let model: string | undefined
+  for (const line of rollout.split('\n')) {
+    if (!line.startsWith('{')) continue
+    try {
+      const entry = JSON.parse(line) as { type?: string; payload?: { model?: unknown } }
+      const named = entry.payload?.model
+      if (entry.type === 'turn_context' && typeof named === 'string' && isSafeName(named))
+        model = named
+    } catch {
+      // A line cut short is not a turn context.
+    }
+  }
+  return model
 }
 
 /** The thread id a `thread.started` line carries, the session a pass can be resumed from. */

@@ -28,6 +28,7 @@ import {
   cleaned,
   parseCodexResult,
   placeholderAuth,
+  rolloutModel,
 } from './harness-codex'
 
 const jwt = (claims: object) =>
@@ -679,6 +680,89 @@ describe('codexHarness model and effort', () => {
     else await harness.run(backend, input)
     return sandbox.backend.commands.at(-1)!
   }
+
+  it('leaves Codex its own default when nobody chose a model, and names the chosen one (#2042)', async () => {
+    const run = await command({})
+    expect(run).toContain('exec --skip-git-repo-check')
+    expect(run).not.toContain(' -m ')
+    expect(await command({ model: 'gpt-6.2-sol' })).toContain(
+      'exec -m gpt-6.2-sol --skip-git-repo-check',
+    )
+  })
+
+  it('records the model the rollout names when nobody chose one, in a pass an owner can reach (#2042)', async () => {
+    const id = '019a0000-0000-7000-8000-0000000000aa'
+    const stream = [
+      JSON.stringify({ type: 'thread.started', thread_id: id }),
+      JSON.stringify({
+        type: 'turn.completed',
+        usage: { input_tokens: 1_000_000, output_tokens: 0 },
+      }),
+    ].join('\n')
+    const context = JSON.stringify({ type: 'turn_context', payload: { model: 'gpt-6.3-astra' } })
+    const sandbox = new FakeSandbox(
+      (command) => (command.includes('turn_context') ? { stdout: context } : { stdout: stream }),
+      { streaming: true },
+    )
+    const { backend } = await sandbox.create({ timeoutMs: 1, egress: [] })
+    const live = { attach: () => {} }
+    const result = await codexHarness({ kind: 'api-key', secret: 'k' }).run(backend, {
+      prompt: 'P',
+      cwd: '/work/repo',
+      timeoutMs: 5,
+      live,
+    })
+    expect(sandbox.backend.commands.some((c) => c.includes(`rollout-*-${id}.jsonl`))).toBe(true)
+    expect(result).toMatchObject({
+      ok: true,
+      model: 'gpt-6.3-astra',
+      costUsd: 8,
+      costEstimated: true,
+    })
+  })
+
+  it('reads no rollout for a chosen model, and leaves a pass whose rollout names none unpriced', async () => {
+    const id = '019a0000-0000-7000-8000-0000000000bb'
+    const stream = [
+      JSON.stringify({ type: 'thread.started', thread_id: id }),
+      JSON.stringify({
+        type: 'turn.completed',
+        usage: { input_tokens: 1_000_000, output_tokens: 0 },
+      }),
+    ].join('\n')
+    const input = { prompt: 'P', cwd: '/work/repo', timeoutMs: 5 }
+
+    const told = new FakeSandbox(() => ({ stdout: stream }))
+    const chosen = await codexHarness(
+      { kind: 'api-key', secret: 'k' },
+      {},
+      { model: 'gpt-6.1-terra' },
+    ).run((await told.create({ timeoutMs: 1, egress: [] })).backend, input)
+    expect(told.backend.commands.some((c) => c.includes('turn_context'))).toBe(false)
+    expect(chosen).toMatchObject({ model: 'gpt-6.1-terra', costUsd: 1 })
+
+    const none = new FakeSandbox((command) =>
+      command.includes('turn_context') ? {} : { stdout: stream },
+    )
+    const unknown = await codexHarness({ kind: 'api-key', secret: 'k' }).run(
+      (await none.create({ timeoutMs: 1, egress: [] })).backend,
+      input,
+    )
+    expect(unknown.model).toBeUndefined()
+    expect(unknown.costUsd).toBeUndefined()
+  })
+
+  it('reads the model of the last turn context of a rollout, and nothing from a line it cannot trust', () => {
+    const context = (model: unknown) => JSON.stringify({ type: 'turn_context', payload: { model } })
+    expect(
+      rolloutModel([context('gpt-6.1-sol'), '{cut', context('gpt-6.3-astra')].join('\n')),
+    ).toBe('gpt-6.3-astra')
+    expect(
+      rolloutModel(JSON.stringify({ type: 'session_meta', payload: { model: 'x' } })),
+    ).toBeUndefined()
+    expect(rolloutModel(context('a; rm -rf /'))).toBeUndefined()
+    expect(rolloutModel('')).toBeUndefined()
+  })
 
   it('tells it the same when it picks a session back up', async () => {
     const run = await command(

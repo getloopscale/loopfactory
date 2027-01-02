@@ -10,7 +10,7 @@ import { CHANGESET_CHECK_PATH, withChangesetCheck } from '../factory/changesets'
 import { FakeSandbox, type Reply } from '../factory/fake-sandbox'
 import type { CodingHarness, HarnessInput, HarnessResult } from '../factory/harness'
 import { parseClaudeResult } from '../factory/harness-claude'
-import { parseCodexResult } from '../factory/harness-codex'
+import { codexHarness, parseCodexResult } from '../factory/harness-codex'
 
 import type { EvalCase } from './cases'
 import { compareWithBaseline, failedForEnvironment, type CaseResult } from './compare'
@@ -494,6 +494,37 @@ describe('runCase', () => {
       expect(result.codexPricing).toBe(priced ? CODEX_PRICING : undefined)
       expect(result.costUsd).toBeCloseTo(priced ? 0.6 : 0.4)
     }
+  })
+
+  it('prices a Codex planner nobody chose a model for on the model its rollout names (#2042)', async () => {
+    // What a default Codex planner returns: the stream of Codex 0.166.0 carries usage but no model.
+    const stdout = [
+      { type: 'thread.started', thread_id: '019a0000-0000-7000-8000-000000000001' },
+      { type: 'turn.started' },
+      { type: 'item.completed', item: { type: 'agent_message', text: PLAN } },
+      { type: 'turn.completed', usage: { input_tokens: 1_000_000, output_tokens: 0 } },
+    ]
+      .map((event) => JSON.stringify(event))
+      .join('\n')
+    const context = JSON.stringify({ type: 'turn_context', payload: { model: 'gpt-6.3-astra' } })
+    const { backend } = await new FakeSandbox((command) =>
+      command.includes('turn_context') ? { stdout: context } : { stdout },
+    ).create({ timeoutMs: 1, egress: [] })
+    const pass = await codexHarness({ kind: 'api-key', secret: 'k' }).run(backend, {
+      prompt: 'P',
+      cwd: '/work',
+      timeoutMs: 5,
+    })
+    expect(pass).toMatchObject({ ok: true, model: 'gpt-6.3-astra', costEstimated: true })
+
+    const planner = agent('codex', [pass])
+    const builder = agent('builder', [built('done', 0.3)])
+    const reviewer = agent('reviewer', [{ ok: true, summary: APPROVE, costUsd: 0.1 }])
+    const result = await runCase({ ...deps(sandbox(), builder, reviewer), planner }, evalCase)
+
+    expect(result).toMatchObject({ passed: true, costComplete: true, codexPricing: CODEX_PRICING })
+    // gpt-6.3-astra: a million uncached input tokens at $8.
+    expect(result.costUsd).toBeCloseTo(8.4)
   })
 
   it.each([null, -0.1])('excludes a provider cost of %s from the case subtotal', async (cost) => {
