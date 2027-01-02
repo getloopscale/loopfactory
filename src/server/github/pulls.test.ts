@@ -624,7 +624,9 @@ describe('what changed between two branches, and the files of a branch', () => {
    * A compare that answers as GitHub does: every file it lists is on the first page, whatever `per_page` says, and
    * a later page has none (measured on nodejs/node v20.0.0...v20.1.0 on 2026-11-29: 300 files on page 1, 0 on page 2).
    */
-  function compare(files: { filename: string; status?: string; previous_filename?: string }[]) {
+  function compare(
+    files: { filename: string; status?: string; previous_filename?: string; patch?: string }[],
+  ) {
     const urls: string[] = []
     const fetch = async (url: string) => {
       urls.push(url.replace('https://api.github.com/repos/o/r', ''))
@@ -670,6 +672,38 @@ describe('what changed between two branches, and the files of a branch', () => {
     await expect(
       createGithubApi(fetch).changedFiles('o/r', 't', 'main', 'develop'),
     ).rejects.toThrow(/404 comparing main with develop/)
+  })
+
+  it('reads what a commit changes since another, with each patch GitHub shows and none for a binary file (#2041)', async () => {
+    const { fetch, urls } = compare([
+      { filename: 'a.ts', status: 'modified', patch: '@@ -1 +1 @@\n-a\n+b' },
+      { filename: 'logo.png', status: 'added' },
+      { filename: 'b.md', status: 'renamed', previous_filename: 'old/b.md', patch: '' },
+    ])
+
+    expect(await createGithubApi(fetch).comparedChange('o/r', 't', 'aaa', 'bbb')).toEqual({
+      files: [
+        { path: 'a.ts', status: 'modified', patch: '@@ -1 +1 @@\n-a\n+b' },
+        { path: 'logo.png', status: 'added' },
+        { path: 'b.md', status: 'renamed', previousPath: 'old/b.md', patch: '' },
+      ],
+      truncated: false,
+    })
+    expect(urls).toEqual(['/compare/aaa...bbb?per_page=100&page=1'])
+  })
+
+  it('says a comparison at the most files GitHub lists is truncated, never whole', async () => {
+    const { fetch } = compare(added(300))
+    const change = await createGithubApi(fetch).comparedChange('o/r', 't', 'aaa', 'bbb')
+    expect(change.truncated).toBe(true)
+    expect(change.files).toHaveLength(300)
+  })
+
+  it('throws when GitHub will not compare the commits', async () => {
+    const { fetch } = fakeFetch({ 'GET /compare/aaa...bbb': { status: 404 } })
+    await expect(createGithubApi(fetch).comparedChange('o/r', 't', 'aaa', 'bbb')).rejects.toThrow(
+      /404 comparing aaa with bbb/,
+    )
   })
 
   function filePages(pages: Record<string, unknown>[][]) {

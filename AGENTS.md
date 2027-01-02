@@ -456,10 +456,15 @@ reads that file, not a convention.
   numbers of the pass and its stored steps (`evidence.ts`, the start and the end of a long one), and the issue only for
   a scorer with `needsIssue`. A `task_compliance` judge also reads `<task-so-far>` (`taskSoFarOf`, #1946): which
   builder pass of the task it is, the passes before it and what sent it back, so it judges what that one pass owed,
-  not the whole issue. A judge on a text model is a one-round assistant with no tools and no knowledge
-  (`SCORER_SPECS` in `scoring/judge.ts`, on `FACTORY_SCORER_MODEL` or the coordinator's model), and `parseVerdict`
-  reads `{"label","reason","cause"}` with a label of the scorer's own; anything else, a failing label with no cause
-  included, is an `error` verdict. A judge
+  not the whole issue. It reads `<change>` too (`changeOf`, #2041): the files and patches of the commit the pass
+  pushed against the commit it started from, cut to the transcript's start and end, through `redactSecrets`. The run
+  adds `from` and `sha` to a builder's `push` event (`notePushed`, marked `builder`); `passCommitsOf` in
+  `scoring/pass-change.ts` takes the one such push between the pass and the next builder or merger pass, and
+  `comparedChange` on GitHub reads it. A push from before #2041, none, or more than one is said to be unavailable,
+  never read from the task's head, its pull request or what came after. A judge on a text model is a one-round
+  assistant with no tools and no knowledge (`SCORER_SPECS` in `scoring/judge.ts`, on `FACTORY_SCORER_MODEL` or the
+  coordinator's model), and `parseVerdict` reads `{"label","reason","cause"}` with a label of the scorer's own;
+  anything else, a failing label with no cause included, is an `error` verdict. A judge
   on `openai/gpt-6-luna` (`DECISIONS_JUDGE_MODEL`, the default for `efficiency` and `task_compliance`, over
   `FACTORY_SCORER_MODEL`; `defaultJudgeModel` in `judge-model.ts`) is OpenAI's Decisions API (`scoring/decisions.ts`,
   #1706) with `OPENAI_DECISIONS_API_KEY`: one `choice` question built from `scorerInstructions` (its label list turned

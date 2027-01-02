@@ -31,7 +31,7 @@ import { openScorerDraft } from '../panel/scorer-pull-request'
 
 import { scorePasses, type ScoringDeps } from './apply'
 import { confirmBackfill, previewBackfill } from './backfill'
-import { latestCalibrations, requestCalibration, saveLabel } from './calibration-store'
+import { evidenceOf, latestCalibrations, requestCalibration, saveLabel } from './calibration-store'
 import { CALIBRATION_MIN_LABELS } from './calibration'
 import { BACKFILL_FIRST, FAILURES_DUE, JUDGE_WINDOW_MS, PER_PASS } from './decide'
 import { DECISIONS_JUDGE_MODEL, DECISIONS_USD_PER_INPUT_TOKEN, decisionsJudge } from './decisions'
@@ -127,6 +127,15 @@ class Fake {
   answer: (scorer: ScorerKey) => string = () => '{"label":"efficient","reason":"fine"}'
   failIssue = false
   failOpen = false
+  /** Each comparison a judge's evidence read (#2041). */
+  changeReads: [string, string, string][] = []
+  readChange: ScoringDeps['readChange'] = async (repository, from, sha) => {
+    this.changeReads.push([repository, from, sha])
+    return {
+      files: [{ path: 'src/a.ts', status: 'modified', patch: '@@ -1 +1 @@\n-old\n+new' }],
+      truncated: false,
+    }
+  }
   deps(): ScoringDeps {
     return {
       db: getDb(),
@@ -138,6 +147,7 @@ class Fake {
         this.asked.push({ scorer, message })
         return { response: this.answer(scorer), cost: 0.01 }
       },
+      readChange: (...args) => this.readChange!(...args),
       readIssue: async () => {
         this.issueReads++
         if (this.failIssue) throw new Error('GitHub is down')
@@ -1510,5 +1520,102 @@ describe('scorePasses, with the Decisions judge (#1706)', () => {
       failed: false,
       passProbability: null,
     })
+  })
+})
+
+describe('the change a task-compliance judge reads (#2041)', () => {
+  const FROM = 'a'.repeat(40)
+  const SHA = 'b'.repeat(40)
+  const block = (message: string) =>
+    message.slice(message.indexOf('<change>'), message.indexOf('</change>') + 9)
+
+  /** A builder pass, its push with the commits it recorded, then a review and a release after it. */
+  async function aPushedPass() {
+    const taskId = await aTask(1)
+    const runId = await aPass(taskId)
+    const after = (minutes: number) => new Date(NOW.getTime() - HOUR + minutes * 60_000)
+    await getDb()
+      .insert(stageEvent)
+      .values([
+        {
+          taskId,
+          stage: 'push',
+          detail: { branch: 'factory/1', builder: true, from: FROM, sha: SHA },
+          at: after(1),
+        },
+        { taskId, stage: 'review', detail: { sha: SHA, note: 'later-review-stage' }, at: after(5) },
+        { taskId, stage: 'released', detail: { note: 'later-release-stage' }, at: after(9) },
+      ])
+    await getDb()
+      .insert(review)
+      .values({
+        taskId,
+        round: 1,
+        sha: SHA,
+        reviewer: 'codex',
+        verdict: 'approve',
+        summary: 'later-review-summary',
+        findings: [],
+        at: after(5),
+      })
+    return { taskId, runId }
+  }
+
+  it('shows the task-compliance judge the commits its pass pushed, and never what became of them', async () => {
+    await aPushedPass()
+    const fake = new Fake()
+    await scorePasses(fake.deps(), 'trial')
+    const compliance = fake.asked.find((a) => a.scorer === 'task_compliance')!.message
+    expect(compliance).toContain(
+      `<change>\nCommit ${SHA}, pushed by this pass, compared with commit ${FROM}, where it started.`,
+    )
+    expect(compliance).toContain('--- src/a.ts\n@@ -1 +1 @@\n-old\n+new')
+    for (const later of ['later-review-summary', 'later-review-stage', 'later-release-stage']) {
+      expect(compliance).not.toContain(later)
+    }
+    // Only the task-compliance judge read a comparison, once, of exactly the pass's commits.
+    expect(fake.changeReads).toEqual([[FACTORY, FROM, SHA]])
+    expect(fake.asked.find((a) => a.scorer === 'efficiency')!.message).not.toContain('<change>')
+  })
+
+  it('gives the owner the same change in the evidence view as the judge read', async () => {
+    const { runId } = await aPushedPass()
+    const fake = new Fake()
+    await scorePasses(fake.deps(), 'trial')
+    const judged = fake.asked.find((a) => a.scorer === 'task_compliance')!.message
+    const shown = await evidenceOf(getDb(), runId, 'task_compliance', fake.readChange)
+    expect(block(shown!)).toBe(block(judged))
+    expect(block(judged)).toContain(SHA)
+  })
+
+  it('reads no comparison for the efficiency evidence', async () => {
+    const { runId } = await aPushedPass()
+    const fake = new Fake()
+    expect(await evidenceOf(getDb(), runId, 'efficiency', fake.readChange)).not.toContain(
+      '<change>',
+    )
+    expect(fake.changeReads).toEqual([])
+  })
+
+  it('tells the judge the change is unavailable when it cannot be read, and still judges', async () => {
+    await aPushedPass()
+    const fake = new Fake()
+    fake.readChange = async () => {
+      throw new Error('404 comparing')
+    }
+    // Each judge answers with a label of its own scorer, so only an unreadable change could spoil the verdict.
+    fake.answer = (scorer) =>
+      scorer === 'efficiency'
+        ? '{"label":"efficient","reason":"fine"}'
+        : '{"label":"fully_compliant","reason":"did it"}'
+    await scorePasses(fake.deps(), 'trial')
+    const compliance = fake.asked.find((a) => a.scorer === 'task_compliance')!.message
+    expect(compliance).toContain(
+      'The change of this pass is not available: the change could not be read: 404 comparing.',
+    )
+    expect(await verdicts()).toMatchObject([
+      { scorer: 'efficiency', outcome: 'judged' },
+      { scorer: 'task_compliance', outcome: 'judged' },
+    ])
   })
 })
