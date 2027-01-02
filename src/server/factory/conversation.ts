@@ -204,6 +204,8 @@ export function conversationRun(
     effort: harness.effort ?? null,
     tokensIn: result.tokensIn ?? null,
     tokensOut: result.tokensOut ?? null,
+    // Kept so a later pass that resumes the session can tell its own share of each model (#2017).
+    modelUsage: result.modelUsage ?? null,
     attempt: 0,
     costUsd: result.costUsd ?? null,
     costEstimated: result.costEstimated ?? false,

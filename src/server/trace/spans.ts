@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 
+import { primaryModel, type ModelUsage } from '../factory/harness'
 import { redactSecrets } from '../factory/transcript'
 
 /**
@@ -22,6 +23,11 @@ export type PassRun = {
    */
   cacheReadTokens?: number | null
   cacheCreationTokens?: number | null
+  /**
+   * What each model the pass ran took, as the agent measured it (#2017). With two or more, each goes as a span of its
+   * own (`modelSpans`); absent or null for a pass that did not measure it, which is exported as it always was.
+   */
+  modelUsage?: ModelUsage[] | null
   attempt: number
   costUsd: number | null
   durationMs: number
@@ -66,6 +72,9 @@ const hex = (seed: string, bytes: number) =>
 export const traceIdOf = (runId: number) => hex(`loopfactory:trace:${runId}`, 16)
 export const spanIdOf = (runId: number, seq: number | 'root') =>
   hex(`loopfactory:span:${runId}:${seq}`, 8)
+/** The span of one model of a pass (#2017): keyed by its name, so never a step's or the root's, and the same on a resend. */
+export const modelSpanIdOf = (runId: number, model: string) =>
+  hex(`loopfactory:span:${runId}:model:${model}`, 8)
 
 /**
  * The attributes Looptrace reads the text of a span from (`input.value`, `output.value`) and the kind of
@@ -114,17 +123,44 @@ export const CACHE_CREATION_ATTRIBUTE = 'gen_ai.usage.cache_creation_input_token
  * The input a pass read, with the cache apart: `input` is what was not cached, and the three add up to `tokensIn`.
  * With no cache count known, the input is `tokensIn` as it is.
  */
-export function inputCounts(run: PassRun): {
+export function inputCounts(run: {
+  tokensIn?: number | null
+  cacheReadTokens?: number | null
+  cacheCreationTokens?: number | null
+}): {
   input: number | null
   cacheRead: number | null
   cacheCreation: number | null
 } {
+  const tokensIn = run.tokensIn ?? null
   const cacheRead = run.cacheReadTokens ?? null
   const cacheCreation = run.cacheCreationTokens ?? null
-  if (run.tokensIn === null || (cacheRead === null && cacheCreation === null))
-    return { input: run.tokensIn, cacheRead, cacheCreation }
-  const input = Math.max(0, run.tokensIn - (cacheRead ?? 0) - (cacheCreation ?? 0))
+  if (tokensIn === null || (cacheRead === null && cacheCreation === null))
+    return { input: tokensIn, cacheRead, cacheCreation }
+  const input = Math.max(0, tokensIn - (cacheRead ?? 0) - (cacheCreation ?? 0))
   return { input, cacheRead, cacheCreation }
+}
+
+/** The names the root of a pass with several models gives the models besides its own (#2017). */
+export const OTHER_MODELS_ATTRIBUTE = 'factory.other_models'
+
+/**
+ * The breakdown a pass is exported with, models by name: only with two or more models, each with a name and a measured
+ * cost, and no name twice. Anything else is not split, so the pass goes out as one model or none, as before #2017.
+ */
+export function splitModels(run: Pick<PassRun, 'modelUsage'>): ModelUsage[] | undefined {
+  const usage = run.modelUsage
+  if (!Array.isArray(usage) || usage.length < 2) return undefined
+  const valid = usage.every(
+    (e) =>
+      typeof e?.model === 'string' &&
+      e.model.trim() !== '' &&
+      typeof e.costUsd === 'number' &&
+      Number.isFinite(e.costUsd) &&
+      e.costUsd >= 0,
+  )
+  if (!valid || new Set(usage.map((e) => e.model)).size !== usage.length) return undefined
+  return [...usage].sort((a, b) => (a.model < b.model ? -1 : a.model > b.model ? 1 : 0))
 }
 
 const text = (value: string | null | undefined) =>
@@ -199,7 +235,11 @@ export function passToOtlp(run: PassRun, task: PassTask, events: PassEvent[]) {
   const session = sessionOf(task.id)
   const sorted = [...events].filter((e) => e.kind !== 'cost').sort((a, b) => a.seq - b.seq)
   const ended = [...sorted].reverse().find((e) => e.kind === 'message') ?? sorted[sorted.length - 1]
-  const usage = inputCounts(run)
+  const models = splitModels(run)
+  // With several models the usage goes on each model's span and not on the root, so a reader that adds up the spans
+  // of a trace counts every token and cent once; the root keeps the pass's cost as `factory.cost_usd`.
+  const usage = models ? { input: null, cacheRead: null, cacheCreation: null } : inputCounts(run)
+  const primary = models ? primaryModel(models)! : run.model
   const given = `${task.repository}#${task.issueNumber}${task.issueTitle ? `: ${task.issueTitle}` : ''}`
 
   const rootSpan: Span = {
@@ -216,12 +256,16 @@ export function passToOtlp(run: PassRun, task: PassTask, events: PassEvent[]) {
       [OUTPUT_ATTRIBUTE]: text(ended?.content),
       'gen_ai.conversation.id': session,
       'gen_ai.system': run.harness,
-      'gen_ai.request.model': run.model,
+      'gen_ai.request.model': primary,
+      [OTHER_MODELS_ATTRIBUTE]: models
+        ?.filter((m) => m.model !== primary)
+        .map((m) => m.model)
+        .join(','),
       'gen_ai.usage.input_tokens': usage.input,
       [CACHE_READ_ATTRIBUTE]: usage.cacheRead,
       [CACHE_CREATION_ATTRIBUTE]: usage.cacheCreation,
-      'gen_ai.usage.output_tokens': run.tokensOut,
-      [COST_ATTRIBUTE]: double(run.costUsd),
+      'gen_ai.usage.output_tokens': models ? null : run.tokensOut,
+      [COST_ATTRIBUTE]: models ? null : double(run.costUsd),
       [PROMPT_ID_ATTRIBUTE]: run.role,
       [PROMPT_REVISION_ATTRIBUTE]:
         run.promptRevision == null ? null : Math.trunc(run.promptRevision),
@@ -275,11 +319,42 @@ export function passToOtlp(run: PassRun, task: PassTask, events: PassEvent[]) {
     }
   })
 
+  // One span per model the pass ran, over the whole pass, with what that model took (#2017).
+  const modelSpans: Span[] = (models ?? []).map((m) => {
+    const counts = inputCounts(m)
+    return {
+      traceId,
+      spanId: modelSpanIdOf(run.id, m.model),
+      parentSpanId: root,
+      name: m.model,
+      kind: 1,
+      startTimeUnixNano: nano(start),
+      endTimeUnixNano: nano(end),
+      attributes: attributes({
+        [SESSION_ATTRIBUTE]: session,
+        [OPERATION_ATTRIBUTE]: 'chat',
+        'gen_ai.system': run.harness,
+        'gen_ai.request.model': m.model,
+        'gen_ai.usage.input_tokens': counts.input,
+        [CACHE_READ_ATTRIBUTE]: counts.cacheRead,
+        [CACHE_CREATION_ATTRIBUTE]: counts.cacheCreation,
+        'gen_ai.usage.output_tokens': m.tokensOut,
+        [COST_ATTRIBUTE]: double(m.costUsd),
+      }),
+      status: { code: 1 },
+    }
+  })
+
   return {
     resourceSpans: [
       {
         resource: { attributes: attributes({ 'service.name': 'loopfactory' }) },
-        scopeSpans: [{ scope: { name: 'loopfactory.trace' }, spans: [rootSpan, ...children] }],
+        scopeSpans: [
+          {
+            scope: { name: 'loopfactory.trace' },
+            spans: [rootSpan, ...modelSpans, ...children],
+          },
+        ],
       },
     ],
   }

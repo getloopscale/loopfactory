@@ -92,3 +92,18 @@ it('keeps the estimated cost of a conversation pass', () => {
     costEstimated: true,
   })
 })
+
+it('keeps what each model took in a conversation pass, for a later pass on the session (#2017)', () => {
+  const harness = claudeCodeHarness({ kind: 'api-key', secret: 'k' })
+  const modelUsage = [
+    { model: 'claude-haiku-4-5', costUsd: 0.1 },
+    { model: 'claude-opus-5-5', costUsd: 0.4 },
+  ]
+  const result = { ok: true, summary: 'done', costUsd: 0.5, model: 'claude-opus-5-5', modelUsage }
+  expect(conversationRun(1, harness, result, 10, true)).toMatchObject({
+    model: 'claude-opus-5-5',
+    modelUsage,
+  })
+  const bare = { ok: true, summary: 'done', costUsd: 0.5 }
+  expect(conversationRun(1, harness, bare, 10, true).modelUsage).toBeNull()
+})
