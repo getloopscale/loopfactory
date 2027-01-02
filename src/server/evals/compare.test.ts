@@ -13,6 +13,9 @@ import {
   namingWeakness,
   summarize,
   MIN_COST_CASES,
+  QUICK_REPEATS,
+  majorityOutcome,
+  runsNote,
   type Baseline,
   type CaseResult,
 } from './compare'
@@ -592,5 +595,52 @@ describe('held-out cases (#1658)', () => {
       compareHeldOut(passingFixed(), { seed: 's', results: [{ ...result('x', false), cause: 'environment' }] }).ok,
     ).toBe(true)
     expect(THRESHOLDS.heldOutDrop).toBe(0.2)
+  })
+})
+
+describe('majorityOutcome (#2051)', () => {
+  const run = (passed: boolean, cause?: 'environment') => ({
+    passed,
+    reason: passed ? 'approved' : 'made no change',
+    costUsd: 0.5,
+    durationMs: 1,
+    ...(cause ? { cause } : {}),
+  })
+
+  it('runs a failed quick case twice more by default', () => {
+    expect(QUICK_REPEATS).toBe(2)
+  })
+
+  it('passes a case that failed once and passed twice, and fails one that failed two of three', () => {
+    expect(majorityOutcome({ planned: 3, runs: [run(false), run(true), run(true)] })).toEqual({
+      passed: true,
+      failed: 1,
+      measured: 3,
+      complete: true,
+    })
+    expect(majorityOutcome({ planned: 3, runs: [run(false), run(true), run(false)] }).passed).toBe(false)
+  })
+
+  it('fails a single failure with repeats off', () => {
+    expect(majorityOutcome({ planned: 1, runs: [run(false)] }).passed).toBe(false)
+  })
+
+  it('never passes an incomplete sequence without a majority of the planned runs', () => {
+    const cut = { planned: 3, runs: [run(false), run(true)] }
+    expect(majorityOutcome(cut)).toMatchObject({ passed: false, complete: false })
+    expect(runsNote(cut)).toBe('failed 1 of 2 runs, 1 of 3 not measured')
+    const environment = { planned: 3, runs: [run(false), run(true), run(false, 'environment')] }
+    expect(majorityOutcome(environment)).toMatchObject({ passed: false, measured: 2, complete: false })
+  })
+
+  it('weighs a recovered case once in the comparison with the baseline', () => {
+    const recovered = { ...result('b', true), repeated: { planned: 3, runs: [run(false), run(true), run(true)] } }
+    const compared = compareWithBaseline([result('a', true), recovered], {
+      commit: 'c',
+      ranAt: 'now',
+      setup: {},
+      results: [result('a', true), result('b', true)],
+    })
+    expect(compared).toMatchObject({ ok: true, regressions: [], now: { cases: 2, passed: 2 } })
   })
 })
