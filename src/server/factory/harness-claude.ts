@@ -27,6 +27,28 @@ import {
 import { claudeCost, type ClaudeUsage } from './claude-cost'
 import { installClaude } from './skill-install'
 import { claudeEvents, type AgentEvent } from './transcript'
+import type { EgressRule } from './sandbox'
+import { readToolGuardLog, type ToolGuardCounts } from '../agents/hooks/tool-guard'
+
+/**
+ * The trust layer's inline guard on Claude Code's tool calls (#1957): the guard's URL, which the hook in the sandbox
+ * calls, and the firewall rule that signs it with the console key. The key is only in `egress`, on the factory's side.
+ */
+export type ClaudeToolGuard = { url: string; egress: EgressRule[] }
+
+/**
+ * Reads and removes the hook's decision log; no log is a pass the guard let through whole. A log that is there and
+ * cannot be read throws, naming the trust layer: counting nothing would hide an outage the run must fail for.
+ */
+async function guardCounts(backend: SandboxBackend, log: string): Promise<ToolGuardCounts> {
+  const read = await backend.execute(`if [ -e ${log} ]; then cat ${log} && rm -f ${log}; fi`)
+  if (read.exitCode !== 0) {
+    throw new Error(
+      `the trust layer's decisions for the pass could not be read: ${read.stderr.trim().slice(0, 200)}`,
+    )
+  }
+  return readToolGuardLog(read.stdout)
+}
 
 /**
  * The Claude Code the factory installs in every sandbox. Pinned, so a run never meets a CLI the factory was
@@ -119,6 +141,7 @@ function permissionFlags(input: HarnessInput): string {
 export function claudeCodeHarness(
   credential: ClaudeCredential,
   options: HarnessOptions = {},
+  guard?: ClaudeToolGuard,
 ): CodingHarness {
   // Both are checked here because they end up in a command line, whatever put them there.
   const model = options.model ? ` --model ${assertSafeName(options.model, 'model')}` : ''
@@ -128,7 +151,15 @@ export function claudeCodeHarness(
   async function invoke(backend: SandboxBackend, input: HarnessInput, flags: string) {
     const live = input.live && watched(backend, input) ? input.live : undefined
     if (!live) await backend.uploadFile(PROMPT_FILE, input.prompt)
-    const plugin = await installClaude(backend, input.role, input.skills)
+    const log = guard ? `/tmp/factory-tool-guard-${randomUUID()}.jsonl` : undefined
+    const plugin = await installClaude(
+      backend,
+      input.role,
+      input.skills,
+      guard && log ? { url: guard.url, log } : undefined,
+    )
+    const guarded = async (result: HarnessResult): Promise<HarnessResult> =>
+      log ? { ...result, toolGuard: await guardCounts(backend, log) } : result
     const verified = await cli.verify(backend, input)
     // A watched run prints one event per line, and its last line is the same result `json` prints.
     const format = watched(backend, input) ? 'stream-json --verbose' : 'json'
@@ -156,9 +187,13 @@ export function claudeCodeHarness(
       inbox?.end()
     }
     if (inbox?.cancelled()) {
-      return { ok: false, summary: 'Stopped.', ...(lastSession ? { sessionId: lastSession } : {}) }
+      return guarded({
+        ok: false,
+        summary: 'Stopped.',
+        ...(lastSession ? { sessionId: lastSession } : {}),
+      })
     }
-    return parseClaudeResult(result.exitCode, resultLine(result.stdout), result.stderr)
+    return guarded(parseClaudeResult(result.exitCode, resultLine(result.stdout), result.stderr))
   }
 
   return {
@@ -166,7 +201,8 @@ export function claudeCodeHarness(
     sessionFolder: CLAUDE_SESSION_FOLDER,
     ...(options.model ? { model: options.model } : {}),
     ...(options.effort ? { effort: options.effort } : {}),
-    egress: async () => [anthropicEgress(credential)],
+    egress: async () => [anthropicEgress(credential), ...(guard?.egress ?? [])],
+    toolGuarded: guard !== undefined,
     interactiveEgress: () => [...CLAUDE_INTERACTIVE_EGRESS],
 
     async prepare(backend) {

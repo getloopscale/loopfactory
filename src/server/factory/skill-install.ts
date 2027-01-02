@@ -2,6 +2,11 @@ import { shellEscapePosix, type SandboxBackend } from 'loopzero-agents/sandbox'
 import type { SkillBundle } from '../../shared/skills'
 import { pluginDir, pluginFiles, type CodingRole } from './agent-plugin'
 import { safePath, validSkillName } from './skill-source'
+import {
+  TOOL_GUARD_DIR,
+  toolGuardPluginFiles,
+  type ToolGuardConfig,
+} from '../agents/hooks/tool-guard'
 
 async function prepare(backend: SandboxBackend, command: string) {
   const result = await backend.execute(command)
@@ -57,12 +62,22 @@ async function uploadSkills(backend: SandboxBackend, dir: string, skills: SkillB
   })
 }
 
+/**
+ * Installs the role's plugin, the selected skills and their hooks, and, when `guard` is given, the trust layer's
+ * inline guard (#1957), which every pass gets, even one with no role and no skill.
+ */
 export async function installClaude(
   backend: SandboxBackend,
   role: CodingRole | undefined,
   skills?: SkillBundle[],
+  guard?: ToolGuardConfig,
 ) {
-  if (!role && !skills) return ''
+  if (!role && !skills) {
+    if (!guard) return ''
+    await prepare(backend, resetSkills)
+    await upload(backend, TOOL_GUARD_DIR, toolGuardPluginFiles(guard))
+    return ' --setting-sources user --plugin-dir ' + TOOL_GUARD_DIR
+  }
   const dir = role ? pluginDir(role) : '/tmp/factory-plugin-extra'
   const files: Record<string, string> = role
     ? pluginFiles(role, skills === undefined)
@@ -71,6 +86,10 @@ export async function installClaude(
   await upload(backend, dir, files)
   if (skills) await uploadSkills(backend, dir + '/skills', skills)
   let flags = ' --setting-sources user --plugin-dir ' + dir
+  if (guard) {
+    await upload(backend, TOOL_GUARD_DIR, toolGuardPluginFiles(guard))
+    flags += ' --plugin-dir ' + TOOL_GUARD_DIR
+  }
   const installed = new Set<string>()
   for (const skill of skills ?? []) {
     if (!skill.hooks || installed.has(skill.source)) continue

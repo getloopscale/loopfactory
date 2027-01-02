@@ -129,6 +129,13 @@ const HARNESS_INSTALL = /\b(claude|codex) did not install\b/i
 const JOB_LEASE_EXPIRED = /\bjob lease expired before the run finished\b/i
 
 /**
+ * The trust layer's inline guard could not be reached, or what it decided during a pass could not be read (#1957):
+ * the tool calls were refused for the trust layer's outage, not for anything in the work.
+ */
+const TRUST_GUARD_DOWN =
+  /trust layer's guard could not be reached|trust layer's decisions for the pass could not be read/i
+
+/**
  * The trust layer's guard gave no answer the factory reads (`GuardUnreached` in `trust/guard.ts`), so a text was
  * not posted: retried like a GitHub outage (#1956). A post it blocked under a policy is not this one.
  */
@@ -143,6 +150,7 @@ const TRUST_GUARD_BLOCKED = /\bthe trust layer blocked this post under the polic
 
 const ENVIRONMENT = {
   test: (error: string) =>
+    TRUST_GUARD_DOWN.test(error) ||
     ENVIRONMENT_PATTERN.test(error) ||
     SANDBOX_PROVIDER_BLOCKED.test(error) ||
     SANDBOX_TEMPLATE_MISSING.test(error) ||
@@ -926,7 +934,8 @@ export type TranscriptEvent = {
   seq: number
   role: 'builder' | 'reviewer' | 'merger'
   attempt: number
-  kind: 'message' | 'tool_use' | 'tool_result' | 'cost' | 'error'
+  /** `enforcement`: a tool call the trust layer refused, shown as a note of its own. */
+  kind: 'message' | 'tool_use' | 'tool_result' | 'cost' | 'error' | 'enforcement'
   tool: string | null
   content: string
   at: string

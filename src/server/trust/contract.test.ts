@@ -7,9 +7,12 @@ import {
   trustCheck,
   trustDeleteKeyCheck,
   TrustDeleteKeyMissing,
+  trustEgress,
+  trustGuardUrl,
   trustDestination,
   trustHeaders,
   trustUrl,
+  withoutTrustKey,
 } from './contract'
 
 const TOKEN = 'loopscale_live_abc123'
@@ -156,5 +159,77 @@ describe('TRUST_ROUTES', () => {
     const attempt = () => trustDeleteKeyCheck({ FACTORY_TRUST_DELETE_TOKEN: 'sk-secret-value' })
     expect(attempt).toThrow(/FACTORY_TRUST_DELETE_TOKEN must be a LoopScale Console key/)
     expect(attempt).not.toThrow(/sk-secret-value/)
+  })
+})
+
+const GUARD_TOKEN = 'loopscale_live_guard0nly456'
+const guarded = (base?: string, token = TOKEN) => ({
+  ...env(base, token),
+  FACTORY_TRUST_GUARD_TOKEN: GUARD_TOKEN,
+})
+
+describe('the guard from the sandbox', () => {
+  it('signs the trust host on the firewall with the guard key and keeps it out of the guard URL', () => {
+    const e = guarded('https://app.getloopscale.com/v1/trust')
+    expect(trustEgress(e)).toEqual([
+      { domain: 'app.getloopscale.com', headers: { authorization: `Bearer ${GUARD_TOKEN}` } },
+    ])
+    expect(JSON.stringify(trustEgress(e))).not.toContain(TOKEN)
+    expect(trustGuardUrl(e)).toBe('https://app.getloopscale.com/v1/trust/guard')
+    expect(trustGuardUrl(e)).not.toContain('loopscale_live_')
+  })
+
+  it("never signs a sandbox's firewall with the factory's own keys", () => {
+    const base = 'https://app.getloopscale.com/v1/trust'
+    // The firewall signs every path of the host: the main key there would open every trust route to the sandbox.
+    expect(() => trustEgress(env(base, TOKEN))).toThrow(
+      /trust layer is on, so FACTORY_TRUST_GUARD_TOKEN must be set/,
+    )
+    expect(() => trustEgress({ ...env(base, TOKEN), FACTORY_TRUST_GUARD_TOKEN: TOKEN })).toThrow(
+      /FACTORY_TRUST_GUARD_TOKEN must not be FACTORY_TRUST_TOKEN/,
+    )
+    const deleteKey = 'loopscale_live_d3l3t3'
+    expect(() =>
+      trustEgress({
+        ...env(base, TOKEN),
+        FACTORY_TRUST_DELETE_TOKEN: deleteKey,
+        FACTORY_TRUST_GUARD_TOKEN: deleteKey,
+      }),
+    ).toThrow(/FACTORY_TRUST_GUARD_TOKEN must not be FACTORY_TRUST_DELETE_TOKEN/)
+    expect(() => trustEgress({ ...env(base, TOKEN), FACTORY_TRUST_GUARD_TOKEN: 'sk-x' })).toThrow(
+      /FACTORY_TRUST_GUARD_TOKEN must be a LoopScale Console key/,
+    )
+    let message = ''
+    try {
+      trustEgress({ ...env(base, TOKEN), FACTORY_TRUST_GUARD_TOKEN: TOKEN })
+    } catch (error) {
+      message = String(error)
+    }
+    expect(message).not.toContain(TOKEN)
+  })
+
+  it('is nothing with the trust layer off', () => {
+    expect(trustEgress({})).toEqual([])
+    expect(trustGuardUrl({})).toBeUndefined()
+  })
+
+  it('refuses a base the firewall cannot sign, naming the trust layer', () => {
+    expect(() => trustEgress(guarded('http://127.0.0.1:8080/v1/trust'))).toThrow(
+      /trust layer's guard needs an https/,
+    )
+  })
+})
+
+describe('withoutTrustKey', () => {
+  it('drops only the rules that carry a trust key: the guard key or the main one', () => {
+    const e = guarded('https://app.getloopscale.com/v1/trust')
+    const rules = [
+      { domain: 'api.anthropic.com', headers: { 'x-api-key': 'k' } },
+      ...trustEgress(e),
+      { domain: 'registry.npmjs.org' },
+      { domain: 'other.example', headers: { authorization: `Bearer ${TOKEN}` } },
+    ]
+    expect(withoutTrustKey(rules, e)).toEqual([rules[0], rules[2]])
+    expect(withoutTrustKey(rules, {})).toEqual(rules)
   })
 })

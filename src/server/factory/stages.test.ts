@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { Database } from '../db'
 
-import { enterStageFrom, notePushed } from './stages'
+import { enterStageFrom, notePushed, withToolGuard } from './stages'
 
 /**
  * A database that answers the conditional update with the task in `stage`: the update matches only when that
@@ -66,6 +66,22 @@ describe('enterStageFrom', () => {
 
     expect(await enterStageFrom(db, 7, ['waiting'], 'failed')).toBe(true)
     expect(written.events).toEqual([{ taskId: 7, stage: 'failed', detail: null }])
+  })
+})
+
+describe('withToolGuard', () => {
+  it('merges tool guard counts into a stage detail, by role, summing a later pass', () => {
+    const once = withToolGuard({ attempt: 1 }, 'builder', { blocked: 1, modified: 2 })
+    expect(once).toEqual({ attempt: 1, toolGuard: { builder: { blocked: 1, modified: 2 } } })
+    const twice = withToolGuard(once, 'builder', { blocked: 1, modified: 0 })
+    expect(twice).toEqual({ attempt: 1, toolGuard: { builder: { blocked: 2, modified: 2 } } })
+    expect(withToolGuard(twice, 'reviewer', { blocked: 0, modified: 1 }).toolGuard).toEqual({
+      builder: { blocked: 2, modified: 2 },
+      reviewer: { blocked: 0, modified: 1 },
+    })
+    expect(withToolGuard(null, 'merger', { blocked: 1, modified: 0 })).toEqual({
+      toolGuard: { merger: { blocked: 1, modified: 0 } },
+    })
   })
 })
 
