@@ -3,7 +3,7 @@ import { and, eq, isNotNull, sum } from 'drizzle-orm'
 import type { Database } from '../db'
 import { agentRun } from '../db/schema'
 
-import type { HarnessResult } from './harness'
+import { costsAgree, primaryModel, type HarnessResult, type ModelUsage } from './harness'
 
 /**
  * The harnesses whose reported cost is the running total of the agent session, not the cost of the call. `claude -p
@@ -54,7 +54,82 @@ export async function sessionCostBefore(db: Database, ref: SessionRef): Promise<
   return Number.isFinite(total) ? total : 0
 }
 
-/** The result with its cost turned into what this pass cost, before it is booked anywhere. */
+const EPSILON = 1e-9
+
+type Counted = Exclude<keyof ModelUsage, 'model'>
+const COUNTS: readonly Counted[] = [
+  'costUsd',
+  'tokensIn',
+  'tokensOut',
+  'cacheReadTokens',
+  'cacheCreationTokens',
+]
+
+/**
+ * What each model took in this pass, from the session's running totals per model and what the session's earlier
+ * passes took (#2017). Undefined when that cannot be told: the earlier breakdowns are unknown (`prior` undefined),
+ * they name a model the totals do not, a count would go below zero, or the shares do not add up to the pass's own
+ * cost. A model that took nothing in this pass is left out, so a model only an earlier pass ran is never claimed. A
+ * count an earlier pass did not report for the model is left out for it rather than guessed.
+ */
+export function ownModelUsage(
+  reported: readonly ModelUsage[],
+  prior: readonly (readonly ModelUsage[])[] | undefined,
+  ownCost: number | undefined,
+): ModelUsage[] | undefined {
+  if (prior === undefined) return undefined
+  const names = new Set(reported.map((entry) => entry.model))
+  if (prior.some((pass) => pass.some((entry) => !names.has(entry.model)))) return undefined
+  const own: ModelUsage[] = []
+  for (const entry of reported) {
+    const before = prior.flatMap((pass) => pass.filter((e) => e.model === entry.model))
+    const out: ModelUsage = { model: entry.model, costUsd: 0 }
+    for (const key of COUNTS) {
+      const total = entry[key]
+      if (total === undefined || before.some((e) => e[key] === undefined)) continue
+      const left = total - before.reduce((a, e) => a + (e[key] ?? 0), 0)
+      if (left < -1e-6 - 1e-6 * Math.abs(total)) return undefined
+      out[key] = key === 'costUsd' ? Math.max(0, left) : Math.max(0, Math.round(left))
+    }
+    // A share with no cost and no tokens left did not run in this pass.
+    if (COUNTS.every((key) => (out[key] ?? 0) <= EPSILON)) continue
+    own.push(out)
+  }
+  if (own.length === 0 || !costsAgree(own, ownCost)) return undefined
+  return own
+}
+
+/**
+ * The breakdowns of the session's earlier passes that cost something, oldest first; undefined when one of them has
+ * none (recorded before #2017, or by a harness run that did not measure it), since the totals cannot then be split.
+ */
+async function sessionUsageBefore(
+  db: Database,
+  ref: SessionRef,
+): Promise<ModelUsage[][] | undefined> {
+  const rows = await db
+    .select({ costUsd: agentRun.costUsd, modelUsage: agentRun.modelUsage })
+    .from(agentRun)
+    .where(
+      and(
+        ref.taskId != null ? eq(agentRun.taskId, ref.taskId) : undefined,
+        eq(agentRun.sessionId, ref.sessionId!),
+        eq(agentRun.harness, ref.harness),
+        isNotNull(agentRun.costUsd),
+      ),
+    )
+  const out: ModelUsage[][] = []
+  for (const row of rows) {
+    if (row.modelUsage) out.push(row.modelUsage)
+    else if ((row.costUsd ?? 0) > 0) return undefined
+  }
+  return out
+}
+
+/**
+ * The result with its cost, and its breakdown per model, turned into what this pass cost, before it is booked
+ * anywhere. A breakdown that cannot be made this pass's is dropped, and with several models the pass then names none.
+ */
 export async function passCostOf(
   db: Database,
   harness: string,
@@ -63,8 +138,14 @@ export async function passCostOf(
 ): Promise<HarnessResult> {
   if (result.costUsd === undefined || !result.sessionId || !reportsSessionTotal(harness))
     return result
-  const before = await sessionCostBefore(db, { harness, sessionId: result.sessionId, taskId })
-  return { ...result, costUsd: ownPassCost(harness, result.costUsd, before) }
+  const ref = { harness, sessionId: result.sessionId, taskId }
+  const before = await sessionCostBefore(db, ref)
+  const costUsd = ownPassCost(harness, result.costUsd, before)
+  if (!result.modelUsage) return { ...result, costUsd }
+  const { modelUsage: reported, ...rest } = result
+  const own = ownModelUsage(reported, await sessionUsageBefore(db, ref), costUsd)
+  if (own) return { ...rest, costUsd, modelUsage: own, model: primaryModel(own) ?? null }
+  return { ...rest, costUsd, model: reported.length > 1 ? null : result.model }
 }
 
 /** An `agent_run` row about to be inserted, with its cost turned into what this pass cost. */
