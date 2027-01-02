@@ -25,7 +25,7 @@
 
 import { z } from 'zod'
 
-import { redactSecrets } from '../factory/transcript'
+import { cutToBytes, redactSecrets } from '../factory/transcript'
 import {
   BASE_VARIABLE,
   traceBase,
@@ -315,12 +315,18 @@ function resultItem(traceId: string, r: CaseResult) {
 
 /** `ExternalItemResultsBody.items[].output.maxLength`. */
 const OUTPUT_LIMIT = 262_144
+/** The most of one run's reason LoopTrace gets, the cut `run-case.ts` puts on an agent's words. */
+const REASON_MAX_BYTES = 300
 
-/** The runs of a repeated case as the item's output, each reason cut so the whole stays under LoopTrace's limit. */
+/**
+ * The runs of a repeated case as the item's output. A reason can hold an agent's or a reviewer's words, so each is
+ * redacted and then cut (a cut never leaves half a token), and the whole stays under LoopTrace's limit.
+ */
 function repeatOutput(r: CaseResult): string {
   const repeated = r.repeated!
   const room = Math.floor(OUTPUT_LIMIT / (8 * Math.max(1, repeated.runs.length))) - 256
-  const runs = repeated.runs.map((one) => ({ ...one, reason: one.reason.slice(0, Math.max(0, room)) }))
+  const max = Math.max(0, Math.min(REASON_MAX_BYTES, room))
+  const runs = repeated.runs.map((one) => ({ ...one, reason: cutToBytes(redactSecrets(one.reason), max) }))
   return JSON.stringify({ repeats: { planned: repeated.planned, majorityPassed: r.passed, runs } })
 }
 

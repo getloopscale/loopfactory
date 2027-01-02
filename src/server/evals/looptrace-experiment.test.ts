@@ -617,6 +617,29 @@ describe('an evals:check against LoopTrace (#1668)', () => {
     expect(checked).toMatchObject({ ok: true, repeats: [{ id: 'o/app#2', planned: 3, runs }] })
   })
 
+  it('redacts and cuts the reasons of repeated runs before they leave for LoopTrace (#2051)', async () => {
+    const looptrace = stubLooptrace()
+    // Put together at run time, so the source holds no literal a secret scanner reads as a token.
+    const token = ['ghs', 'abcdefghijklmnopqrstuvwxyz0123'].join('_')
+    const runs = [
+      { passed: false, reason: `made no change: the agent said to use ${token}`, costUsd: 1.5, durationMs: 1 },
+      { passed: true, reason: 'x'.repeat(100_000), costUsd: 1.5, durationMs: 1 },
+      { passed: true, reason: 'approved', costUsd: 1.5, durationMs: 1 },
+    ]
+    await check({
+      send: looptrace.send as typeof fetch,
+      run: quickRun({ results: [result(1), { ...result(2), repeated: { planned: 3, runs } }, result(3), result(4)] }),
+    })
+
+    const candidate = [...looptrace.runs.values()].find((r) => String(r.name).startsWith('candidate'))!
+    const output = (looptrace.posted.get(candidate.id)![1] as { output: string }).output
+    expect(output).not.toContain(token)
+    const sent = JSON.parse(output).repeats.runs as { reason: string }[]
+    expect(sent[0]!.reason).toBe('made no change: the agent said to use [redacted]')
+    expect(Buffer.byteLength(sent[1]!.reason)).toBeLessThanOrEqual(300)
+    expect(sent[2]!.reason).toBe('approved')
+  })
+
   it('posts no result a case the environment failed, since it measured nothing', async () => {
     const looptrace = stubLooptrace()
     const failed = { ...result(3, false), cause: 'environment' as const, reason: 'sandbox died' }
