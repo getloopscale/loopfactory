@@ -6,6 +6,7 @@
 //   EVALS_SET       quick | all (run; default quick)
 //   EVALS_CASES     comma-separated case ids, instead of a set
 //   EVALS_BUDGET_USD    no case starts once this is spent (default 15)
+//   EVALS_REPEAT_BUDGET_USD  check: no repeat of a failed quick case starts once this is spent, apart from the budget (default 2, 0 for none)
 //   EVALS_CONCURRENCY   cases at a time (check: the quick set, bounded by the free sandbox slots; run: 2)
 //   EVALS_START_MARGIN_MIN  no case starts when less than this is left of the 4 hour test time (default: the longest sandbox limit + 10)
 //   EVALS_BASELINE=1    write the run as evals/baseline.json
@@ -58,6 +59,7 @@ import { judgeCase } from './judge-case'
 import { heldOutChoice, looptraceDraw, pairedExperiment, type HeldOutDraw } from './looptrace-experiment'
 import { runCase } from './run-case'
 import {
+  DEFAULT_REPEAT_BUDGET_USD,
   E2B_USD_PER_MS,
   SUITE_TIMEOUT_MS,
   agentSetup,
@@ -259,7 +261,14 @@ async function runCases(
       // Counted from the test's start, setup included, as vitest counts its timeout; a case that hangs is
       // abandoned a little before it.
       startMarginMs: margin,
-      ...(repeatIds ? { repeat: { ids: repeatIds } } : {}),
+      ...(repeatIds
+        ? {
+            repeat: {
+              ids: repeatIds,
+              budgetUsd: Number(env.EVALS_REPEAT_BUDGET_USD ?? DEFAULT_REPEAT_BUDGET_USD),
+            },
+          }
+        : {}),
     },
   )
   // Before anything that can block: what finished, what was left, and the baseline's refusal.
