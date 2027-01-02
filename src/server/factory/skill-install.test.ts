@@ -35,6 +35,23 @@ it('keeps authorized hooks separate from the role guard and loads them once per 
   expect(backend.files.get('/tmp/factory-plugin-builder/hooks/hooks.json')).toContain('PreToolUse')
   expect(backend.files.has('/tmp/factory-plugin-builder/skills/builder/SKILL.md')).toBe(false)
 })
+it('installs the trust guard beside the role plugin, and alone for a pass with neither role nor skill', async () => {
+  const guard = {
+    url: 'https://app.getloopscale.com/v1/trust/guard',
+    log: '/tmp/factory-tool-guard-1.jsonl',
+  }
+  const withRole = new FakeBackend(() => undefined)
+  const flags = await installClaude(withRole, 'builder', undefined, guard)
+  expect(flags).toContain('--plugin-dir /tmp/factory-plugin-builder')
+  expect(flags).toContain('--plugin-dir /tmp/factory-plugin-trust')
+  expect(withRole.files.get('/tmp/factory-plugin-trust/hooks/hooks.json')).toContain('PostToolUse')
+  const alone = new FakeBackend(() => undefined)
+  expect(await installClaude(alone, undefined, undefined, guard)).toBe(
+    ' --setting-sources user --plugin-dir /tmp/factory-plugin-trust',
+  )
+  expect(alone.commands[0]).toBe(resetSkills)
+  expect(await installClaude(new FakeBackend(() => undefined), undefined)).toBe('')
+})
 it('never starts with stale files if cleanup failed', async () => {
   const backend = new FakeBackend(() => ({ exitCode: 1 }))
   await expect(installCodex(backend, [])).rejects.toThrow(/prepare/)

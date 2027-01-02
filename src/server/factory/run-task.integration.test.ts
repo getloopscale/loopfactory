@@ -68,7 +68,7 @@ import { CHANGESET_CHECK_SCRIPT } from './changeset-check'
 import { CHANGESET_CHECK_PATH } from './changesets'
 import { FakeBackend, FakeSandbox, type Reply } from './fake-sandbox'
 import { whileHoldingRun } from './job-holder'
-import { enterRunStage, TaskCancelled } from './stages'
+import { addToolGuardCounts, enterRunStage, enterStage, TaskCancelled } from './stages'
 import { giveBackStoppedResume, type ReplacementResume } from './job-redelivery'
 import { issueTextHash } from './issue-trust'
 import { eventsOf } from './transcript-store'
@@ -12459,3 +12459,27 @@ it.each([true, false])(
     ])
   },
 )
+
+describe('the trust layer guard on a stage (#1957)', () => {
+  it('records tool guard counts on the stage the pass ran in, without a new event', async () => {
+    const db = getDb()
+    const taskId = await seedTask(1957)
+    await enterStage(db, taskId, 'sandbox', { image: 'default' })
+    await enterStage(db, taskId, 'build', { attempt: 1 })
+    await addToolGuardCounts(db, taskId, 'builder', { blocked: 1, modified: 2 })
+    await addToolGuardCounts(db, taskId, 'builder', { blocked: 1, modified: 0 })
+    await addToolGuardCounts(db, taskId, 'reviewer', { blocked: 0, modified: 0 })
+    const events = await db
+      .select({ stage: stageEvent.stage, detail: stageEvent.detail })
+      .from(stageEvent)
+      .where(eq(stageEvent.taskId, taskId))
+      .orderBy(stageEvent.id)
+    expect(events).toEqual([
+      { stage: 'sandbox', detail: { image: 'default' } },
+      {
+        stage: 'build',
+        detail: { attempt: 1, toolGuard: { builder: { blocked: 2, modified: 2 } } },
+      },
+    ])
+  })
+})

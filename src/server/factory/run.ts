@@ -229,7 +229,15 @@ import {
   type SandboxSpec,
 } from './sandbox'
 import { Preparation } from './sandbox-prepared'
-import { enterRunStage, notePushed, refuseUnlessRunMayRecord, TaskCancelled } from './stages'
+import {
+  addToolGuardCounts,
+  enterRunStage,
+  notePushed,
+  refuseUnlessRunMayRecord,
+  TaskCancelled,
+} from './stages'
+import { guardOutage } from '../agents/hooks/tool-guard'
+import { trustGuardUrl } from '../trust/contract'
 import { recordPass } from '../trace/record'
 import { reportEnforcement, type EnforcementEvent } from '../trust/enforcement'
 import { Transcript } from './transcript-store'
@@ -1158,6 +1166,13 @@ export class Run {
       throw error
     }
     await endLive(taskId)
+    // Each call the trust layer refused is an enforcement event of the pass (#1957).
+    const guarded = result.toolGuard
+    if (guarded?.blocks.length) {
+      const sink = this.transcript.sink(transcriptRole(role), attempt)
+      for (const block of guarded.blocks)
+        sink({ kind: 'enforcement', tool: block.tool, content: block.reason })
+    }
     await this.transcript.flush()
     // A resumed Claude Code session reports its running total; the pass is booked at what it cost (#1783).
     result = await passCostOf(db, who.name, result, taskId)
@@ -1191,10 +1206,29 @@ export class Run {
         role === 'builder' && attempt === 1 && this.c.continuation?.conversation === true,
     })
     await this.keepSession(who, role, result)
+    await this.recordToolGuard(who, role, result)
     // A builder cut at its limit goes on to `failUnfinished`, which keeps what it wrote before the quota is told.
     if (providerRefusal(result) === 'quota' && !(role === 'builder' && result.timedOut))
       throw this.quotaStop(who, result)
     return result
+  }
+
+  /**
+   * Records on the stage what the trust layer's inline guard did to the pass's tool calls, or that the agent ran
+   * unguarded while the trust layer is on, and fails the run when the guard could not be reached (#1957).
+   */
+  private async recordToolGuard(who: CodingHarness, role: string, result: HarnessResult) {
+    const counts = result.toolGuard
+    const unguarded = !who.toolGuarded && trustGuardUrl() !== undefined
+    if (counts || unguarded) {
+      await addToolGuardCounts(this.c.deps.db, this.c.taskId, role, {
+        blocked: counts?.blocked ?? 0,
+        modified: counts?.modified ?? 0,
+        ...(unguarded ? { unguarded: true } : {}),
+      })
+    }
+    const outage = guardOutage(role, counts)
+    if (outage) throw outage
   }
 
   /** Keeps the pass's CLI session in the database, so a new sandbox can resume it. A failure is logged, never the run's. */

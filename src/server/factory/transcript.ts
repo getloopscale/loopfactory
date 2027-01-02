@@ -7,7 +7,9 @@
  * print one, so every event is redacted before it is stored or shown, and cut to 8 KB.
  */
 
-export type AgentEventKind = 'message' | 'tool_use' | 'tool_result' | 'cost' | 'error'
+/** `enforcement` is a tool call the trust layer's inline guard refused (#1957). */
+export type AgentEventKind =
+  'message' | 'tool_use' | 'tool_result' | 'cost' | 'error' | 'enforcement'
 
 export type AgentEvent = { kind: AgentEventKind; content: string; tool?: string }
 

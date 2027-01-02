@@ -6,11 +6,21 @@ import { createIsolatedSandbox, type IsolatedSandboxProvider } from '../factory/
 import { sandboxProviderFromEnv } from '../factory/sandbox-provider'
 import type { EvalCase } from './cases'
 import { readBounded } from './judge-case'
+import { trustEgress, trustGuardUrl } from '../trust/contract'
+import { CONSOLE_KEY_PREFIX } from '../trace/contract'
+
+/** Where the evaluation VM finds the guard's URL; `candidate-runner.ts` reads it. Never a key. */
+export const TRUST_GUARD_FILE = '/tmp/trust-guard.json'
 
 export type EvaluationAccess = {
   sandbox: IsolatedSandboxProvider
   github: string
   login: string
+  /**
+   * The trust layer's inline guard (#1957), when it is on: its URL, which the VM's Claude Code hook calls, and the
+   * rule that signs it on the VM's firewall, so an evaluation measures the guarded factory and the key stays out.
+   */
+  trust?: { url: string; egress: { domain: string; headers: Record<string, string> }[] }
 }
 
 export function evaluationAccess(env: NodeJS.ProcessEnv): EvaluationAccess {
@@ -20,7 +30,9 @@ export function evaluationAccess(env: NodeJS.ProcessEnv): EvaluationAccess {
     FACTORY_EVALUATION_CLAUDE_TOKEN: login,
   } = env
   if (!key || !github || !login) throw new Error('Missing evaluation credentials')
+  const trust = evaluationTrust(env)
   return {
+    ...(trust ? { trust } : {}),
     sandbox: sandboxProviderFromEnv({
       FACTORY_SANDBOX: 'e2b',
       E2B_API_KEY: key,
@@ -30,6 +42,34 @@ export function evaluationAccess(env: NodeJS.ProcessEnv): EvaluationAccess {
     github,
     login,
   }
+}
+
+/**
+ * The guard of an evaluation, signed with a key of its own (#1957). The VM runs the candidate change's code, which
+ * can be anything, so like every other evaluation credential the key is a dedicated one,
+ * `FACTORY_EVALUATION_TRUST_TOKEN`, never the factory's `FACTORY_TRUST_TOKEN`. With the trust layer on and no such
+ * key, an evaluation refuses to start rather than measure an unguarded factory. Nothing with the trust layer off.
+ */
+function evaluationTrust(env: NodeJS.ProcessEnv): EvaluationAccess['trust'] {
+  const own = env.FACTORY_EVALUATION_TRUST_TOKEN?.trim()
+  const production = env.FACTORY_TRUST_TOKEN?.trim()
+  if (!trustGuardUrl(env)) return undefined
+  if (!own) {
+    throw new Error(
+      'Missing evaluation credentials: the trust layer is on, so FACTORY_EVALUATION_TRUST_TOKEN must be set',
+    )
+  }
+  if (own === production) {
+    throw new Error('FACTORY_EVALUATION_TRUST_TOKEN must not be FACTORY_TRUST_TOKEN')
+  }
+  if (!own.startsWith(CONSOLE_KEY_PREFIX)) {
+    throw new Error(
+      `FACTORY_EVALUATION_TRUST_TOKEN must be a LoopScale Console key, starting with ${CONSOLE_KEY_PREFIX}`,
+    )
+  }
+  // The evaluation's key is the VM's guard key: `trustEgress` signs with it and never with the factory's own.
+  const scoped = { ...env, FACTORY_TRUST_GUARD_TOKEN: own }
+  return { url: trustGuardUrl(scoped)!, egress: trustEgress(scoped) }
 }
 
 function fetchCommit(repo: string, sha: string, dir: string) {
@@ -55,6 +95,7 @@ export async function runCandidate(
   const egress = [
     githubEgress(access.github),
     anthropicEgress({ kind: 'subscription', secret: access.login }),
+    ...(access.trust?.egress ?? []),
     ...['registry.npmjs.org', ...c.egress].map((domain) => ({ domain })),
   ]
   const vm = await createIsolatedSandbox(
@@ -84,6 +125,8 @@ export async function runCandidate(
     await execute('fetching the candidate and the case', fetch.join(' && '), 180_000)
     await dropGithubCredential(vm, egress)
     await backend.uploadFile('/tmp/case.json', JSON.stringify(c))
+    if (access.trust)
+      await backend.uploadFile(TRUST_GUARD_FILE, JSON.stringify({ url: access.trust.url }))
     // Fetching a SHA alone leaves no origin/<branch> for checks such as changeset status.
     const baseRef = shellEscapePosix('refs/remotes/origin/' + c.integrationBranch)
     await execute(

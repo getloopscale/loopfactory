@@ -20,6 +20,12 @@ export const TRUST_TOKEN_VARIABLE = 'FACTORY_TRUST_TOKEN'
  * widened: every `DELETE` route goes with this one, every other route with the main one (`trustHeaders`).
  */
 export const TRUST_DELETE_TOKEN_VARIABLE = 'FACTORY_TRUST_DELETE_TOKEN'
+/**
+ * The console key a sandbox's firewall signs the trust host with, for the tool guard (#1957): a key of its own that
+ * holds only the guard's scope. The firewall signs every path of the host, so the factory's own keys are never used
+ * there: a command in the sandbox could call any trust route with them.
+ */
+export const TRUST_GUARD_TOKEN_VARIABLE = 'FACTORY_TRUST_GUARD_TOKEN'
 
 /** The path every base ends in: the console's prefix for the trust layer. */
 export const TRUST_PREFIX = '/v1/trust'
@@ -282,6 +288,77 @@ export function trustHeaders(
   }
   const token = valueOf(env, TRUST_TOKEN_VARIABLE)
   return token ? { authorization: `Bearer ${token}` } : {}
+}
+
+/**
+ * The firewall rule that signs the sandbox's calls to the trust layer (#1957): the host of the base with the guard
+ * key (`FACTORY_TRUST_GUARD_TOKEN`, never the factory's own) as a bearer token, attached outside the sandbox. None
+ * when the trust layer is off. Only an https base can be signed (the firewall attaches nothing over plain HTTP) and reached as a domain, so another one throws, naming the
+ * trust layer.
+ */
+export function trustEgress(
+  env: TrustEnv = process.env,
+): { domain: string; headers: Record<string, string> }[] {
+  const base = trustBase(env)
+  if (!base) return []
+  const url = new URL(base)
+  if (url.protocol !== 'https:') {
+    throw new Error(
+      `the trust layer's guard needs an https ${TRUST_BASE_VARIABLE}: the sandbox's firewall signs only https`,
+    )
+  }
+  return [{ domain: url.hostname, headers: { authorization: `Bearer ${trustGuardKey(env)}` } }]
+}
+
+/**
+ * The guard key, refused, naming the variables and never a value, when it is unset, not a console key, or one of the
+ * factory's own keys: the sandbox is then not started rather than signed with a key that opens every trust route.
+ */
+function trustGuardKey(env: TrustEnv): string {
+  const key = valueOf(env, TRUST_GUARD_TOKEN_VARIABLE)
+  if (!key) {
+    throw new Error(
+      `the trust layer is on, so ${TRUST_GUARD_TOKEN_VARIABLE} must be set: a sandbox's firewall is never signed with ${TRUST_TOKEN_VARIABLE}`,
+    )
+  }
+  for (const own of [TRUST_TOKEN_VARIABLE, TRUST_DELETE_TOKEN_VARIABLE]) {
+    if (key === valueOf(env, own))
+      throw new Error(`${TRUST_GUARD_TOKEN_VARIABLE} must not be ${own}`)
+  }
+  if (!key.startsWith(CONSOLE_KEY_PREFIX)) {
+    throw new Error(
+      `${TRUST_GUARD_TOKEN_VARIABLE} must be a LoopScale Console key, starting with ${CONSOLE_KEY_PREFIX}`,
+    )
+  }
+  return key
+}
+
+/**
+ * The URL of the inline guard, with no key in it, or undefined when the trust layer is off. Besides the texts the
+ * factory publishes, an agent's tool input and output pass the guard (#1957): the hook in the sandbox calls it with no
+ * key, and the firewall attaches it (`trustEgress`).
+ */
+export function trustGuardUrl(env: TrustEnv = process.env): string | undefined {
+  const base = trustBase(env)
+  return base ? trustUrl(base, TRUST_ROUTES.guard) : undefined
+}
+
+/**
+ * The rules without the one that signs the trust layer: for a sandbox where no guard hook runs (an interactive
+ * terminal), so the console key is on no firewall that has no use for it. Every other rule is kept as it is.
+ */
+export function withoutTrustKey<R extends { domain: string; headers?: Record<string, string> }>(
+  rules: R[],
+  env: TrustEnv = process.env,
+): R[] {
+  const tokens = [TRUST_TOKEN_VARIABLE, TRUST_GUARD_TOKEN_VARIABLE]
+    .map((name) => valueOf(env, name))
+    .filter((token): token is string => token !== undefined)
+  if (tokens.length === 0) return rules
+  return rules.filter(
+    (rule) =>
+      !Object.values(rule.headers ?? {}).some((value) => tokens.some((t) => value.includes(t))),
+  )
 }
 
 /** Whether a `DELETE` can be sent: the delete key is set. */
