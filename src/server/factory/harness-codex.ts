@@ -191,7 +191,8 @@ export function codexHarness(
   async function ranOn(backend: SandboxBackend, stdout: string): Promise<string | undefined> {
     if (chosen) return chosen
     const session = stdout.split('\n').map(threadOf).find(Boolean)
-    if (!session) return undefined
+    // Only a completed turn is recorded with a model and priced: a process stopped before one needs no read.
+    if (!session || !/"type":\s*"turn\.completed"/.test(stdout)) return undefined
     // The id ends up in a command line: it is checked to be a UUID, and a stream that names another has no model.
     const id = (() => {
       try {

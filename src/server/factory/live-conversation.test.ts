@@ -186,8 +186,11 @@ describe('a message to a running Codex pass', () => {
     expect(backend.runs[0]).not.toContain('resume')
     expect(backend.runs[1]).toContain(`exec resume ${THREAD}`)
     // The first process was stopped before the second was started.
-    const order = backend.commands.map((c) => (c.includes('pkill') ? 'stop' : 'run'))
-    expect(order).toEqual(['run', 'stop', 'run'])
+    // The model is read from the rollout once the last process completed its turn (#2042).
+    const order = backend.commands.map((c) =>
+      c.includes('pkill') ? 'stop' : c.includes('turn_context') ? 'read' : 'run',
+    )
+    expect(order).toEqual(['run', 'stop', 'run', 'read'])
     expect(backend.files.get(PROMPT_FILE) ?? '').toContain('change course')
     expect(done).toMatchObject({ ok: true, summary: 'answered', sessionId: THREAD, tokensIn: 2 })
     expect(await pass().send('again')).toBe('ended')
